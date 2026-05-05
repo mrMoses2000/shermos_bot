@@ -41,7 +41,7 @@ export default function App() {
   })();
 
   return (
-    <Layout page={page} onPageChange={setPage}>
+    <Layout page={page} onPageChange={(p) => setPage(p as Page)}>
       {content}
     </Layout>
   );

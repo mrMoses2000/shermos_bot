@@ -1,8 +1,7 @@
-import type { Page } from "../App";
 import type { ReactNode } from "react";
 import DotMatrixBackground from "./DotMatrixBackground";
 
-const nav: Array<{ id: Page; label: string }> = [
+const nav: Array<{ id: string; label: string }> = [
   { id: "dashboard",    label: "Дашборд" },
   { id: "orders",       label: "Заказы" },
   { id: "clients",      label: "Клиенты" },
@@ -13,19 +12,28 @@ const nav: Array<{ id: Page; label: string }> = [
 ];
 
 type Props = {
-  page: Page;
-  onPageChange: (page: Page) => void;
+  page: string;
+  onPageChange: (page: string) => void;
+  onLogout?: () => void;
+  showLogout?: boolean;
   children: ReactNode;
 };
 
-export default function Layout({ page, onPageChange, children }: Props) {
+export default function Layout({ page, onPageChange, onLogout, showLogout, children }: Props) {
   return (
     <div className="app-shell">
       <DotMatrixBackground />
       <header className="navbar">
-        <div className="navbar-header">
-          <span className="navbar-brand">Shermos</span>
-          <span className="navbar-sub">CMS</span>
+        <div className="navbar-top">
+          <div className="navbar-header">
+            <span className="navbar-brand">Shermos</span>
+            <span className="navbar-sub">CMS</span>
+          </div>
+          {showLogout && onLogout ? (
+            <button className="btn btn-secondary btn-sm" onClick={onLogout} type="button">
+              Выйти
+            </button>
+          ) : null}
         </div>
         <nav className="tabs" aria-label="Разделы CMS">
           {nav.map((item) => (
