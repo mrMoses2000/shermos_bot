@@ -1,0 +1,115 @@
+site_name: Shermos-bot — учебник по архитектуре
+site_description: Глубокий разбор проекта от user-space до ядра Linux
+site_author: Shermos team
+docs_dir: docs/learning
+site_dir: docs/learning_site
+use_directory_urls: true
+
+theme:
+  name: material
+  language: ru
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.tracking
+    - navigation.top
+    - toc.follow
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Тёмная тема
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Светлая тема
+  icon:
+    repo: fontawesome/brands/github
+
+markdown_extensions:
+  - admonition
+  - footnotes
+  - attr_list
+  - md_in_html
+  - tables
+  - abbr
+  - def_list
+  - toc:
+      permalink: "¶"
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.caret
+  - pymdownx.mark
+  - pymdownx.tilde
+  - pymdownx.keys
+
+plugins:
+  - search:
+      lang: ru
+
+nav:
+  - Старт:
+    - "О чём этот учебник": index.md
+    - "Как читать": 00-meta/how-to-read.md
+  - "Часть 1. Обзор":
+    - "Архитектура с высоты птичьего полёта": 01-overview/architecture.md
+    - "Глоссарий ключевых терминов": 01-overview/glossary.md
+    - "Красная нить — путь WhatsApp-сообщения": 01-overview/red-thread-overview.md
+  - "Часть 2. ОС и сеть":
+    - "Путь TCP-пакета через ядро Linux": 02-os-and-network/packet-journey.md
+    - "Syscalls и ABI (с ассемблером)": 02-os-and-network/syscalls-and-asm.md
+    - "Сокеты, epoll, asyncio": 02-os-and-network/sockets-epoll-asyncio.md
+    - "Linux namespaces, cgroups, OverlayFS — анатомия Docker": 02-os-and-network/namespaces-and-docker.md
+  - "Часть 3. Сервисы и оркестрация":
+    - "systemd: 5 сервисов Shermos": 03-services/systemd.md
+    - "Docker Compose: Postgres и Redis": 03-services/docker-compose.md
+    - "Сеть Docker: bridge, iptables, conntrack": 03-services/docker-network.md
+  - "Часть 4. WhatsApp-бридж":
+    - "Baileys и WhatsApp Web protocol": 04-bridge/baileys.md
+    - "Bridge ↔ FastAPI: HTTP по loopback": 04-bridge/bridge-to-api.md
+  - "Часть 5. API и база":
+    - "FastAPI / Uvicorn / asyncio": 05-api-and-db/fastapi.md
+    - "asyncpg и Postgres frontend protocol": 05-api-and-db/asyncpg.md
+    - "Postgres внутри: WAL, MVCC, shared buffers": 05-api-and-db/postgres-internals.md
+  - "Часть 6. Redis и очередь":
+    - "Redis #1: ae.c, RESP, RDB/AOF": 06-redis-queue/redis-internals-1.md
+    - "Redis #2: list/quicklist, LPUSH/BLMOVE/LREM в исходниках": 06-redis-queue/redis-internals-2.md
+    - "Наша очередь: enqueue → BLMOVE → ack → recovery": 06-redis-queue/our-queue.md
+    - "User-locks и идемпотентность": 06-redis-queue/locks-and-idempotency.md
+  - "Часть 7. Воркер, LLM, рендер":
+    - "Worker pipeline шаг за шагом": 07-worker/pipeline.md
+    - "apply_actions — разветвление": 07-worker/apply-actions.md
+    - "Gemini CLI как subprocess: fork/exec, pipes, FD": 07-worker/gemini-subprocess.md
+    - "Outbox dispatcher и идемпотентная отправка": 07-worker/outbox.md
+  - "Часть 8. Эксплуатация":
+    - "HMAC bridge-secret и безопасность": 08-ops/security.md
+    - "Дев-цикл: git push → systemctl restart": 08-ops/dev-cycle.md
+    - "Мониторинг и логи": 08-ops/monitoring.md
+
+extra:
+  generator: false

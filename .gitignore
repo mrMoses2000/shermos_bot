@@ -12,6 +12,10 @@ certs/*.pem
 mini-app/dist/
 mini-app/node_modules/
 
+# MkDocs textbook build output (regenerate via `mkdocs build`)
+docs/learning_site/
+.venv-docs/
+
 
 # Patch/backup artefacts (not for version control)
 *.orig
