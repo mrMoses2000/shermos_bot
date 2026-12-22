@@ -97,13 +97,18 @@ export default function Login({ onSuccess }: LoginProps) {
 
   return (
     <section className="browser-login" aria-labelledby="cms-login-title">
-      <div className="empty-state-icon" aria-hidden="true">🔐</div>
-      <h1 id="cms-login-title" className="browser-login-title">Вход в CMS</h1>
+      <div className="login-brand">
+        <svg aria-hidden="true" width="30" height="32" viewBox="0 0 30 32" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M2 29V3h17v26zM11 3v26M2 15h17M22 4l6 3v18l-6 3z"/>
+        </svg>
+        Мир Стекла
+      </div>
+      <h1 id="cms-login-title" className="browser-login-title">Вход в кабинет</h1>
 
       {step === "phone" ? (
         <>
           <p className="empty-state-text">
-            Введите номер телефона. Вам придёт код подтверждения в WhatsApp.
+            Введите номер сотрудника. Мы отправим код для входа в WhatsApp.
           </p>
           <form className="browser-login-form" onSubmit={handleSendOtp}>
             <label className="form-group">
@@ -131,7 +136,7 @@ export default function Login({ onSuccess }: LoginProps) {
       ) : (
         <>
           <p className="empty-state-text">
-            Код отправлен в WhatsApp на номер <strong>{phone}</strong>.
+            Проверьте WhatsApp на номере <strong>{phone}</strong>.
             Введите 8-значный код ниже.
           </p>
           <form className="browser-login-form" onSubmit={handleVerifyOtp}>

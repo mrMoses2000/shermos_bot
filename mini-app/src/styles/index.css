@@ -771,14 +771,35 @@ img {
 }
 
 .browser-login {
-  width: min(420px, 100%);
-  margin: var(--space-12) auto 0;
+  width: min(436px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: clamp(28px, 7vw, 42px) clamp(20px, 6vw, 36px);
+  background: #101726;
+  border: 1px solid #243149;
+  border-radius: 24px;
+  box-shadow: 0 24px 60px #0003;
   display: grid;
   justify-items: center;
   gap: var(--space-4);
   text-align: center;
 }
 
+#root:has(> .browser-login) {
+  min-height: 100dvh;
+  display: grid;
+  align-items: center;
+  padding-block: 28px;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.login-brand svg { color: #ff926b; }
+.browser-login-form .form-input, .browser-login-form .btn { min-height: 46px; font-size: 16px; }
+.browser-login-form .btn:disabled { color: #c6d1e3; background: #263147; box-shadow: none; opacity: 1; }
 .browser-login-title {
   margin: 0;
   color: var(--text-primary);
