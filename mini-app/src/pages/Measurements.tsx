@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, apiGet, apiPost, apiPatch, type ApiAuth } from "../api/client";
+import MeasurementAlerts from "../components/MeasurementAlerts";
 import MeasurementCalendar, { type Measurement } from "../components/MeasurementCalendar";
 import Spinner from "../components/Spinner";
 
@@ -62,6 +63,7 @@ export default function Measurements({ initData }: { initData: ApiAuth }) {
         <h2 className="section-title">Замеры</h2>
         <p className="section-subtitle">Время Бишкека · обновление каждые 30 секунд</p>
       </div>
+      <MeasurementAlerts initData={initData} refresh={refresh} zone={zone} />
       <div className="visit-filters">
         {filters.map((label, i) => <button type="button" key={label} aria-pressed={filter === label}
           onClick={() => setFilter(label)}>{label} {[active.length,history.length,tasks?.length][i]}</button>)}

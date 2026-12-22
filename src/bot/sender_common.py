@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 from uuid import uuid4
-from src.config import settings
+from src.bot.errors import PermanentSendError
 from src.db import postgres
 from src.bot.whatsapp_sender import WhatsAppSender, whatsapp_sender, manager_whatsapp_sender
 from src.utils.logger import setup_logger
@@ -44,6 +44,7 @@ async def send_and_record(
         channel=channel,
         external_chat_id=str(chat_id) if channel == "whatsapp" else None,
         inbound_event_id=inbound_event_id,
+        sending=True,
         idempotency_key=idempotency_key,
     )
 
@@ -63,6 +64,9 @@ async def send_and_record(
         else:
             msg_id = await sender.send_message(token, int(chat_id), text, reply_markup=reply_markup)
             await postgres.mark_outbound_sent(pg_pool, event_id, telegram_message_id=msg_id)
+    except PermanentSendError as exc:
+        await postgres.mark_outbound_dead(pg_pool, event_id, str(exc))
+        raise
     except Exception as exc:
         await postgres.mark_outbound_failed(pg_pool, event_id, str(exc))
         logger.warning(

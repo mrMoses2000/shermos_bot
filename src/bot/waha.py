@@ -7,7 +7,7 @@ import aiohttp
 
 from src.config import settings
 
-_PHONE = re.compile(r"([1-9][0-9]{6,14})@(c\.us|s\.whatsapp\.net)")
+_PHONE = re.compile(r"([1-9][0-9]{6,14})(?::[0-9]{1,5})?@(c\.us|s\.whatsapp\.net)")
 
 
 def valid_signature(body: bytes, signature: str) -> bool:
@@ -50,7 +50,7 @@ async def normalize(event: dict) -> dict | None:
         return None
     if re.fullmatch(r"[0-9]+@lid", jid):
         mapping = await get(f"default/lids/{jid}")
-        jid = mapping.get("pn") or ""
+        jid = (mapping.get("pn") or "") if isinstance(mapping, dict) else ""
         if not phone_of(jid):
             raise ValueError("Unresolved WhatsApp LID")
     phone = phone_of(jid)

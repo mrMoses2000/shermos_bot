@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import mimetypes
 import re
@@ -136,7 +137,7 @@ class WhatsAppSender:
             payload["file"] = {
                 "mimetype": mimetypes.guess_type(path.name)[0] or "image/png",
                 "filename": path.name,
-                "data": base64.b64encode(path.read_bytes()).decode(),
+                "data": base64.b64encode(await asyncio.to_thread(path.read_bytes)).decode(),
             }
         else:
             payload.update(text=text, linkPreview=False)
@@ -144,9 +145,15 @@ class WhatsAppSender:
             f"{settings.waha_url}/api/{endpoint}", json=payload,
             headers={"X-Api-Key": settings.waha_api_key},
         ) as response:
+            if response.status in (400, 413, 415, 422):
+                raise PermanentSendError(response.status, f"WAHA {endpoint}")
             if response.status >= 400:
                 raise RuntimeError(f"WAHA {endpoint} HTTP {response.status}")
             data = await response.json()
+            if not isinstance(data, dict):
+                raise RuntimeError("Unexpected WAHA response")
+            if isinstance(data.get("id"), dict):
+                data["id"] = data["id"].get("_serialized")
             # NOWEB returns a Baileys message with key.id, other engines use id.
             if not data.get("id") and isinstance(data.get("key"), dict):
                 data["id"] = data["key"].get("id")

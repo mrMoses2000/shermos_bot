@@ -1,7 +1,9 @@
 """Pricing and material API routes (incl. master-CMS lifecycle)."""
 
-from uuid import uuid4
+from datetime import datetime
+from decimal import Decimal
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -9,12 +11,14 @@ from pydantic import BaseModel, Field
 from src.api.auth import require_auth
 from src.api.deps import get_pool
 from src.db import postgres
+from src.config import settings
 from src.engine.pricing_cache import pricing_cache
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"], dependencies=[Depends(require_auth)])
 
 
 class PricePatch(BaseModel):
+    expected_version: datetime | None = None
     name: str | None = None
     category: str | None = None
     amount: float | None = Field(default=None, ge=0, le=99999999, allow_inf_nan=False)
@@ -71,20 +75,84 @@ class AddOn(BaseModel):
 
 
 @router.post("/prices")
-async def add_price(item: AddOn, pool=Depends(get_pool)):
+async def add_price(item: AddOn, request: Request, pool=Depends(get_pool)):
     if not item.name.strip():
         raise HTTPException(422, "Введите название услуги")
-    return dict(await pool.fetchrow(
-        """INSERT INTO prices(id,name,category,amount,currency,metadata)
-           VALUES($1,$2,'addon',$3,'USD',$4) RETURNING *""",
-        "service_" + uuid4().hex, item.name.strip(), item.amount,
-        {"unit": item.unit, "manual": True},
-    ))
+    async with pool.acquire() as conn, conn.transaction():
+        price = await conn.fetchrow(
+            """INSERT INTO prices(id,name,category,amount,currency,metadata)
+               VALUES($1,$2,'addon',$3,'USD',$4) RETURNING *""",
+            "service_" + uuid4().hex, item.name.strip(), Decimal(str(item.amount)),
+            {"unit": item.unit, "manual": True},
+        )
+        await _record(conn, price, None, request)
+    pricing_cache._loaded_at = 0
+    return dict(price)
+
+
+async def _record(conn, price, previous, request):
+    await conn.execute("""
+        INSERT INTO price_history(price_id,name,old_amount,new_amount,currency,actor,price_version)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)
+    """, price["id"], price["name"], previous, price["amount"], price["currency"],
+        _actor_phone(request), price["updated_at"])
+
+
+async def _change_price(conn, price_id, fields, request, version=None):
+    current = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 FOR UPDATE", price_id)
+    if not current:
+        raise HTTPException(404, "Позиция не найдена.")
+    if version is not None and current["updated_at"] != version:
+        raise HTTPException(409, "Цена уже изменилась. Обновите прайс.")
+    if fields.get("currency", current["currency"]) != current["currency"]:
+        raise HTTPException(422, "Нельзя менять единицу измерения ставки.")
+    if current["currency"] == "%" and fields.get("amount", 0) > 100:
+        raise HTTPException(422, "Укажите значение от 0 до 100%.")
+    if "amount" in fields:
+        fields["amount"] = Decimal(str(fields["amount"]))
+        if fields["amount"] != fields["amount"].quantize(Decimal("0.01")):
+            raise HTTPException(422, "Укажите не более двух знаков после запятой.")
+    if all(current[key] == value for key, value in fields.items()):
+        return dict(current)
+    price = await postgres.update_price(conn, price_id, **fields)
+    if current["amount"] != price["amount"]:
+        await _record(conn, price, current["amount"], request)
+    return price
 
 
 @router.patch("/prices/{price_id}")
-async def update_price(price_id: str, patch: PricePatch, pool=Depends(get_pool)):
-    result = await postgres.update_price(pool, price_id, **patch.model_dump(exclude_none=True))
+async def update_price(price_id: str, patch: PricePatch, request: Request, pool=Depends(get_pool)):
+    fields = patch.model_dump(exclude_none=True, exclude={"expected_version"})
+    if not settings.waha_url:
+        result = await postgres.update_price(pool, price_id, **fields)
+        pricing_cache._loaded_at = 0
+        return result
+    async with pool.acquire() as conn, conn.transaction():
+        result = await _change_price(conn, price_id, fields, request, patch.expected_version)
+    pricing_cache._loaded_at = 0
+    return result
+
+
+@router.get("/history")
+async def price_history(pool=Depends(get_pool)):
+    rows = await pool.fetch("""
+        SELECT h.id,h.price_id,h.name,h.old_amount,h.new_amount,h.currency,h.created_at,
+            CASE WHEN h.actor IS NOT NULL THEN '••• ' || right(h.actor,4) END AS actor,
+            (h.old_amount IS NOT NULL AND h.price_version=p.updated_at
+             AND p.amount=h.new_amount AND h.currency=p.currency) AS can_restore
+        FROM price_history h JOIN prices p ON p.id=h.price_id ORDER BY h.id DESC LIMIT 100
+    """)
+    return {"items": [dict(row) for row in rows]}
+
+
+@router.post("/history/{entry_id}/restore")
+async def restore_price(entry_id: int, request: Request, pool=Depends(get_pool)):
+    async with pool.acquire() as conn, conn.transaction():
+        item = await conn.fetchrow("SELECT * FROM price_history WHERE id=$1", entry_id)
+        if not item or item["old_amount"] is None:
+            raise HTTPException(409, "Нет предыдущего значения.")
+        result = await _change_price(conn, item["price_id"], {"amount": item["old_amount"]},
+                                     request, item["price_version"])
     pricing_cache._loaded_at = 0
     return result
 

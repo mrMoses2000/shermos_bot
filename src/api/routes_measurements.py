@@ -141,3 +141,18 @@ async def address_decision(measurement_id: int, body: AddressDecision, pool=Depe
         return await decide_address(pool, measurement_id, body.address, body.accept)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/alerts")
+async def list_alerts(pool=Depends(get_pool)):
+    from src.engine.visit_alerts import outstanding
+    return {"items": await outstanding(pool)}
+
+
+@router.post("/alerts/{alert_id}/ack")
+async def acknowledge_alert(alert_id: int, actor=Depends(require_auth), pool=Depends(get_pool)):
+    from src.engine.visit_alerts import acknowledge
+    try:
+        return await acknowledge(pool, alert_id, actor["sub"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc

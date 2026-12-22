@@ -7,17 +7,20 @@ import asyncpg
 
 from src.config import settings
 from src.db import postgres
-from src.engine import measurement_service as visits
+from src.engine import measurement_service as visits, visit_alerts
 from src.utils.datetime_format import fmt_local
 
 
 async def notify(conn, visit, text, *, staff=False):
     recipients = settings.manager_whatsapp_numbers_list if staff else [visit["client_chat_id"]]
+    if staff and text.startswith("СРОЧНО.") and settings.mini_app_url and "/#measurements" not in text:
+        text += f" Откройте замеры {settings.mini_app_url}/#measurements"
+    kind = "address-request" if staff and visit.get("pending_address") and visit["status"] in visits.ACTIVE_STATUSES else "visit"
     for phone in recipients:
         await postgres.insert_outbound_event(
             conn, int(phone), f"Замер №{visit['id']}. {text}", channel="whatsapp",
             bot_type="manager" if staff else "client", external_chat_id=str(phone),
-            idempotency_key=f"visit:{visit['id']}:{visit['updated_at'].isoformat()}:{phone}",
+            idempotency_key=f"{kind}:{visit['id']}:{visit['updated_at'].isoformat()}:{phone}",
         )
 
 
@@ -33,6 +36,7 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
         if current.get("pending_address") and status not in ("cancelled", "rejected"):
             raise ValueError("Сначала примите или отклоните новый адрес.")
         if status == "proposal":
+            await visit_alerts.resolve(conn, mid, "proposal_declined")
             visit = await visits.propose_reschedule(
                 conn, mid, new_date=date, new_time=time, timezone=settings.timezone, reason=reason
             )
@@ -112,13 +116,19 @@ def urgency(visit):
 
 
 async def _audit(conn, visit, action, address=None):
+    if action.startswith("address_"):
+        await visit_alerts.resolve(conn, visit["id"], "address_requested")
+    elif action == "proposal_declined":
+        await visit_alerts.resolve(conn, visit["id"], action)
+    slot = visit["scheduled_time"] if action in visit_alerts.LABELS and urgency(visit) else None
     await conn.execute("""
-        INSERT INTO visit_history(measurement_id, action, previous_address, proposed_address)
-        VALUES ($1,$2,$3,$4)
-    """, visit["id"], action, visit["address"], address)
+        INSERT INTO visit_history(measurement_id, action, previous_address, proposed_address, alert_slot)
+        VALUES ($1,$2,$3,$4,$5)
+    """, visit["id"], action, visit["address"], address, slot)
 
 
 async def _close(conn, visit):
+    await visit_alerts.resolve(conn, visit["id"])
     await conn.execute("""
         UPDATE measurements SET pending_address=NULL, pending_reschedule_at=NULL,
             pending_reschedule_reason=NULL WHERE id=$1
@@ -196,7 +206,7 @@ async def client_change(pool, chat_id, text):
     if not command:
         if re.search(r"\b(?:перенес|перенос|сдвин|перезапиш)", text.casefold()):
             return None
-        if not re.search(r"\b(?:отмен\w*|не смогу|откаж\w*|отказываюсь)\b", text.casefold()) and not text.startswith("/cancel"):
+        if not re.search(r"\b(?:отмен\w*|не смогу|откаж\w*|отказываюсь)\b", text.casefold()) and text.split(" ", 1)[0] != "/cancel":
             return None
         return await cancellation_help(pool, chat_id)
     mid = int(command[2])
@@ -216,8 +226,8 @@ async def client_change(pool, chat_id, text):
             if cancellation(visit).casefold() != text.casefold():
                 raise ValueError("Время изменилось. Запись сохранена. " + change_help(visit))
             updated = await visits.update_measurement_status(conn, mid, "cancelled", reason="Отменён клиентом")
-            await _audit(conn, visit, "client_cancelled")
             await _close(conn, visit)
+            await _audit(conn, visit, "client_cancelled")
             msg = f"Запись на {fmt_local(visit['scheduled_time'])} отменена."
             await notify(conn, updated, urgency(visit) + msg + " Не выезжайте.", staff=True)
         await notify(conn, updated, msg)
@@ -244,8 +254,10 @@ async def cancellation_help(pool, chat_id):
 async def obsolete_notice(pool, key):
     """Recheck current address/time immediately before delivering delayed events."""
     parts = (key or "").split(":")
+    if len(parts) == 3 and parts[0] == "escalation" and parts[1].isdigit():
+        return not await visit_alerts.still_open(pool, int(parts[1]))
     if len(parts) < 2 or not parts[1].isdigit() or parts[0] not in {
-        "reminder", "new_measurement", "request-change", "visit"
+        "reminder", "new_measurement", "request-change", "visit", "address-request"
     }:
         return False
     row = await pool.fetchrow("""
@@ -260,6 +272,8 @@ async def obsolete_notice(pool, key):
                 and ":".join(parts[2:-1]) != row["updated_at"].isoformat())
     if not row or row["status"] not in visits.ACTIVE_STATUSES or row["scheduled_time"] <= datetime.now(UTC):
         return True
+    if parts[0] == "address-request":
+        return not row["pending_address"] or ":".join(parts[2:-1]) != row["updated_at"].isoformat()
     if parts[0] == "new_measurement":
         return row["status"] != "scheduled" or bool(row["pending_address"])
     if parts[0] == "reminder":

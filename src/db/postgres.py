@@ -230,7 +230,8 @@ async def insert_outbound_event(
     channel: str = "telegram",
     external_chat_id: str | None = None,
     idempotency_key: str | None = None,
-) -> int:
+    sending: bool = False,
+) -> int | None:
     return await pool.fetchval(
         """
         INSERT INTO outbound_events (
@@ -241,9 +242,10 @@ async def insert_outbound_event(
             inbound_event_id,
             channel,
             external_chat_id,
-            idempotency_key
+            idempotency_key, reserved_until
         )
-        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
+        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8,
+                CASE WHEN $9 THEN clock_timestamp() + interval '90 seconds' END)
         ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
         DO NOTHING
         RETURNING id
@@ -256,6 +258,7 @@ async def insert_outbound_event(
         channel,
         external_chat_id,
         idempotency_key,
+        sending,
     )
 
 
@@ -285,24 +288,26 @@ async def mark_outbound_sent(
     event_id: int,
     telegram_message_id: int | None = None,
     external_message_id: str | None = None,
+    generation: int = 0,
 ) -> None:
     await pool.execute(
         """
         UPDATE outbound_events
-        SET status='sent',
+        SET status='sent', reserved_until=NULL,
             sent_at=now(),
             telegram_message_id=$2,
             external_message_id=COALESCE($3, external_message_id),
             error_message=NULL
-        WHERE id=$1
+        WHERE id=$1 AND send_generation=$4 AND status='pending'
         """,
         event_id,
         telegram_message_id,
         external_message_id,
+        generation,
     )
 
 
-async def mark_outbound_failed(pool, event_id: int, error: str) -> None:
+async def mark_outbound_failed(pool, event_id: int, error: str, generation: int = 0) -> None:
     await pool.execute(
         """
         UPDATE outbound_events
@@ -314,15 +319,17 @@ async def mark_outbound_failed(pool, event_id: int, error: str) -> None:
                 '[' || (attempts + 1)::text || '] ' || $2,
                 2000
             ),
+            reserved_until=now() + interval '15 seconds' * (1 << attempts),
             status=CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE 'pending' END
-        WHERE id=$1
+        WHERE id=$1 AND status='pending' AND send_generation=$3
         """,
         event_id,
         error[:500],
+        generation,
     )
 
 
-async def mark_outbound_dead(pool, event_id: int, error: str) -> None:
+async def mark_outbound_dead(pool, event_id: int, error: str, generation: int = 0) -> None:
     """Immediately mark an event as permanently failed (no retry)."""
     await pool.execute(
         """
@@ -336,11 +343,23 @@ async def mark_outbound_dead(pool, event_id: int, error: str) -> None:
                 2000
             ),
             status='failed'
-        WHERE id=$1
+        WHERE id=$1 AND status='pending' AND send_generation=$3
         """,
         event_id,
         error[:500],
+        generation,
     )
+
+
+async def claim_outbound(pool, event_id: int) -> int | None:
+    """Reserve only the next send. Waiting for earlier HTTP calls must not use its lease."""
+    return await pool.fetchval("""
+        UPDATE outbound_events SET reserved_until=clock_timestamp() + interval '90 seconds',
+            send_generation=send_generation+1
+        WHERE id=$1 AND status='pending' AND attempts < 5
+          AND (reserved_until IS NULL OR reserved_until <= now())
+        RETURNING send_generation
+    """, event_id)
 
 
 async def get_pending_outbound(pool, limit: int = 20) -> list[dict[str, Any]]:
@@ -349,6 +368,7 @@ async def get_pending_outbound(pool, limit: int = 20) -> list[dict[str, Any]]:
         SELECT *
         FROM outbound_events
         WHERE status='pending' AND attempts < 5 AND created_at < now() - interval '15 seconds'
+          AND (reserved_until IS NULL OR reserved_until <= now())
         ORDER BY created_at
         LIMIT $1
         """,
@@ -924,7 +944,7 @@ async def update_price(pool, price_id: str, **fields: Any) -> dict[str, Any]:
         cast = "::jsonb" if key == "metadata" else ""
         fragments.append(f"{key}=${len(values) + 1}{cast}")
     row = await pool.fetchrow(
-        f"UPDATE prices SET {', '.join(fragments)}, updated_at=now() WHERE id=$1 RETURNING *",
+        f"UPDATE prices SET {', '.join(fragments)}, updated_at=clock_timestamp() WHERE id=$1 RETURNING *",
         price_id,
         *values,
     )

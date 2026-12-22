@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import aiohttp
 from fastapi import APIRouter, HTTPException, Request
 
 from src.bot.whatsapp_ingress import enqueue_whatsapp_inbound, is_bridge_secret_valid
@@ -55,7 +56,7 @@ async def waha_inbound(request: Request):
         raise HTTPException(401, "unauthorized")
     try:
         payload = await waha.normalize(await request.json())
-    except ValueError as exc:
+    except (ValueError, TimeoutError, aiohttp.ClientError) as exc:
         raise HTTPException(503, "retry later") from exc
     if not payload:
         return {"queued": False}

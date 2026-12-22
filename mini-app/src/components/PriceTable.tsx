@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { apiPatch, type ApiAuth } from "../api/client";
+import { useMemo, useRef, useState } from "react";
+import { ApiError, apiPatch, type ApiAuth } from "../api/client";
 
 export type Price = {
   id: string;
@@ -7,6 +7,7 @@ export type Price = {
   category: string;
   amount: number;
   currency: string;
+  updated_at?: string;
   metadata?: Record<string, unknown> | string | null;
 };
 
@@ -71,51 +72,119 @@ function EditableNumber({
   value,
 }: {
   label: string;
-  onSave: (value: number) => Promise<void>;
+  onSave: (value: number) => Promise<boolean>;
   status: SaveStatus;
   suffix?: string;
   value: number;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(String(value));
+  const [localError, setLocalError] = useState("");
+  const committingRef = useRef(false);
 
-  const commit = async () => {
-    const next = Number(draft);
-    if (!draft.trim() || !Number.isFinite(next) || next < 0) {
-      setDraft(String(value));
-      setEditing(false);
-      return;
-    }
-    if (next !== value) {
-      await onSave(next);
-    }
+  const maxVal = suffix === "%" ? 100 : 99999999;
+  const trimmed = draft.trim().replace(",", ".");
+  const parsed = Number(trimmed);
+  const isDirty = trimmed === "" || !Number.isFinite(parsed) || parsed !== value;
+
+  const cancel = () => {
+    if (committingRef.current || status === "saving") return;
+    setDraft(String(value));
+    setLocalError("");
     setEditing(false);
   };
 
+  const commit = async () => {
+    if (committingRef.current || status === "saving") return;
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 0 || parsed > maxVal) {
+      setLocalError(
+        suffix === "%"
+          ? "Введите число от 0 до 100."
+          : "Введите число от 0 до 99 999 999.",
+      );
+      return;
+    }
+    if (parsed === value) {
+      setLocalError("");
+      setEditing(false);
+      return;
+    }
+    committingRef.current = true;
+    setLocalError("");
+    try {
+      const ok = await onSave(parsed);
+      if (ok) {
+        setEditing(false);
+      } else {
+        setLocalError("Не удалось сохранить.");
+      }
+    } finally {
+      committingRef.current = false;
+    }
+  };
+
   if (editing) {
+    const busy = status === "saving" || committingRef.current;
     return (
-      <form className="inline-price" onSubmit={event => { event.preventDefault(); void commit(); }}>
-      <input autoFocus required min="0" max={suffix === "%" ? 100 : 99999999}
-        aria-label={label}
-        className="inline-number-input"
-        inputMode="decimal"
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") { setDraft(String(value)); setEditing(false); }
+      <form
+        className={`inline-price${isDirty ? " inline-price-dirty" : ""}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void commit();
         }}
-        step="0.01"
-        type="number"
-        value={draft}
-      />
-      <button className="btn btn-primary btn-sm" aria-label="Сохранить" disabled={status === "saving"}>Сохранить</button>
-      <button className="btn btn-secondary btn-sm" type="button" onClick={() => setEditing(false)}>Отмена</button>
+      >
+        <input
+          autoFocus
+          required
+          min="0"
+          max={maxVal}
+          aria-label={label}
+          aria-invalid={localError ? true : undefined}
+          className="inline-number-input"
+          disabled={busy}
+          inputMode="decimal"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (localError) setLocalError("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              cancel();
+            }
+          }}
+          step="0.01"
+          type="number"
+          value={draft}
+        />
+        <button className="btn btn-primary btn-sm" aria-label="Сохранить" disabled={busy}>
+          {busy ? "Сохранение…" : "Сохранить"}
+        </button>
+        <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={cancel}>
+          Отмена
+        </button>
+        {localError ? (
+          <span className="inline-price-error" role="alert">{localError}</span>
+        ) : isDirty ? (
+          <span className="inline-draft-hint">Не сохранено</span>
+        ) : null}
       </form>
     );
   }
 
+  const ariaLabel = suffix ? `${label} ${value} ${suffix}` : `${label} ${value}`;
   return (
-    <button className="inline-edit-button mono" aria-label={label + " " + value + " " + suffix} disabled={status === "saving"}
-      onClick={() => { setDraft(String(value)); setEditing(true); }} type="button">
+    <button
+      className="inline-edit-button mono"
+      aria-label={ariaLabel}
+      disabled={status === "saving"}
+      onClick={() => {
+        setDraft(String(value));
+        setLocalError("");
+        setEditing(true);
+      }}
+      type="button"
+    >
       <span>{value}{suffix ? <span className="text-muted"> {suffix}</span> : null}</span>
       <span className="edit-pencil">{"✎"}</span>
       <span className={`save-status save-status-${status}`}>{statusIcon(status)}</span>
@@ -141,8 +210,11 @@ function PriceRow({
 }
 
 export default function PriceTable({ initData, materials, onMaterialSaved, onPriceSaved, prices }: Props) {
+  const [conflict, setConflict] = useState("");
   const [priceStatus, setPriceStatus] = useState<Record<string, SaveStatus>>({});
   const [materialStatus, setMaterialStatus] = useState<Record<string, SaveStatus>>({});
+  const inFlightPricesRef = useRef<Set<string>>(new Set());
+  const inFlightMaterialsRef = useRef<Set<string>>(new Set());
 
   const basePrices = useMemo(
     () => prices.filter((p) => {
@@ -161,32 +233,45 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
       return metadata.partition_type === pt && metadata.glass_category === gc;
     });
 
-  const savePrice = async (price: Price, amount: number) => {
+  const savePrice = async (price: Price, amount: number): Promise<boolean> => {
+    if (inFlightPricesRef.current.has(price.id)) return false;
+    inFlightPricesRef.current.add(price.id);
     setPriceStatus((s) => ({ ...s, [price.id]: "saving" }));
     try {
-      const saved = await apiPatch<Price>(`/api/pricing/prices/${price.id}`, initData, { amount });
+      const saved = await apiPatch<Price>(`/api/pricing/prices/${price.id}`, initData, { amount, expected_version: price.updated_at });
       onPriceSaved(saved);
       setPriceStatus((s) => ({ ...s, [price.id]: "saved" }));
-    } catch {
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) setConflict(error.detail);
       setPriceStatus((s) => ({ ...s, [price.id]: "error" }));
+      return false;
+    } finally {
+      inFlightPricesRef.current.delete(price.id);
     }
   };
 
-  const saveMaterialMod = async (mat: Material, pm: number) => {
+  const saveMaterialMod = async (mat: Material, pm: number): Promise<boolean> => {
+    if (inFlightMaterialsRef.current.has(mat.id)) return false;
+    inFlightMaterialsRef.current.add(mat.id);
     setMaterialStatus((s) => ({ ...s, [mat.id]: "saving" }));
     try {
       const saved = await apiPatch<Material>(`/api/pricing/materials/${mat.id}`, initData, { price_modifier: pm });
       onMaterialSaved(saved);
       setMaterialStatus((s) => ({ ...s, [mat.id]: "saved" }));
+      return true;
     } catch {
       setMaterialStatus((s) => ({ ...s, [mat.id]: "error" }));
+      return false;
+    } finally {
+      inFlightMaterialsRef.current.delete(mat.id);
     }
   };
 
   return (
     <div className="pricing-stack">
       {[...Object.values(priceStatus), ...Object.values(materialStatus)].includes("error") &&
-        <div className="error-banner" role="alert">Не удалось сохранить значение. Повторите изменение в строке со знаком ✗.</div>}
+        <div className="error-banner" role="alert">{conflict || "Не удалось сохранить значение. Повторите изменение в строке со знаком ✗."}</div>}
 
       {/* ===== BASE RATES — one section per partition type ===== */}
       {PARTITION_TYPES.map((pt) => {

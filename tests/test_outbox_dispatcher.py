@@ -1,10 +1,16 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.bot.errors import PermanentSendError
 from src.queue import outbox_dispatcher
 from tests.helpers import FakeSender, FakeWhatsAppSender
+
+
+@pytest.fixture(autouse=True)
+def claim_event(monkeypatch):
+    monkeypatch.setattr(outbox_dispatcher.postgres, "claim_outbound", AsyncMock(return_value=True))
 
 
 @pytest.mark.asyncio
@@ -19,10 +25,10 @@ async def test_dispatch_once_marks_success_and_failure(monkeypatch):
     async def fake_get_pending(_pool, limit=20):
         return events
 
-    async def fake_mark_dead(_pool, event_id, error):
+    async def fake_mark_dead(_pool, event_id, error, generation=0):
         calls.append(("dead", event_id, error))
 
-    async def fake_mark_failed(_pool, event_id, error):
+    async def fake_mark_failed(_pool, event_id, error, generation=0):
         calls.append(("failed", event_id, error))
 
     monkeypatch.setattr(outbox_dispatcher.postgres, "get_pending_outbound", fake_get_pending)
@@ -66,10 +72,10 @@ async def test_dispatch_once_sends_whatsapp_event(monkeypatch):
     async def fake_get_pending(_pool, limit=20):
         return events
 
-    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None):
+    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None, generation=0):
         calls.append(("sent", event_id, telegram_message_id, external_message_id))
 
-    async def fake_mark_failed(_pool, event_id, error):
+    async def fake_mark_failed(_pool, event_id, error, generation=0):
         calls.append(("failed", event_id, error))
 
     class _WASender:
@@ -108,10 +114,10 @@ async def test_dispatch_once_sends_manager_whatsapp_event_to_manager_bridge(monk
     async def fake_get_pending(_pool, limit=20):
         return events
 
-    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None):
+    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None, generation=0):
         calls.append(("sent", event_id, telegram_message_id, external_message_id))
 
-    async def fake_mark_failed(_pool, event_id, error):
+    async def fake_mark_failed(_pool, event_id, error, generation=0):
         calls.append(("failed", event_id, error))
 
     class ClientWhatsAppSender:
@@ -156,13 +162,13 @@ async def test_dispatch_once_calls_mark_dead_on_permanent_error(monkeypatch):
     async def fake_get_pending(_pool, limit=20):
         return events
 
-    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None):
+    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None, generation=0):
         calls.append(("sent", event_id))
 
-    async def fake_mark_failed(_pool, event_id, error):
+    async def fake_mark_failed(_pool, event_id, error, generation=0):
         calls.append(("failed", event_id, error))
 
-    async def fake_mark_dead(_pool, event_id, error):
+    async def fake_mark_dead(_pool, event_id, error, generation=0):
         calls.append(("dead", event_id, error))
 
     class BlockedSender:

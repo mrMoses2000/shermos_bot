@@ -234,7 +234,7 @@ async def test_outbox_skips_already_sent_whatsapp(monkeypatch):
     async def fake_get_pending(_pool, limit=20):
         return [{"id": 7, "chat_id": 10, "channel": "whatsapp", "external_message_id": "wa-99", "bot_type": "client"}]
 
-    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None):
+    async def fake_mark_sent(_pool, event_id, telegram_message_id=None, external_message_id=None, generation=0):
         calls.append(("sent", event_id, external_message_id))
 
     class _WASender:

@@ -44,9 +44,8 @@ def _lock_retry_delay(attempt: int) -> int:
 
 async def _schedule_locked_client_job(redis_client: RedisClient, job: Job) -> None:
     if job.attempt >= 24:
-        logger.error("client_job_lock_max_retries_exceeded", extra={"chat_id": job.chat_id, "update_id": job.update_id})
-        return
-    next_job = job.model_copy(update={"attempt": job.attempt + 1})
+        logger.error("client_job_lock_still_busy", extra={"update_id": job.update_id})
+    next_job = job.model_copy(update={"attempt": min(24, job.attempt + 1)})
     delay = _lock_retry_delay(job.attempt)
     await redis_client.schedule_job(CLIENT_DELAYED_QUEUE, next_job, delay)
     logger.info(
@@ -324,15 +323,21 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         )
         if settings.waha_send_images:
             from src.api.portal import examples
+            async def send_image(path, caption):
+                try:
+                    await sender.send_photo("", job.chat_id, path, caption=caption)
+                except Exception as exc:
+                    logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
+
+            for view in views(order):
+                await send_image(render_paths[view], "3D-визуализация")
             try:
-                for view in views(order):
-                    await sender.send_photo("", job.chat_id, render_paths[view], caption="3D-визуализация")
                 for work in await examples(pg_pool, order["details_json"]):
                     description = " · ".join(work[k] for k in (
                         "object_type", "title", "shape", "glass_type", "matting"
                     ) if work[k])
-                    await sender.send_photo(
-                        "", job.chat_id, str(Path(settings.gallery_dir) / work["file_path"]),
+                    await send_image(
+                        str(Path(settings.gallery_dir) / work["file_path"]),
                         caption="Реальная работа · " + (description or pt_names.get(pt, pt)),
                     )
             except Exception as exc:
@@ -1244,10 +1249,8 @@ async def _client_loop(pg_pool, redis_client: RedisClient, sender: WhatsAppSende
                 logger.info("client_delayed_jobs_requeued", extra={"count": moved})
             job = await redis_client.dequeue_job_safe(CLIENT_QUEUE, CLIENT_PROCESSING_QUEUE, timeout=5)
             if job is not None:
-                try:
-                    await process_client_job(job, pg_pool, redis_client, sender)
-                finally:
-                    await redis_client.ack_job(CLIENT_PROCESSING_QUEUE, job)
+                await process_client_job(job, pg_pool, redis_client, sender)
+                await redis_client.ack_job(CLIENT_PROCESSING_QUEUE, job)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1260,10 +1263,8 @@ async def _manager_loop(pg_pool, redis_client: RedisClient, sender: WhatsAppSend
         try:
             job = await redis_client.dequeue_job_safe(MANAGER_QUEUE, MANAGER_PROCESSING_QUEUE, timeout=5)
             if job is not None:
-                try:
-                    await process_manager_job(job, pg_pool, redis_client, sender)
-                finally:
-                    await redis_client.ack_job(MANAGER_PROCESSING_QUEUE, job)
+                await process_manager_job(job, pg_pool, redis_client, sender)
+                await redis_client.ack_job(MANAGER_PROCESSING_QUEUE, job)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
