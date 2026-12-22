@@ -1,4 +1,9 @@
+import { useState, type FormEvent } from "react";
+import type { ApiAuth } from "../api/client";
+import { clock, dayLabel, digits, span } from "../format";
+import ConfirmButton from "./ConfirmButton";
 import OrderStatusBadge from "./OrderStatusBadge";
+import ReschedulePanel from "./ReschedulePanel";
 
 export type Measurement = {
   id: number;
@@ -7,107 +12,151 @@ export type Measurement = {
   status: string;
   client_name?: string;
   client_phone?: string;
-  pending_reschedule_at?: string;
+  pending_reschedule_at?: string | null;
   pending_address?: string | null;
-  order_request_id?: string;
+  order_request_id?: string | null;
+  preview?: string;
 };
 
-function formatDateKey(value: string, zone: string) {
-  return new Date(value).toLocaleDateString("ru-RU", {
-    day: "2-digit",
-    month: "long",
-    timeZone: zone,
-    weekday: "long"
-  });
-}
+export type Decide = (id: number, action: string, body?: Record<string, unknown>) => void;
 
-function formatTime(value: string, zone: string) {
-  return new Date(value).toLocaleTimeString("ru-RU", {
-    hour: "2-digit",
-    hour12: false,
-    minute: "2-digit",
-    timeZone: zone
-  });
-}
+export const isActive = (visit: Measurement) => ["scheduled", "confirmed"].includes(visit.status);
 
-type Props = {
-  items: Measurement[];
+type CardProps = {
+  visit: Measurement;
   zone: string;
   busy: boolean;
-  decide: (id: number, action: string, body?: Record<string, unknown>) => void;
+  decide: Decide;
+  initData?: ApiAuth;
+  next?: boolean;
+  withDay?: boolean;
 };
 
-export default function MeasurementCalendar({ items, zone, busy, decide }: Props) {
-  const groups = items.reduce<Record<string, Measurement[]>>((acc, item) => {
-    const key = formatDateKey(item.scheduled_time, zone);
-    acc[key] = [...(acc[key] || []), item];
-    return acc;
-  }, {});
+export function VisitCard({ visit, zone, busy, decide, initData, next = false, withDay = false }: CardProps) {
+  const [panel, setPanel] = useState<"move" | "cancel" | null>(null);
+  const [reason, setReason] = useState("");
+  const remaining = Date.parse(visit.scheduled_time) - Date.now();
+  const active = isActive(visit);
+  const past = remaining <= 0;
+  const waiting = Boolean(visit.pending_reschedule_at);
+  const phone = digits(visit.client_phone);
+  const toggle = (name: "move" | "cancel") => setPanel((current) => (current === name ? null : name));
+
+  function cancel(event: FormEvent) {
+    event.preventDefault();
+    if (!reason.trim()) return;
+    setPanel(null);
+    decide(visit.id, "cancel", { reason: reason.trim() });
+  }
 
   return (
-    <div className="measurement-list">
-      {Object.entries(groups).map(([date, measurements]) => (
-        <section className="date-group" key={date}>
-          <h2 className="date-separator">{date}</h2>
-          {measurements.map((item) => {
-            const remaining = Date.parse(item.scheduled_time) - Date.now();
-            const active = ["scheduled","confirmed"].includes(item.status);
-            return (
-            <article className="measurement-card" key={item.id}>
-              <div className="measurement-topline">
-                <strong className="measurement-time">{formatTime(item.scheduled_time, zone)}</strong>
-                {active && remaining >= 0 && remaining <= 7200000 && <span className="badge badge-warning">До выезда ≤ 2 ч</span>}
-                <OrderStatusBadge status={item.status} />
+    <article className={`visit${next ? " is-next" : ""}${active ? "" : " is-closed"}`} aria-label={`Замер №${visit.id}`}>
+      <div className="visit-when">
+        <strong>{clock(visit.scheduled_time, zone)}</strong>
+        {withDay && <span>{dayLabel(visit.scheduled_time, zone)}</span>}
+        {active && !past && remaining <= 7200000 && <span className="visit-soon">До выезда {span(remaining)}</span>}
+      </div>
+      <div className="visit-main">
+        <div className="visit-head">
+          <h3>{visit.address || "Адрес не указан"}</h3>
+          <OrderStatusBadge status={visit.status} />
+        </div>
+        <p className="visit-who">{visit.client_name || "Клиент"} · замер №{visit.id}</p>
+        <div className="links">
+          {phone && <a href={"tel:+" + phone}>Позвонить</a>}
+          {phone && <a href={"https://wa.me/" + phone} target="_blank" rel="noreferrer">WhatsApp</a>}
+          {visit.preview && <a href={visit.preview} target="_blank" rel="noreferrer">Проект и размеры</a>}
+        </div>
+
+        {active && visit.pending_address && (
+          <div className="ask-client">
+            <p>Клиент просит приехать по другому адресу</p>
+            <strong>{visit.pending_address}</strong>
+            {past ? (
+              <p role="alert">Время замера прошло. Согласовать адрес уже нельзя. Свяжитесь с клиентом.</p>
+            ) : (
+              <div className="acts">
+                <button className="btn btn-primary" disabled={busy}
+                  onClick={() => decide(visit.id, "address", { accept: true, address: visit.pending_address })}>Принять адрес</button>
+                <button className="btn btn-secondary" disabled={busy}
+                  onClick={() => decide(visit.id, "address", { accept: false, address: visit.pending_address })}>Отклонить</button>
               </div>
-              <p className="section-subtitle">Замер №{item.id} {item.order_request_id && " · Заказ " + item.order_request_id.slice(0,8)}</p>
-              <div><strong>{item.client_name}</strong> {item.client_phone &&
-                <a className="phone" href={"tel:" + item.client_phone.replace(/[^+0-9]/g,"")}>{item.client_phone}</a>}</div>
-              <p className="measurement-address">{item.address || "Адрес не указан"}</p>
-              {active && (item.pending_address ? <div className="address-change">
-                <p>Клиент просит изменить адрес</p>
-                <strong>{item.pending_address}</strong>
-                {remaining <= 0 ? <p role="alert">Время замера прошло. Согласовать адрес уже нельзя. Свяжитесь с клиентом.</p> :
-                <div className="visit-actions">
-                  <button className="btn btn-primary" disabled={busy} onClick={() => decide(item.id, "address", {accept: true, address: item.pending_address})}>Принять адрес</button>
-                  <button className="btn btn-secondary" disabled={busy} onClick={() => decide(item.id, "address", {accept: false, address: item.pending_address})}>Отклонить</button>
-                </div>}
-              </div> : <>
-                {item.pending_reschedule_at && <p>Ждём ответа клиента на перенос · {formatDateKey(item.pending_reschedule_at, zone)}, {formatTime(item.pending_reschedule_at, zone)}</p>}
-                <div className="visit-actions">
-                  {item.status === "scheduled" && remaining > 0 && !item.pending_reschedule_at &&
-                    <button className="btn btn-primary" disabled={busy} onClick={() => decide(item.id, "confirm")}>Подтвердить</button>}
-                  {item.status === "confirmed" && remaining <= 0 && !item.pending_reschedule_at &&
-                    <button className="btn btn-secondary" disabled={busy} onClick={() => { if (window.confirm("Завершить замер №" + item.id + " и уведомить клиента?")) decide(item.id, "complete"); }}>Замер выполнен</button>}
-                  <details>
-                    <summary>Предложить перенос</summary>
-                    <form onSubmit={event => {
-                      event.preventDefault();
-                      const [date, time] = String(new FormData(event.currentTarget).get("slot")).split("T");
-                      decide(item.id, "proposal", {date, time});
-                    }}>
-                      <input className="form-input" aria-label="Новые дата и время" name="slot" required type="datetime-local" step="900" />
-                      <button disabled={busy} className="btn btn-primary">Предложить клиенту</button>
-                    </form>
-                  </details>
-                </div>
-              </>)}
-              {active && <div className="visit-actions">
-                  <details>
-                    <summary>Отменить замер</summary>
-                    <form onSubmit={event => {
-                      event.preventDefault();
-                      const reason = String(new FormData(event.currentTarget).get("reason")).trim();
-                      if (reason && window.confirm("Отменить замер №" + item.id + " и отправить причину клиенту?")) {
-                        decide(item.id, "cancel", { reason });
-                      }
-                    }}>
-                      <input className="form-input" aria-label="Причина отмены" name="reason" required maxLength={250} placeholder="Причина для клиента"/>
-                      <button disabled={busy} className="btn btn-danger">Отменить и сообщить</button>
-                    </form>
-                  </details>
-              </div>}
-            </article>
-          );})}
+            )}
+          </div>
+        )}
+        {active && !visit.pending_address && visit.pending_reschedule_at && (
+          <p className="note">Ждём ответа клиента: {dayLabel(visit.pending_reschedule_at, zone)}, {clock(visit.pending_reschedule_at, zone)}</p>
+        )}
+        {active && !visit.pending_address && past && visit.status === "confirmed" && !waiting && (
+          <p className="note">Время замера прошло. Отметьте, что замер выполнен, или назначьте новое время.</p>
+        )}
+        {active && !visit.pending_address && past && visit.status === "scheduled" && (
+          <p className="note">Время замера прошло, а запись не подтверждена. Предложите новое время или отмените замер.</p>
+        )}
+
+        {active && (
+          <div className="acts">
+            {!visit.pending_address && !waiting && visit.status === "scheduled" && !past && (
+              <button className="btn btn-primary" disabled={busy} onClick={() => decide(visit.id, "confirm")}>Подтвердить</button>
+            )}
+            {!visit.pending_address && !waiting && visit.status === "confirmed" && past && (
+              <ConfirmButton tone="primary" label="Замер выполнен" disabled={busy}
+                question="Завершить замер? Клиент получит сообщение." confirmLabel="Да, выполнен"
+                onConfirm={() => decide(visit.id, "complete")} />
+            )}
+            {!visit.pending_address && (
+              <button type="button" className="btn btn-secondary" aria-expanded={panel === "move"} onClick={() => toggle("move")}>
+                {waiting ? "Предложить другое время" : "Перенести"}
+              </button>
+            )}
+            <button type="button" className="btn btn-quiet-stop" aria-expanded={panel === "cancel"} onClick={() => toggle("cancel")}>
+              Отменить замер
+            </button>
+          </div>
+        )}
+        {active && panel === "move" && !visit.pending_address && (
+          <ReschedulePanel initData={initData} zone={zone} busy={busy}
+            onPropose={(date, time) => { setPanel(null); decide(visit.id, "proposal", { date, time }); }} />
+        )}
+        {active && panel === "cancel" && (
+          <form className="move" onSubmit={cancel}>
+            <label className="form-group">
+              <span className="form-label">Причина. Её увидит клиент</span>
+              <input className="form-input" value={reason} onChange={(event) => setReason(event.target.value)}
+                autoFocus required maxLength={250} placeholder="Например: мастер заболел" />
+            </label>
+            <div className="acts">
+              <button disabled={busy || !reason.trim()} className="btn btn-stop">Отменить и сообщить</button>
+              <button type="button" className="btn btn-secondary" onClick={() => setPanel(null)}>Не отменять</button>
+            </div>
+          </form>
+        )}
+      </div>
+    </article>
+  );
+}
+
+type Props = { items: Measurement[]; zone: string; busy: boolean; decide: Decide; initData?: ApiAuth };
+
+export default function MeasurementCalendar({ items, zone, busy, decide, initData }: Props) {
+  const next = items.filter((item) => isActive(item) && Date.parse(item.scheduled_time) > Date.now())
+    .sort((a, b) => Date.parse(a.scheduled_time) - Date.parse(b.scheduled_time))[0];
+  const groups = new Map<string, Measurement[]>();
+  for (const item of items) {
+    const key = dayLabel(item.scheduled_time, zone);
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return (
+    <div className="days">
+      {[...groups].map(([day, visits]) => (
+        <section key={day}>
+          <h2>{day}</h2>
+          <div className="sheet">
+            {visits.map((visit) => (
+              <VisitCard key={visit.id} visit={visit} zone={zone} busy={busy} decide={decide}
+                initData={initData} next={visit.id === next?.id} />
+            ))}
+          </div>
         </section>
       ))}
     </div>

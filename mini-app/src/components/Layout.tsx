@@ -46,21 +46,10 @@ export function Icon({ id }: { id: Page }) {
   );
 }
 
-function BrandMark({ compact = false }: { compact?: boolean }) {
-  const width = compact ? 22 : 28;
-  const height = compact ? 24 : 30;
+function BrandMark() {
   return (
-    <svg
-      className="cab-brand-mark"
-      aria-hidden="true"
-      width={width}
-      height={height}
-      viewBox="0 0 30 32"
-      fill="none"
-    >
-      <rect x="2" y="3" width="17" height="26" fill="rgba(186, 206, 232, 0.06)" />
-      <path d="M2 29V3h17v26H2zM10.5 3v26M2 15.5h17" stroke="var(--accent)" strokeWidth="1.5" strokeLinejoin="round" />
-      <path d="M22 4l6 3v18l-6 3" stroke="rgba(186, 206, 232, 0.55)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <svg className="cab-brand-mark" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M3 3h18v18H3zM12 3v18M3 9h18" stroke="currentColor" strokeWidth="2.2" />
     </svg>
   );
 }
@@ -103,12 +92,30 @@ function MoreIcon() {
   );
 }
 
+function CloseIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    >
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
 type Props = { master: boolean; page: Page; onLogout: () => void; children: ReactNode };
 
 export default function Layout({ master, page, onLogout, children }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const firstMoreLinkRef = useRef<HTMLAnchorElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const wasMoreOpenRef = useRef(false);
   const moreMenuId = useId();
   const moreTitleId = useId();
@@ -116,6 +123,7 @@ export default function Layout({ master, page, onLogout, children }: Props) {
   const visibleSections = sections(master);
   const byId = new Map(visibleSections.map((item) => [item.id, item]));
   const roleLabel = master ? "Мастер" : "Владелец";
+  const homeHref = master ? "#measurements" : "#dashboard";
 
   const sidebarGroups = SIDEBAR_GROUPS.map((group) => ({
     title: group.title,
@@ -161,19 +169,38 @@ export default function Layout({ master, page, onLogout, children }: Props) {
       }
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+
+    const onResize = () => {
+      if (window.innerWidth > 820) {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    };
   }, [moreOpen]);
 
   return (
     <div className="app-shell cab-shell">
+      <button
+        type="button"
+        className="cab-skip-link"
+        onClick={() => mainRef.current?.focus()}
+      >
+        Перейти к содержимому
+      </button>
+
       <header className="cab-mobile-header">
-        <div className="cab-brand">
-          <BrandMark compact />
+        <a href={homeHref} className="cab-brand">
+          <BrandMark />
           <div className="cab-brand-text">
             <span className="cab-brand-name">Мир Стекла</span>
             <small className="cab-brand-role">{roleLabel} · Бишкек</small>
           </div>
-        </div>
+        </a>
         <button className="cab-mobile-logout" type="button" onClick={onLogout}>
           <LogoutIcon />
           <span>Выйти</span>
@@ -182,13 +209,13 @@ export default function Layout({ master, page, onLogout, children }: Props) {
 
       <aside className="cab-sidebar">
         <div className="cab-sidebar-head">
-          <div className="cab-brand">
+          <a href={homeHref} className="cab-brand">
             <BrandMark />
             <div className="cab-brand-text">
               <span className="cab-brand-name">Мир Стекла</span>
               <small className="cab-brand-role">{roleLabel} · Бишкек</small>
             </div>
-          </div>
+          </a>
         </div>
 
         <nav className="cab-sidebar-nav" aria-label="Разделы кабинета">
@@ -218,7 +245,9 @@ export default function Layout({ master, page, onLogout, children }: Props) {
         </div>
       </aside>
 
-      <main className="content cab-content">{children}</main>
+      <main ref={mainRef} tabIndex={-1} className="content cab-content">
+        {children}
+      </main>
 
       <nav
         className={master ? "cab-dock is-master" : "cab-dock"}
@@ -279,7 +308,7 @@ export default function Layout({ master, page, onLogout, children }: Props) {
                 aria-label="Закрыть меню"
                 onClick={() => closeMore(true)}
               >
-                ×
+                <CloseIcon />
               </button>
             </div>
             <nav className="cab-more-grid" aria-label="Дополнительные разделы">

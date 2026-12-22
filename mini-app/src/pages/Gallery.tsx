@@ -61,7 +61,7 @@ function PlusIcon() {
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth="1.8"
       strokeLinecap="round"
       aria-hidden="true"
     >
@@ -79,7 +79,7 @@ function SearchIcon() {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -98,11 +98,30 @@ function CloseIcon() {
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.6"
       strokeLinecap="round"
       aria-hidden="true"
     >
       <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  );
+}
+
+function FilterIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 6h3m4 0h8M2.5 14h8m4 0h3" />
+      <circle cx="7.5" cy="6" r="2" />
+      <circle cx="12.5" cy="14" r="2" />
     </svg>
   );
 }
@@ -115,7 +134,7 @@ function CameraIcon({ size = 14 }: { size?: number }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.45"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -135,17 +154,17 @@ function PartitionGlyph({ type }: { type: PartitionType }) {
       viewBox="0 0 20 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.25"
+      strokeWidth="1.35"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
       <rect x="1.5" y="2" width="17" height="12" rx="1" />
-      {type === "fixed" && <path d="M10 2v12M1.5 8h17" strokeOpacity="0.65" />}
+      {type === "fixed" && <path d="M10 2v12M1.5 8h17" strokeOpacity="0.55" />}
       {type === "sliding_2" && (
         <>
           <path d="M10 2v12" />
-          <path d="M6.5 8h7M12 6.5L13.5 8 12 9.5" strokeOpacity="0.85" />
+          <path d="M6.5 8h7M12 6.5L13.5 8 12 9.5" />
         </>
       )}
       {type === "sliding_3" && (
@@ -157,7 +176,7 @@ function PartitionGlyph({ type }: { type: PartitionType }) {
       {type === "sliding_4" && (
         <>
           <path d="M5.75 2v12M10 2v12M14.25 2v12" />
-          <path d="M4 8h12" strokeOpacity="0.55" />
+          <path d="M4 8h12" strokeOpacity="0.5" />
         </>
       )}
     </svg>
@@ -171,62 +190,62 @@ function PartitionBlueprint() {
       viewBox="0 0 440 264"
       fill="none"
       role="img"
-      aria-label="Архитектурный чертёж трёхстворчатой стеклянной перегородки"
+      aria-label="Схема трёхстворчатой стеклянной перегородки"
     >
       <defs>
         <linearGradient id="gl-glass-pane" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="rgba(203,213,225,0.09)" />
-          <stop offset="50%" stopColor="rgba(148,163,184,0.02)" />
-          <stop offset="100%" stopColor="rgba(203,213,225,0.07)" />
+          <stop offset="0%" stopColor="#dfe5e9" stopOpacity="0.62" />
+          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.35" />
+          <stop offset="100%" stopColor="#dfe5e9" stopOpacity="0.45" />
         </linearGradient>
         <linearGradient id="gl-glass-active" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(226,232,240,0.12)" />
-          <stop offset="100%" stopColor="rgba(148,163,184,0.03)" />
+          <stop offset="0%" stopColor="#d5dde2" stopOpacity="0.78" />
+          <stop offset="100%" stopColor="#f1f4f6" stopOpacity="0.6" />
         </linearGradient>
       </defs>
 
       {/* Top width dimension line */}
-      <g stroke="rgba(148,163,184,0.45)" strokeWidth="0.9">
+      <g stroke="#8b96a0" strokeWidth="0.9">
         <path d="M52 24h300" />
         <path d="M52 19v18M352 19v18" />
-        <path d="M49 27l6-6M349 27l6-6" strokeWidth="1" />
-        <path d="M152 21v6M252 21v6" strokeDasharray="2 2" strokeOpacity="0.7" />
+        <path d="M49 27l6-6M349 27l6-6" strokeWidth="1.05" />
+        <path d="M152 21v6M252 21v6" strokeDasharray="2 2" strokeOpacity="0.75" />
       </g>
       <text
         x="202"
         y="17"
         textAnchor="middle"
-        fill="rgba(203,213,225,0.72)"
+        fill="#525c66"
         fontSize="10"
         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-        letterSpacing="0.12em"
+        letterSpacing="0.1em"
       >
         3 200
       </text>
 
       {/* Right height dimension line */}
-      <g stroke="rgba(148,163,184,0.45)" strokeWidth="0.9">
+      <g stroke="#8b96a0" strokeWidth="0.9">
         <path d="M388 46v184" />
         <path d="M372 46h21M372 230h21" />
-        <path d="M385 49l6-6M385 233l6-6" strokeWidth="1" />
+        <path d="M385 49l6-6M385 233l6-6" strokeWidth="1.05" />
       </g>
       <text
         x="404"
         y="141"
         textAnchor="middle"
-        fill="rgba(203,213,225,0.72)"
+        fill="#525c66"
         fontSize="10"
         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-        letterSpacing="0.12em"
+        letterSpacing="0.1em"
         transform="rotate(-90 404 141)"
       >
         2 700
       </text>
 
       {/* Ceiling & floor slab lines */}
-      <path d="M28 46h336" stroke="rgba(203,213,225,0.35)" strokeWidth="1" />
-      <path d="M28 230h336" stroke="rgba(203,213,225,0.48)" strokeWidth="1.2" />
-      <g stroke="rgba(148,163,184,0.22)" strokeWidth="0.8">
+      <path d="M28 46h336" stroke="#aab4bd" strokeWidth="1" />
+      <path d="M28 230h336" stroke="#14181c" strokeOpacity="0.45" strokeWidth="1.2" />
+      <g stroke="#aab4bd" strokeWidth="0.85">
         <path d="M40 230l-5 8M62 230l-5 8M84 230l-5 8M106 230l-5 8M128 230l-5 8M150 230l-5 8M172 230l-5 8M194 230l-5 8M216 230l-5 8M238 230l-5 8M260 230l-5 8M282 230l-5 8M304 230l-5 8M326 230l-5 8M348 230l-5 8" />
       </g>
 
@@ -236,74 +255,70 @@ function PartitionBlueprint() {
         y="46"
         width="300"
         height="11"
-        fill="rgba(30,41,59,0.75)"
-        stroke="rgba(226,232,240,0.55)"
-        strokeWidth="1"
+        fill="#e2e7ea"
+        stroke="#14181c"
+        strokeWidth="1.15"
       />
-      <path d="M56 51.5h292" stroke="rgba(148,163,184,0.35)" strokeWidth="0.75" />
+      <path d="M56 51.5h292" stroke="#8b96a0" strokeWidth="0.75" />
 
       {/* Outer wall jambs */}
-      <rect x="46" y="46" width="6" height="184" fill="rgba(30,41,59,0.7)" stroke="rgba(203,213,225,0.4)" strokeWidth="0.9" />
-      <rect x="352" y="46" width="6" height="184" fill="rgba(30,41,59,0.7)" stroke="rgba(203,213,225,0.4)" strokeWidth="0.9" />
+      <rect x="46" y="46" width="6" height="184" fill="#e2e7ea" stroke="#525c66" strokeWidth="0.9" />
+      <rect x="352" y="46" width="6" height="184" fill="#e2e7ea" stroke="#525c66" strokeWidth="0.9" />
 
       {/* Panel 1 — fixed left */}
-      <rect x="52" y="57" width="100" height="173" fill="url(#gl-glass-pane)" stroke="rgba(226,232,240,0.52)" strokeWidth="1.15" />
-      {/* Panel 1 mullions */}
-      <g stroke="rgba(203,213,225,0.42)" strokeWidth="0.9">
+      <rect x="52" y="57" width="100" height="173" fill="url(#gl-glass-pane)" stroke="#14181c" strokeOpacity="0.72" strokeWidth="1.1" />
+      <g stroke="#14181c" strokeOpacity="0.28" strokeWidth="0.9">
         <path d="M52 100h100M52 143h100M52 186h100" />
       </g>
-      {/* Diagonal glass sheen */}
-      <path d="M64 166l30-80M74 176l34-90" stroke="rgba(226,232,240,0.16)" strokeWidth="1" />
+      <path d="M64 166l30-80M74 176l34-90" stroke="#ffffff" strokeOpacity="0.72" strokeWidth="1.2" />
 
       {/* Panel 3 — fixed right */}
-      <rect x="252" y="57" width="100" height="173" fill="url(#gl-glass-pane)" stroke="rgba(226,232,240,0.52)" strokeWidth="1.15" />
-      {/* Panel 3 mullions */}
-      <g stroke="rgba(203,213,225,0.42)" strokeWidth="0.9">
+      <rect x="252" y="57" width="100" height="173" fill="url(#gl-glass-pane)" stroke="#14181c" strokeOpacity="0.72" strokeWidth="1.1" />
+      <g stroke="#14181c" strokeOpacity="0.28" strokeWidth="0.9">
         <path d="M252 100h100M252 143h100M252 186h100" />
       </g>
-      <path d="M276 168l30-82M286 178l34-92" stroke="rgba(226,232,240,0.15)" strokeWidth="1" />
+      <path d="M276 168l30-82M286 178l34-92" stroke="#ffffff" strokeOpacity="0.72" strokeWidth="1.2" />
 
-      {/* Panel 2 — sliding center leaf (subtle elevation highlight) */}
+      {/* Panel 2 — sliding center leaf */}
       <rect
         x="146"
         y="57"
         width="112"
         height="171"
         fill="url(#gl-glass-active)"
-        stroke="rgba(248,250,252,0.78)"
-        strokeWidth="1.3"
+        stroke="#14181c"
+        strokeWidth="1.5"
       />
       {/* Top roller carriage brackets */}
-      <rect x="160" y="49" width="14" height="5" rx="1" fill="rgba(226,232,240,0.22)" stroke="rgba(226,232,240,0.68)" strokeWidth="0.85" />
-      <rect x="230" y="49" width="14" height="5" rx="1" fill="rgba(226,232,240,0.22)" stroke="rgba(226,232,240,0.68)" strokeWidth="0.85" />
+      <rect x="160" y="49" width="14" height="5" rx="1" fill="#dfe5e9" stroke="#14181c" strokeWidth="0.95" />
+      <rect x="230" y="49" width="14" height="5" rx="1" fill="#dfe5e9" stroke="#14181c" strokeWidth="0.95" />
       {/* Sliding leaf mullions */}
-      <g stroke="rgba(226,232,240,0.58)" strokeWidth="1">
+      <g stroke="#14181c" strokeOpacity="0.45" strokeWidth="1">
         <path d="M146 100h112M146 143h112M146 186h112" />
       </g>
-      {/* Glass sheen on sliding panel */}
-      <path d="M168 175l36-96M180 183l38-102" stroke="rgba(248,250,252,0.22)" strokeWidth="1.15" />
+      <path d="M168 175l36-96M180 183l38-102" stroke="#ffffff" strokeOpacity="0.78" strokeWidth="1.4" />
 
       {/* Recessed vertical handle bar */}
-      <rect x="155" y="128" width="3" height="30" rx="1" fill="rgba(248,250,252,0.75)" />
+      <rect x="155" y="128" width="3" height="30" rx="1" fill="#14181c" />
 
       {/* Sliding motion indicator */}
-      <g stroke="rgba(226,232,240,0.68)" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
+      <g stroke="#14181c" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
         <path d="M174 212h56" />
         <path d="M180 208l-6 4 6 4M224 208l6 4-6 4" />
       </g>
 
-      {/* Floor guide pin callout */}
-      <rect x="198" y="226" width="8" height="4" fill="rgba(226,232,240,0.55)" />
+      {/* Floor guide pin */}
+      <rect x="198" y="226" width="8" height="4" fill="#14181c" />
 
       {/* Section label */}
       <text
         x="202"
         y="254"
         textAnchor="middle"
-        fill="rgba(148,163,184,0.68)"
+        fill="#525c66"
         fontSize="9.5"
         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-        letterSpacing="0.16em"
+        letterSpacing="0.14em"
       >
         ФАСАД 1 : 25 · 3 СТВОРКИ
       </text>
@@ -314,12 +329,12 @@ function PartitionBlueprint() {
 function NoResultsIcon() {
   return (
     <svg
-      width="28"
-      height="28"
+      width="26"
+      height="26"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.25"
+      strokeWidth="1.4"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -343,12 +358,24 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
   const [shapeFilter, setShapeFilter] = useState<ShapeType | "all">("all");
 
   const [editor, setEditor] = useState<EditorState>(() =>
-    location.hash === "#gallery/add" ? {initial: null} : null
+    location.hash === "#gallery/add" ? { initial: null } : null
   );
   useEffect(() => {
     if (editor) window.scrollTo(0, 0);
     if (location.hash === "#gallery/add") history.replaceState(null, "", "#gallery");
   }, [editor]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (location.hash === "#gallery/add") {
+        setError(null);
+        setEditor({ initial: null });
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"edit" | "toggle" | "delete" | null>(null);
 
@@ -398,11 +425,8 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
     return { total: works.length, published, draft, unphotographed };
   }, [works]);
 
-  const hasActiveFilters =
-    query.trim() !== "" ||
-    statusFilter !== "all" ||
-    typeFilter !== "all" ||
-    shapeFilter !== "all";
+  const activeSelectCount = [statusFilter, typeFilter, shapeFilter].filter((v) => v !== "all").length;
+  const hasActiveFilters = query.trim() !== "" || activeSelectCount > 0;
 
   const filteredWorks = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -517,7 +541,10 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
       <GalleryEditor
         initData={initData}
         initial={editor.initial}
-        onClose={() => { setEditor(null); void loadWorks(); }}
+        onClose={() => {
+          setEditor(null);
+          void loadWorks();
+        }}
         onSaved={() => void handleEditorSaved()}
       />
     );
@@ -541,7 +568,7 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
                 ]
                   .filter(Boolean)
                   .join(" · ")
-              : "Фотографии выполненных заказов."}
+              : "Снимки готовых перегородок для клиентов в WhatsApp."}
           </p>
         </div>
         {works.length > 0 && (
@@ -594,7 +621,7 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
             <div className="gl-onboarding-copy">
               <h3 className="gl-onboarding-title">Добавьте первую работу</h3>
               <p className="gl-onboarding-text">
-                Загрузите снимки одного объекта. Менеджер покажет обложку и описание клиентам, которые выбрали похожую перегородку.
+                Загрузите фотографии одного объекта. Опубликованные работы бот показывает клиентам в WhatsApp, когда они выбирают похожую перегородку.
               </p>
               <button
                 type="button"
@@ -609,24 +636,24 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
 
           <ol className="gl-onboarding-steps">
             <li>
-              <span className="gl-step-num">01</span>
+              <span className="gl-step-num">1</span>
               <div>
-                <strong>Загрузите фото</strong>
-                <span>Выберите обложку. Лучше всего подойдёт общий план.</span>
+                <strong>Выберите фото</strong>
+                <span>Отметьте лучший общий план как обложку.</span>
               </div>
             </li>
             <li>
-              <span className="gl-step-num">02</span>
+              <span className="gl-step-num">2</span>
               <div>
-                <strong>Опишите конструкцию</strong>
-                <span>Укажите объект, форму, число створок и стекло.</span>
+                <strong>Укажите перегородку и объект</strong>
+                <span>Добавьте короткое описание для клиента без адресов и телефонов.</span>
               </div>
             </li>
             <li>
-              <span className="gl-step-num">03</span>
+              <span className="gl-step-num">3</span>
               <div>
-                <strong>Опубликуйте</strong>
-                <span>Проверьте описание и убедитесь, что на фото нет личных данных.</span>
+                <strong>Сохраните или опубликуйте</strong>
+                <span>Черновик виден только вам. В WhatsApp работа попадёт после публикации.</span>
               </div>
             </li>
           </ol>
@@ -662,15 +689,17 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
               )}
             </div>
 
-            <button type="button" className="gl-filter-toggle btn btn-secondary"
-              aria-expanded={filtersOpen} aria-controls="gallery-filters"
-              onClick={() => setFiltersOpen(open => !open)}>
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-                strokeWidth="1.5" aria-hidden="true">
-                <path d="M2 6h3m4 0h9M2 14h9m4 0h3" /><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/>
-              </svg>
-              Фильтры{[statusFilter,typeFilter,shapeFilter].some(v => v !== "all") ? " •" : ""}
+            <button
+              type="button"
+              className={`gl-filter-toggle btn btn-secondary${activeSelectCount > 0 ? " is-active" : ""}`}
+              aria-expanded={filtersOpen}
+              aria-controls="gallery-filters"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <FilterIcon />
+              <span>Фильтры{activeSelectCount > 0 ? ` (${activeSelectCount})` : ""}</span>
             </button>
+
             <div id="gallery-filters" className="gl-filter-row" data-open={filtersOpen}>
               <div
                 className="gl-segmented"
@@ -743,7 +772,7 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
               </span>
               <p className="gl-no-results-title">Работы не найдены</p>
               <p className="gl-no-results-text">
-                Измените поисковый запрос или сбросьте выбранные фильтры.
+                Попробуйте изменить запрос или сбросить выбранные фильтры.
               </p>
               <button
                 type="button"
@@ -781,7 +810,10 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
                 return (
                   <li key={work.id} className="gl-grid-item">
                     <article className="gl-card" aria-busy={isBusy}>
-                      <div className="gl-media">
+                      <div
+                        className="gl-media"
+                        onClick={() => void openEdit(work)}
+                      >
                         <div className="gl-media-fallback" aria-hidden="true">
                           <CameraIcon size={24} />
                           <span>{photoCount === 0 ? "Нет фото" : ""}</span>
@@ -820,12 +852,17 @@ export default function Gallery({ initData }: { initData: ApiAuth }) {
                         {materialLine && (
                           <p className="gl-card-material">{materialLine}</p>
                         )}
+                        {!work.is_published && photoCount === 0 && (
+                          <p className="gl-card-note">
+                            Добавьте фото, чтобы опубликовать в WhatsApp
+                          </p>
+                        )}
                       </div>
 
                       <div className="gl-card-footer">
                         <button
                           type="button"
-                          className="gl-action"
+                          className="gl-action gl-action--edit"
                           disabled={anyBusy}
                           onClick={() => void openEdit(work)}
                         >

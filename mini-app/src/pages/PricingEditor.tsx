@@ -161,7 +161,10 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     return (
       <div className="empty-state">
         <div className="empty-state-icon" aria-hidden="true">
-          💳
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2" />
+            <path d="M2 10h20" />
+          </svg>
         </div>
         <p className="empty-state-text">Прайс-лист пока не загружен.</p>
       </div>
@@ -174,7 +177,7 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
         <p className="section-subtitle">Нажмите на сумму. Введите новое значение и сохраните его.</p>
       </div>
       <PolicyField initData={initData} field="usd_kgs"/>
-      <details className="table-card" style={{padding:16}}>
+      <details className="table-card pricing-add-card">
         <summary>Добавить услугу в прайс</summary>
         <p className="section-subtitle">Дополнительные услуги согласуются отдельно. В автоматический расчёт они не входят.</p>
         <form className="form-grid" onSubmit={async e => {

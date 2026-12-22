@@ -84,6 +84,15 @@ export function PrivatePhoto({ id, className, alt = "Пример работы",
     };
   }, [id, full]);
 
-  return <img ref={ref} className={className} src={source || undefined}
-    alt={failed ? "Фото недоступно" : source ? alt : ""} decoding="async" />;
+  return (
+    <img
+      ref={ref}
+      className={className}
+      src={source || undefined}
+      alt={failed ? "Фото недоступно" : source ? alt : ""}
+      data-loaded={source ? "true" : "false"}
+      data-failed={failed ? "true" : "false"}
+      decoding="async"
+    />
+  );
 }

@@ -1,139 +1,19 @@
-.measurement-alerts {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.measurement-alerts-panel {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  border-radius: var(--radius-xl);
-  background: rgba(251, 191, 36, 0.07);
-}
-
-.measurement-alerts-panel.has-escalated {
-  border-color: rgba(248, 113, 113, 0.45);
-  background: rgba(248, 113, 113, 0.07);
-}
-
-.measurement-alerts-header {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.measurement-alerts-title {
-  color: var(--color-warning);
-  font-size: var(--text-base);
-  font-weight: var(--font-semibold);
-  line-height: 1.3;
-}
-
-.measurement-alerts-panel.has-escalated .measurement-alerts-title {
-  color: var(--color-error);
-}
-
-.measurement-alerts-note {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.measurement-alerts-list {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.measurement-alert-card {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--color-warning);
-  border-radius: var(--radius-lg);
-  background: rgba(15, 23, 42, 0.72);
-  overflow-wrap: anywhere;
-}
-
-.measurement-alert-card--cancelled,
-.measurement-alert-card--escalated {
-  border-left-color: var(--color-error);
-}
-
-.measurement-alert-card--address {
-  border-left-color: var(--color-warning);
-}
-
-.measurement-alert-card--declined {
-  border-left-color: var(--orange-400);
-}
-
-.measurement-alert-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.measurement-alert-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-.measurement-alert-heading {
-  color: var(--text-primary);
-  font-size: var(--text-base);
-  font-weight: var(--font-semibold);
-  line-height: 1.35;
-}
-
-.measurement-alert-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.measurement-alert-instruction {
-  color: #dbe6f4;
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.measurement-alert-error {
-  color: var(--color-error);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.measurement-alert-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin-top: 2px;
-}
-
-@media (max-width: 520px) {
-  .measurement-alerts-panel {
-    padding: var(--space-3);
-  }
-
-  .measurement-alert-card {
-    padding: 12px;
-  }
-
-  .measurement-alert-meta {
-    display: grid;
-    gap: 2px;
-  }
-
-  .measurement-alert-actions .btn {
-    width: 100%;
-  }
+.measurement-alerts-panel { position: relative; overflow: hidden; border-radius: 14px; background: var(--tape-soft); }
+.measurement-alerts-panel.has-escalated::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 8px; background: var(--stop); }
+.measurement-alerts-header { display: grid; gap: 4px; padding: 16px 20px 12px 26px; }
+.measurement-alerts-title { font-size: 17px; font-weight: 600; }
+.measurement-alerts-note { max-width: 64ch; font-size: 14px; line-height: 1.5; }
+.measurement-alert-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; padding: 14px 20px 16px 26px; border-top: 1px solid rgba(20, 24, 28, 0.14); }
+.measurement-alert-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.measurement-alert-heading { font-weight: 600; }
+.measurement-alert-repeat { color: var(--stop); font-size: 14px; font-weight: 600; }
+.measurement-alert-meta { font-size: 14px; font-variant-numeric: tabular-nums; }
+.measurement-alert-instruction { font-size: 15px; line-height: 1.5; }
+.measurement-alert-error { color: var(--stop); font-size: 14px; font-weight: 500; }
+.measurement-alert-card > :not(.measurement-alert-actions) { grid-column: 1; }
+.measurement-alert-actions { grid-column: 2; grid-row: 1 / span 4; align-self: center; }
+@media (max-width: 560px) {
+  .measurement-alerts-header { padding: 14px 16px 10px 22px; }
+  .measurement-alert-card { grid-template-columns: minmax(0, 1fr); padding: 12px 16px 14px 22px; }
+  .measurement-alert-actions { grid-column: 1; grid-row: auto; margin-top: 6px; }
 }

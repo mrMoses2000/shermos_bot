@@ -18,34 +18,22 @@ export type MeasurementAlert = {
 
 type AlertCopy = {
   title: string;
-  badge: string;
-  badgeClass: string;
-  cardModifier: string;
   instruction: string;
 };
 
 const ALERT_COPY: Record<MeasurementAlertKind, AlertCopy> = {
   client_cancelled: {
     title: "Клиент отменил замер",
-    badge: "Отмена клиентом",
-    badgeClass: "badge badge-error",
-    cardModifier: "measurement-alert-card--cancelled",
     instruction:
       "Не выезжайте. Запись в разделе «Архив».",
   },
   address_requested: {
     title: "Клиент запросил смену адреса",
-    badge: "Новый адрес",
-    badgeClass: "badge badge-warning",
-    cardModifier: "measurement-alert-card--address",
     instruction:
-      "Проверьте маршрут. В разделе «Активные» выберите «Принять адрес» или «Отклонить».",
+      "Откройте замер ниже и выберите «Принять адрес» или «Отклонить».",
   },
   proposal_declined: {
     title: "Клиент отклонил предложенное время",
-    badge: "Перенос отклонён",
-    badgeClass: "badge badge-accent",
-    cardModifier: "measurement-alert-card--declined",
     instruction:
       "Прежнее время остаётся в силе. Позвоните клиенту перед выездом.",
   },
@@ -53,9 +41,6 @@ const ALERT_COPY: Record<MeasurementAlertKind, AlertCopy> = {
 
 const FALLBACK_COPY: AlertCopy = {
   title: "Требует внимания по замеру",
-  badge: "Внимание",
-  badgeClass: "badge badge-default",
-  cardModifier: "",
   instruction:
     "Проверьте карточку замера. Кнопка «Увидел» только отмечает уведомление и не меняет адрес или статус замера.",
 };
@@ -171,11 +156,11 @@ export default function MeasurementAlerts({
           className={`measurement-alerts-panel${hasEscalated ? " has-escalated" : ""}`}
         >
           <div className="measurement-alerts-header">
-            <h3 className="measurement-alerts-title">
+            <h2 className="measurement-alerts-title">
               Срочные уведомления · {visibleAlerts.length}
-            </h3>
+            </h2>
             <p className="measurement-alerts-note">
-              Нажмите «Увидел», чтобы закрыть уведомление для всей команды. Адрес и статус замера не меняются.
+              «Увидел» закрывает уведомление для всей команды. Адрес и статус замера не меняются.
             </p>
           </div>
           <div className="measurement-alerts-list">
@@ -183,47 +168,25 @@ export default function MeasurementAlerts({
               const copy = getAlertCopy(alert.kind);
               const isEscalated = Boolean(alert.escalated_at);
               const isBusy = busyId === alert.id;
-              const cardClasses = [
-                "measurement-alert-card",
-                copy.cardModifier,
-                isEscalated ? "measurement-alert-card--escalated" : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-
               return (
                 <article
                   key={alert.id}
-                  className={cardClasses}
+                  className="measurement-alert-card"
                   aria-busy={isBusy}
                 >
                   <div className="measurement-alert-top">
                     <strong className="measurement-alert-heading">
                       {copy.title}
                     </strong>
-                    <div className="measurement-alert-badges">
-                      <span className={copy.badgeClass}>{copy.badge}</span>
-                      {isEscalated && (
-                        <span className="badge badge-error">
-                          Повторное напоминание
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="measurement-alert-meta">
-                    <span>Замер №{alert.measurement_id}</span>
-                    <span>
-                      Выезд · {formatBishkekTime(alert.scheduled_time, timeZone)}
-                    </span>
-                    <span>
-                      Запрос · {formatBishkekTime(alert.created_at, timeZone)}
-                    </span>
-                    {alert.escalated_at && (
-                      <span>
-                        В очереди с {formatBishkekTime(alert.escalated_at, timeZone)}
+                    {isEscalated && (
+                      <span className="measurement-alert-repeat">
+                        Повторное напоминание, {formatBishkekTime(alert.escalated_at!, timeZone)}
                       </span>
                     )}
                   </div>
+                  <p className="measurement-alert-meta">
+                    Замер №{alert.measurement_id}, выезд {formatBishkekTime(alert.scheduled_time, timeZone)}
+                  </p>
                   <p className="measurement-alert-instruction">
                     {copy.instruction}
                   </p>

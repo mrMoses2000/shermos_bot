@@ -1,106 +1,103 @@
-/* ─── Design tokens ─────────────────────────────────────────────────── */
-
+/* Мир Стекла: black profile, cold glass light, one tape-measure yellow.
+   Yellow marks where things are now. Black is what you press. Red is only for stops. */
 :root {
-  /* Slate ramp */
-  --slate-50:  #f8fafc;
-  --slate-100: #f1f5f9;
-  --slate-200: #e2e8f0;
-  --slate-300: #cbd5e1;
-  --slate-400: #94a3b8;
-  --slate-500: #64748b;
-  --slate-600: #475569;
-  --slate-700: #334155;
-  --slate-800: #1e293b;
-  --slate-850: #172033;
-  --slate-900: #0f172a;
-  --slate-950: #0b1120;
+  color-scheme: light;
 
-  /* Orange accent */
-  --orange-400: #fb923c;
-  --orange-500: #ed7b46;
-  --orange-600: #df6431;
-  --orange-glow: rgba(237, 123, 70, 0.35);
+  --page: #edf0f2;
+  --panel: #ffffff;
+  --sunk: #e2e7ea;
+  --ink: #14181c;
+  --ink-2: #525c66;
+  --line: #d5dbe0;
+  --line-strong: #aab4bd;
+  --tape: #ffcf1a;
+  --tape-soft: #fff4c7;
+  --stop: #b3261e;
+  --stop-soft: #fbeceb;
+  --go: #1b7047;
+  --go-soft: #e3f3ea;
 
-  /* Semantic – dark-only app, no light mode */
-  --bg:             var(--slate-950);
-  --bg-elevated:    var(--slate-900);
-  --surface:        rgba(30, 41, 59, 0.60);      /* slate-800 @60% */
-  --surface-glass:  rgba(255, 255, 255, 0.04);
-  --surface-hover:  rgba(255, 255, 255, 0.07);
-  --border:         rgba(255, 255, 255, 0.08);
-  --border-strong:  rgba(255, 255, 255, 0.14);
+  /* Names used by the shared styles */
+  --bg: var(--page);
+  --bg-elevated: var(--panel);
+  --surface: var(--panel);
+  --surface-subtle: #f5f7f8;
+  --surface-glass: var(--panel);
+  --surface-hover: #f5f7f8;
+  --surface-disabled: var(--sunk);
+  --border: var(--line);
+  --border-strong: var(--line-strong);
+  --backdrop: rgba(20, 24, 28, 0.45);
 
-  --text-primary:   var(--slate-50);
-  --text-secondary: var(--slate-400);
-  --text-muted:     #9aacc3;
-  --text-accent:    var(--orange-500);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-2);
+  --text-muted: var(--ink-2);
+  --text-accent: var(--ink);
 
-  --accent:         #ffab78;
-  --accent-hover:   var(--orange-600);
-  --accent-glow:    var(--orange-glow);
+  --accent: var(--ink);
+  --accent-hover: #2b323a;
+  --accent-soft: var(--page);
+  --accent-border: var(--line-strong);
+  --accent-glow: rgba(20, 24, 28, 0.14);
+  --on-accent: #ffffff;
+  --grad-accent: var(--ink);
+  --grad-bg: none;
 
-  /* Gradients */
-  --grad-accent: linear-gradient(135deg, var(--orange-500) 0%, var(--orange-600) 100%);
-  --grad-bg:     radial-gradient(ellipse 80% 50% at 50% -10%, rgba(237,123,70,0.08) 0%, transparent 70%);
+  --color-success: var(--go);
+  --color-success-bg: var(--go-soft);
+  --color-success-border: transparent;
+  --color-warning: #6b5200;
+  --color-warning-bg: var(--tape-soft);
+  --color-warning-border: transparent;
+  --color-error: var(--stop);
+  --color-error-bg: var(--stop-soft);
+  --color-error-border: transparent;
+  --color-info: var(--ink);
+  --color-info-bg: var(--page);
+  --color-info-border: transparent;
 
-  /* Status colours */
-  --color-success: #34d399;
-  --color-success-bg: rgba(52,211,153,0.12);
-  --color-warning: #fbbf24;
-  --color-warning-bg: rgba(251,191,36,0.12);
-  --color-error: #f87171;
-  --color-error-bg: rgba(248,113,113,0.12);
-  --color-info: #60a5fa;
-  --color-info-bg: rgba(96,165,250,0.12);
+  --blur-glass: 0px;
+  --blur-sm: 0px;
 
-  /* Blur */
-  --blur-glass: 24px;
-  --blur-sm:    8px;
-
-  /* Radius */
   --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 16px;
-  --radius-2xl: 32px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 14px;
   --radius-full: 9999px;
 
-  /* Spacing */
-  --space-1:  4px;
-  --space-2:  8px;
-  --space-3:  12px;
-  --space-4:  16px;
-  --space-5:  20px;
-  --space-6:  24px;
-  --space-8:  32px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
 
-  /* Type scale */
-  --text-xs:   11px;
-  --text-sm:   13px;
-  --text-base: 15px;
-  --text-lg:   17px;
-  --text-xl:   20px;
-  --text-2xl:  24px;
-  --text-3xl:  30px;
-  --text-4xl:  36px;
+  --text-xs: 13px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --text-4xl: 36px;
 
-  --font-normal:   400;
-  --font-medium:   500;
+  --font-normal: 400;
+  --font-medium: 500;
   --font-semibold: 600;
-  --font-bold:     700;
+  --font-bold: 600;
 
-  /* Shadows */
-  --shadow-sm:  0 1px 3px rgba(0,0,0,0.4);
-  --shadow-md:  0 4px 12px rgba(0,0,0,0.5);
-  --shadow-lg:  0 8px 32px rgba(0,0,0,0.6);
-  --shadow-accent: 0 4px 24px var(--accent-glow);
+  --shadow-sm: none;
+  --shadow-md: 0 6px 20px rgba(20, 24, 28, 0.1);
+  --shadow-lg: 0 18px 48px rgba(20, 24, 28, 0.2);
+  --shadow-accent: none;
 
-  /* Motion */
-  --ease:     cubic-bezier(0.4, 0, 0.2, 1);
-  --duration: 150ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration: 160ms;
   --transition: var(--duration) var(--ease);
 }

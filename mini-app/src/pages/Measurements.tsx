@@ -1,90 +1,59 @@
-import { useEffect, useState } from "react";
-import { ApiError, apiGet, apiPost, apiPatch, type ApiAuth } from "../api/client";
+import { useState } from "react";
+import type { ApiAuth } from "../api/client";
+import Followups from "../components/Followups";
 import MeasurementAlerts from "../components/MeasurementAlerts";
-import MeasurementCalendar, { type Measurement } from "../components/MeasurementCalendar";
+import MeasurementCalendar, { isActive } from "../components/MeasurementCalendar";
+import Notice from "../components/Notice";
 import Spinner from "../components/Spinner";
+import { useVisits } from "../components/useVisits";
 
-type Followup = {chat_id: number; name: string; last_at: string; last_id: number};
-const filters = ["Активные", "Архив", "Связаться"] as const;
+const filters = ["Активные", "Связаться", "Архив"] as const;
 
 export default function Measurements({ initData }: { initData: ApiAuth }) {
-  const [items, setItems] = useState<Measurement[] | null>(null);
-  const [tasks, setTasks] = useState<Followup[] | null>(null);
-  const [filter, setFilter] = useState<typeof filters[number]>("Активные");
-  const [zone, setZone] = useState("Asia/Bishkek");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  async function decide(id: number, action: string, body: Record<string, unknown> = {}) {
-    if (busy) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      const base = "/api/measurements/";
-      if (action === "dismiss") {
-        await apiPost(base + "followups/" + id + "/dismiss", initData, {});
-        setMessage("Задача закрыта.");
-      } else {
-        if (action === "cancel") {
-          await apiPatch(base + id + "/status", initData, {status: "cancelled", ...body});
-        } else {
-          await apiPost(base + id + "/" + action, initData, body);
-        }
-        setMessage("Замер №" + id + " обновлён. Уведомление в очереди.");
-      }
-    } catch (err) {
-      setMessage(err instanceof ApiError && [400,409].includes(err.status) && /[а-яё]/i.test(err.detail)
-        ? err.detail : "Не удалось обновить запись. Проверьте её статус и повторите.");
-    } finally {
-      setBusy(false);
-      setRefresh(n => n + 1);
-    }
-  }
-
-  useEffect(() => {
-    let ignore = false;
-    apiGet<{ items: Measurement[]; timezone: string }>("/api/measurements?upcoming_only=false&limit=200", initData)
-      .then(data => { if (!ignore) { setZone(data.timezone); setItems(data.items); } })
-      .catch(() => { if (!ignore) { setMessage("Не удалось загрузить календарь."); setItems([]); } });
-    apiGet<{ items: Followup[] }>("/api/measurements/followups", initData)
-      .then(data => { if (!ignore) setTasks(data.items); })
-      .catch(() => { if (!ignore) setTasks(null); });
-    const timer = window.setTimeout(() => setRefresh(n => n + 1), 30000);
-    return () => { ignore = true; window.clearTimeout(timer); };
-  }, [initData, refresh]);
+  const { items, tasks, failed, zone, busy, message, setMessage, refresh, decide } = useVisits(initData);
+  const [filter, setFilter] = useState<(typeof filters)[number]>("Активные");
 
   if (!items) return <Spinner />;
-  const active = items.filter(m => ["scheduled","confirmed"].includes(m.status)).reverse();
-  const history = items.filter(m => !["scheduled","confirmed"].includes(m.status));
+  const active = items.filter(isActive).reverse();
+  const history = items.filter((visit) => !isActive(visit));
+  const unknown = failed && items.length === 0;
+  const counts = {
+    "Активные": unknown ? undefined : active.length,
+    "Связаться": tasks?.length,
+    "Архив": unknown ? undefined : history.length,
+  };
   const visible = filter === "Архив" ? history : active;
+
   return (
     <div className="page-stack">
       <div className="section-heading">
-        <h2 className="section-title">Замеры</h2>
-        <p className="section-subtitle">Время Бишкека · обновление каждые 30 секунд</p>
+        <h1 className="section-title">Замеры</h1>
+        <p className="section-subtitle">Время по Бишкеку. Список обновляется сам каждые 30 секунд.</p>
       </div>
+      {failed && <p role="alert" className="error-banner">Не удалось загрузить календарь. Проверьте интернет, список обновится сам.</p>}
       <MeasurementAlerts initData={initData} refresh={refresh} zone={zone} />
-      <div className="visit-filters">
-        {filters.map((label, i) => <button type="button" key={label} aria-pressed={filter === label}
-          onClick={() => setFilter(label)}>{label} {[active.length,history.length,tasks?.length][i]}</button>)}
+      <div className="visit-filters" role="group" aria-label="Какие замеры показать">
+        {filters.map((label) => (
+          <button type="button" key={label} aria-pressed={filter === label} onClick={() => setFilter(label)}>
+            {label} <span>{counts[label] ?? "—"}</span>
+          </button>
+        ))}
       </div>
-      {message && <p role="status" className="visit-result">{message}
-        <button type="button" aria-label="Закрыть" onClick={() => setMessage("")}>×</button></p>}
-      {filter === "Связаться" ? <>
-        <p className="section-subtitle">Проверьте переписку в WhatsApp. Когда свяжетесь с клиентом, закройте задачу.</p>
-        {!tasks && <p role="alert">Список задач недоступен.</p>}
-        {tasks?.length === 0 && <p>Нет клиентов, которым нужно напомнить о заказе.</p>}
-        {tasks?.map(task => <article className="measurement-card" key={task.last_id}>
-          <strong>{task.name || "Клиент"} · +{task.chat_id}</strong>
-          <p className="section-subtitle">Последнее сообщение · {new Date(task.last_at).toLocaleString("ru-RU", { timeZone: zone })}</p>
-          <div className="visit-actions">
-            <a href={"https://wa.me/" + task.chat_id} className="btn btn-primary" target="_blank" rel="noreferrer">Открыть WhatsApp</a>
-            <button className="btn btn-secondary" disabled={busy} onClick={() => void decide(task.last_id, "dismiss")}>Закрыть задачу</button>
-          </div>
-        </article>)}
-      </> : visible.length === 0 ? <div className="empty-state">
-        <p className="empty-state-text">{filter === "Архив" ? "Архив пуст." : "Активных замеров пока нет."}</p>
-      </div> : <MeasurementCalendar items={visible} zone={zone} busy={busy} decide={decide} />}
+      <Notice text={message} onClose={() => setMessage("")} />
+      {filter === "Связаться" ? (
+        <>
+          <p className="section-subtitle">Эти клиенты не ответили на расчёт. Напишите им, потом закройте задачу.</p>
+          {!tasks && <p role="alert" className="error-banner">Список задач не загрузился. Он обновится сам.</p>}
+          {tasks?.length === 0 && <div className="empty-state"><p>Все клиенты ответили. Напоминать никому не нужно.</p></div>}
+          {Boolean(tasks?.length) && <Followups tasks={tasks!} zone={zone} busy={busy} decide={decide} />}
+        </>
+      ) : visible.length === 0 ? (
+        !failed && <div className="empty-state">
+          <p>{filter === "Архив" ? "Здесь появятся выполненные и отменённые замеры." : "Активных замеров нет. Новая запись из WhatsApp появится здесь сама."}</p>
+        </div>
+      ) : (
+        <MeasurementCalendar items={visible} zone={zone} busy={busy} decide={decide} initData={initData} />
+      )}
     </div>
   );
 }

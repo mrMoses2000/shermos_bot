@@ -1,6 +1,7 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, requestOtp, verifyOtp } from "../api/client";
 import { setAccessToken } from "../auth";
+import "./Login.css";
 
 interface LoginProps {
   onSuccess: () => void;
@@ -54,16 +55,34 @@ export default function Login({ onSuccess }: LoginProps) {
   const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [resent, setResent] = useState(false);
 
   const [wait, setWait] = useState(0);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
+  const otpInputRef = useRef<HTMLInputElement>(null);
+  const hasMountedRef = useRef(false);
+
   useEffect(() => {
     if (wait <= 0) return;
     const timer = window.setTimeout(() => setWait(wait - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [wait]);
 
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    if (step === "otp") {
+      otpInputRef.current?.focus();
+    } else {
+      phoneInputRef.current?.focus();
+    }
+  }, [step]);
+
   const handleSendOtp = async (e?: FormEvent) => {
     e?.preventDefault();
+    const isResend = step === "otp";
     const normalized = normalizePhoneInput(phone);
     if (!/^\+?[1-9]\d{6,14}$/.test(normalized)) {
       setError("Введите номер с кодом страны.");
@@ -71,12 +90,18 @@ export default function Login({ onSuccess }: LoginProps) {
     }
     setLoading(true);
     setError("");
+    setResent(false);
     try {
       await requestOtp(normalized);
       setPhone(normalized);
       setOtp("");
       setWait(60);
-      setStep("otp");
+      if (isResend) {
+        setResent(true);
+        otpInputRef.current?.focus();
+      } else {
+        setStep("otp");
+      }
     } catch (err) {
       setError(describeApiError(err, "Не удалось отправить код."));
     } finally {
@@ -93,6 +118,7 @@ export default function Login({ onSuccess }: LoginProps) {
     }
     setLoading(true);
     setError("");
+    setResent(false);
     try {
       const token = await verifyOtp(phone, code);
       setAccessToken(token);
@@ -104,94 +130,63 @@ export default function Login({ onSuccess }: LoginProps) {
     }
   };
 
-  return (
-    <section className="browser-login" aria-labelledby="cms-login-title">
-      <div className="login-brand">
-        <svg aria-hidden="true" width="30" height="32" viewBox="0 0 30 32" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M2 29V3h17v26zM11 3v26M2 15h17M22 4l6 3v18l-6 3z"/>
-        </svg>
-        Мир Стекла
-      </div>
-      <h1 id="cms-login-title" className="browser-login-title">Вход в кабинет</h1>
+  const handleChangePhone = () => {
+    setStep("phone");
+    setOtp("");
+    setError("");
+    setResent(false);
+  };
 
-      {step === "phone" ? (
-        <>
-          <p className="empty-state-text">
-            Код приходит в WhatsApp только на номера сотрудников с доступом к кабинету.
-          </p>
-          <form className="browser-login-form" onSubmit={handleSendOtp}>
-            <label className="form-group">
-              <span className="form-label">Номер телефона</span>
-              <input
-                className="form-input"
-                type="tel"
-                autoComplete="tel"
-                placeholder="+996 700 000 000"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                disabled={loading}
-              />
-            </label>
-            {error ? <p className="error-banner">{error}</p> : null}
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={loading || !phone.trim()}
-            >
-              {loading ? "Отправка..." : "Отправить код"}
-            </button>
-          </form>
-        </>
-      ) : (
-        <>
-          <p className="empty-state-text">
-            Если номер <strong>{phone}</strong> есть в списке сотрудников, код придёт в WhatsApp. Введите 8 цифр.
-          </p>
-          <form className="browser-login-form" onSubmit={handleVerifyOtp}>
-            <label className="form-group">
-              <span className="form-label">Код подтверждения</span>
-              <input
-                className="form-input"
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]{8}"
-                maxLength={8}
-                autoComplete="one-time-code"
-                placeholder="12345678"
-                value={otp}
-                onChange={(e) =>
-                  setOtp(e.target.value.replace(/\D/g, "").slice(0, 8))
-                }
-                disabled={loading}
-              />
-            </label>
-            {error ? <p className="error-banner">{error}</p> : null}
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={loading || otp.length !== 8}
-            >
-              {loading ? "Проверка..." : "Войти"}
-            </button>
-            <p className="section-subtitle">Код не пришёл? Проверьте номер. Попросите владельца проверить доступ.</p>
-            <button type="button" className="btn btn-secondary" disabled={loading || wait > 0} onClick={() => void handleSendOtp()}>
-              {wait ? `Повторить через ${wait} с` : "Запросить новый код"}
-            </button>
-            <button
-              className="btn btn-secondary"
-              type="button"
-              disabled={loading}
-              onClick={() => {
-                setStep("phone");
-                setOtp("");
-                setError("");
-              }}
-            >
-              Изменить номер
-            </button>
-          </form>
-        </>
-      )}
-    </section>
+  const onPhone = step === "phone";
+  return (
+    <main className="login" aria-labelledby="cms-login-title">
+      <div className="login-panel">
+        <div className="login-brand">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M3 3h18v18H3zM12 3v18M3 9h18" stroke="currentColor" strokeWidth="2.2" />
+          </svg>
+          Мир Стекла
+        </div>
+        <form className="login-form" onSubmit={onPhone ? handleSendOtp : handleVerifyOtp} noValidate>
+          <div>
+            <h1 id="cms-login-title">{onPhone ? "Вход в кабинет" : "Введите код"}</h1>
+            <p className="login-lead">
+              {onPhone
+                ? "Введите рабочий номер. Код для входа придёт в WhatsApp."
+                : `Если номер ${phone} есть в списке сотрудников, код уже в WhatsApp.`}
+            </p>
+          </div>
+          <label className="form-group">
+            <span className="form-label">{onPhone ? "Номер телефона" : "Код из 8 цифр"}</span>
+            {onPhone ? (
+              <input ref={phoneInputRef} key="phone" className="form-input" type="tel" inputMode="tel" autoComplete="tel"
+                placeholder="+996 700 000 000" value={phone} disabled={loading}
+                aria-invalid={Boolean(error)} aria-describedby={error ? "login-error" : undefined}
+                onChange={(e) => { setPhone(e.target.value); setError(""); }} />
+            ) : (
+              <input ref={otpInputRef} key="otp" className="form-input login-code" type="text" inputMode="numeric"
+                pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" value={otp} disabled={loading}
+                aria-invalid={Boolean(error)} aria-describedby={error ? "login-error" : undefined}
+                onChange={(e) => { setOtp(e.target.value.replace(/\D/g, "").slice(0, 8)); setError(""); setResent(false); }} />
+            )}
+          </label>
+          {error && <p id="login-error" className="error-banner" role="alert">{error}</p>}
+          {resent && !error && <p className="info-banner" role="status">Новый код запрошен. Проверьте WhatsApp.</p>}
+          <button className="btn btn-primary" type="submit" disabled={loading || (onPhone ? !phone.trim() : otp.length !== 8)}>
+            {onPhone ? (loading ? "Отправляем…" : "Получить код") : (loading ? "Проверяем…" : "Войти")}
+          </button>
+          {!onPhone && (
+            <div className="acts">
+              <button type="button" className="btn btn-secondary" disabled={loading || wait > 0} onClick={() => void handleSendOtp()}>
+                {wait > 0 ? `Новый код через ${wait} с` : "Прислать новый код"}
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={loading} onClick={handleChangePhone}>Изменить номер</button>
+            </div>
+          )}
+        </form>
+        <p className="note">Код не приходит? Владелец должен добавить ваш номер в список сотрудников.</p>
+      </div>
+      <img className="login-photo" src="/assets/partition-demo.webp" alt="" width="1440" height="1152" />
+    </main>
   );
 }

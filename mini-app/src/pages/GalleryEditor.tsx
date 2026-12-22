@@ -46,19 +46,19 @@ export type GalleryEditorProps = {
   onSaved: () => void;
 };
 
-/* ─── Thin bespoke line SVGs ────────────────────────────────────────── */
+/* ─── Thin architectural line SVGs ──────────────────────────────────── */
 
 function BackIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M15 5l-7 7 7 7" />
     </svg>
   );
 }
 
-function CameraIcon({ size = 28 }: { size?: number }) {
+function CameraIcon({ size = 26 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M4 9.5A2.5 2.5 0 0 1 6.5 7h2.7l1.5-2.2A1.5 1.5 0 0 1 11.9 4h4.2a1.5 1.5 0 0 1 1.2.8L18.8 7h2.7A2.5 2.5 0 0 1 24 9.5v11A2.5 2.5 0 0 1 21.5 23h-15A2.5 2.5 0 0 1 4 20.5v-11Z" />
       <circle cx="14" cy="14.5" r="4.25" />
       <path d="M20 10.5h.01" strokeWidth="2" />
@@ -66,9 +66,18 @@ function CameraIcon({ size = 28 }: { size?: number }) {
   );
 }
 
+function UploadIcon() {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 15V5M7.5 9.5 12 5l4.5 4.5" />
+      <path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16" />
+    </svg>
+  );
+}
+
 function LockIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="4" y="9" width="12" height="8" rx="2" />
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
     </svg>
@@ -77,7 +86,7 @@ function LockIcon() {
 
 function ChevronIcon() {
   return (
-    <svg className="ge-details-chevron" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="ge-details-chevron" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M5 7.5l5 5 5-5" />
     </svg>
   );
@@ -86,7 +95,7 @@ function ChevronIcon() {
 function PartitionSchematic({ type }: { type: PartitionType }) {
   if (type === "fixed") {
     return (
-      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="4" y="5" width="56" height="30" rx="1.5" />
         <line x1="22" y1="5" x2="22" y2="35" strokeOpacity="0.45" />
         <line x1="42" y1="5" x2="42" y2="35" strokeOpacity="0.45" />
@@ -96,35 +105,35 @@ function PartitionSchematic({ type }: { type: PartitionType }) {
   }
   if (type === "sliding_2") {
     return (
-      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.6" />
+      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.7" />
         <rect x="5" y="8" width="28" height="27" rx="1" />
-        <rect x="31" y="8" width="28" height="27" rx="1" strokeOpacity="0.65" />
-        <path d="M13 21.5h12m0 0-3-3m3 3-3 3" strokeWidth="1.2" />
+        <rect x="31" y="8" width="28" height="27" rx="1" strokeOpacity="0.6" />
+        <path d="M13 21.5h12m0 0-3-3m3 3-3 3" strokeWidth="1.25" />
       </svg>
     );
   }
   if (type === "sliding_3") {
     return (
-      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.6" />
+      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.7" />
         <rect x="5" y="8" width="19" height="27" rx="1" />
-        <rect x="22.5" y="8" width="19" height="27" rx="1" strokeOpacity="0.75" />
-        <rect x="40" y="8" width="19" height="27" rx="1" strokeOpacity="0.5" />
-        <path d="M11 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.15" />
-        <path d="M29 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.15" strokeOpacity="0.8" />
+        <rect x="22.5" y="8" width="19" height="27" rx="1" strokeOpacity="0.72" />
+        <rect x="40" y="8" width="19" height="27" rx="1" strokeOpacity="0.48" />
+        <path d="M11 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.2" />
+        <path d="M29 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.2" strokeOpacity="0.8" />
       </svg>
     );
   }
   return (
-    <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.6" />
-      <rect x="4" y="8" width="14.5" height="27" rx="1" strokeOpacity="0.5" />
+    <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.7" />
+      <rect x="4" y="8" width="14.5" height="27" rx="1" strokeOpacity="0.48" />
       <rect x="17.5" y="8" width="14.5" height="27" rx="1" />
       <rect x="32" y="8" width="14.5" height="27" rx="1" />
-      <rect x="45.5" y="8" width="14.5" height="27" rx="1" strokeOpacity="0.5" />
-      <path d="M28 21.5h-6m0 0 2.3-2.3M22 21.5l2.3 2.3" strokeWidth="1.15" />
-      <path d="M36 21.5h6m0 0-2.3-2.3M42 21.5l-2.3 2.3" strokeWidth="1.15" />
+      <rect x="45.5" y="8" width="14.5" height="27" rx="1" strokeOpacity="0.48" />
+      <path d="M28 21.5h-6m0 0 2.3-2.3M22 21.5l2.3 2.3" strokeWidth="1.2" />
+      <path d="M36 21.5h6m0 0-2.3-2.3M42 21.5l-2.3 2.3" strokeWidth="1.2" />
     </svg>
   );
 }
@@ -265,13 +274,20 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
   }, [initData]);
 
   useEffect(() => {
-    if (error || validationError) document.querySelector(".ge-alerts")?.scrollIntoView?.({block: "center"});
+    if (error || validationError) {
+      document.querySelector(".ge-alerts")?.scrollIntoView?.({ block: "center" });
+    }
   }, [error, validationError]);
 
-  const hasChanges = Boolean(localPhotos.length) || title !== (initial?.title ?? "") ||
-    notes !== (initial?.notes ?? "") || objectType !== (initial?.object_type ?? "") ||
-    partitionType !== (initial?.partition_type ?? "sliding_2") || shape !== (initial?.shape ?? "") ||
-    glassType !== (initial?.glass_type ?? "") || matting !== (initial?.matting ?? "") ||
+  const hasChanges =
+    Boolean(localPhotos.length) ||
+    title !== (initial?.title ?? "") ||
+    notes !== (initial?.notes ?? "") ||
+    objectType !== (initial?.object_type ?? "") ||
+    partitionType !== (initial?.partition_type ?? "sliding_2") ||
+    shape !== (initial?.shape ?? "") ||
+    glassType !== (initial?.glass_type ?? "") ||
+    matting !== (initial?.matting ?? "") ||
     (mainSelection?.kind === "saved" && mainSelection.id !== savedPhotos[0]?.id);
 
   useEffect(() => {
@@ -285,7 +301,9 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
   }, [hasChanges, busy]);
 
   function closeEditor() {
-    if (!hasChanges || window.confirm("Закрыть редактор? Несохранённые изменения пропадут.")) onClose();
+    if (!hasChanges || window.confirm("Закрыть редактор? Несохранённые изменения пропадут.")) {
+      onClose();
+    }
   }
 
   const failedLocalPhotos = localPhotos.filter((item) => item.status === "error");
@@ -398,7 +416,11 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
         setMainSelection(pickFallbackMain(nextSaved, localPhotos));
       }
       if (!nextSaved.length) setIsPublished(false);
-      setNotice(!nextSaved.length && isPublished ? "Последнее фото удалено. Работа скрыта." : "Фото удалено.");
+      setNotice(
+        !nextSaved.length && isPublished
+          ? "Последнее фото удалено. Работа переведена в черновик."
+          : "Фото удалено.",
+      );
     } catch (err) {
       setError(formatApiError(err, "Не удалось удалить фото. Повторите попытку."));
     } finally {
@@ -477,7 +499,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
     setNotice(null);
 
     if (intent === "publish" && !totalPhotosCount) {
-      setError("Добавьте хотя бы одно фото для публикации.");
+      setError("Добавьте хотя бы одно фото, чтобы опубликовать работу в WhatsApp.");
       return;
     }
     const trimmedTitle = title.trim();
@@ -511,8 +533,11 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           setSavedPhotos(created.photos);
         }
       } else {
-        await apiPatch<GalleryWork>(`/api/gallery/works/${currentWorkId}`, initData,
-          intent === "unpublish" ? { ...fields, is_published: false } : fields);
+        await apiPatch<GalleryWork>(
+          `/api/gallery/works/${currentWorkId}`,
+          initData,
+          intent === "unpublish" ? { ...fields, is_published: false } : fields,
+        );
         if (intent === "unpublish") setIsPublished(false);
       }
 
@@ -523,12 +548,13 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           resolvedCoverId = uploadResult.resolvedCoverId;
         }
         if (uploadResult.failedCount > 0) {
-          const base = isPublished && intent !== "unpublish"
-            ? "Изменения сохранены."
-            : "Карточка сохранена как черновик.";
+          const base =
+            isPublished && intent !== "unpublish"
+              ? "Изменения сохранены."
+              : "Карточка сохранена как черновик.";
           const publishNote = intent === "publish" ? " Публикация отложена." : "";
           setError(
-            `${base} Не загружено фото: ${uploadResult.failedCount}.${publishNote} Повторите загрузку только для отмеченных файлов или удалите их.`,
+            `${base} Не загружено фото: ${uploadResult.failedCount}.${publishNote} Повторите загрузку только для отмеченных файлов или уберите их.`,
           );
           return;
         }
@@ -602,11 +628,15 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
   const previewLocal = mainSelection?.kind === "local" ? localPhotos.find((p) => p.id === mainSelection.id) : null;
   const previewKicker = objectType.trim();
   const previewTitle = title.trim();
-  const previewSpecs = [shape || null, PARTITION_LABELS[partitionType], glassType.trim() || null, mattingLabel(matting) || null].filter(
-    Boolean,
-  ) as string[];
+  const previewSpecs = [
+    shape || null,
+    PARTITION_LABELS[partitionType],
+    glassType.trim() || null,
+    mattingLabel(matting) || null,
+  ].filter(Boolean) as string[];
 
   const headingText = workId ? "Изменить работу" : "Новая работа";
+  const hasInitialOptionalDetails = Boolean(initial?.shape || initial?.glass_type || initial?.matting);
 
   return (
     <form
@@ -627,7 +657,6 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
             <BackIcon />
           </button>
           <div className="ge-heading-group">
-            <span className="ge-eyebrow">Галерея · Редактор</span>
             <h2 className="ge-title">{headingText}</h2>
           </div>
         </div>
@@ -660,10 +689,13 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
       )}
 
       <div className="ge-layout">
-        {/* ── Photos column ───────────────────────────────────────── */}
+        {/* ── Step 1: Photos ──────────────────────────────────────── */}
         <section className="ge-panel ge-area-photos" aria-label="Фотографии работы">
           <div className="ge-panel-header">
-            <h3 className="ge-section-title">Фотографии</h3>
+            <div className="ge-step-heading">
+              <span className="ge-step-index">1.</span>
+              <h3 className="ge-section-title">Фотографии</h3>
+            </div>
             <span className="ge-section-meta">
               {totalPhotosCount > 0 ? `${totalPhotosCount} фото` : "JPG, PNG, WebP · до 8 МБ"}
             </span>
@@ -671,7 +703,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
 
           <label
             htmlFor={fileInputId}
-            className={`ge-dropzone${dragActive ? " ge-dropzone--drag" : ""}${busy ? " ge-dropzone--disabled" : ""}`}
+            className={`ge-dropzone${dragActive ? " ge-dropzone--drag" : ""}${busy ? " ge-dropzone--disabled" : ""}${totalPhotosCount > 0 ? " ge-dropzone--compact" : ""}`}
             tabIndex={busy ? -1 : 0}
             aria-disabled={busy}
             onDragOver={handleDragOver}
@@ -690,11 +722,15 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
               onChange={handleFileChange}
             />
             <span className="ge-dropzone-icon">
-              <CameraIcon size={30} />
+              <UploadIcon />
             </span>
-            <span className="ge-dropzone-title">Добавить фото</span>
-            <span className="ge-dropzone-hint">
-              Можно выбрать несколько снимков одного объекта.
+            <span className="ge-dropzone-copy">
+              <span className="ge-dropzone-title">
+                {totalPhotosCount > 0 ? "Добавить ещё фото" : "Выбрать фотографии"}
+              </span>
+              <span className="ge-dropzone-hint">
+                Нажмите или перетащите снимки одного объекта. Первое станет обложкой.
+              </span>
             </span>
           </label>
 
@@ -725,7 +761,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           {failedLocalPhotos.length > 0 && workId && (
             <div className="ge-retry-bar">
               <span className="ge-retry-label">
-                Не загружено файлов: {failedLocalPhotos.length}
+                Не загружено файлов: {failedLocalPhotos.length}. Остальные уже сохранены.
               </span>
               <button
                 type="button"
@@ -785,7 +821,12 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
                     </div>
                     {confirming && (
                       <div className="ge-confirm-box" role="region" aria-label="Подтверждение удаления фото">
-                        <p className="ge-confirm-text">Удалить это фото сразу? {isPublished && savedPhotos.length === 1 ? "Работа станет черновиком." : "Действие нельзя отменить."}</p>
+                        <p className="ge-confirm-text">
+                          Удалить это фото сразу?{" "}
+                          {isPublished && savedPhotos.length === 1
+                            ? "Работа станет черновиком."
+                            : "Действие нельзя отменить."}
+                        </p>
                         <div className="ge-photo-actions">
                           <button
                             type="button"
@@ -871,16 +912,19 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           )}
         </section>
 
-        {/* ── Form fields column ──────────────────────────────────── */}
+        {/* ── Step 2: Partition, object, description & optional details ── */}
         <section className="ge-panel ge-area-fields" aria-label="Параметры работы">
           <div className="ge-panel-header">
-            <h3 className="ge-section-title">Параметры проекта</h3>
+            <div className="ge-step-heading">
+              <span className="ge-step-index">2.</span>
+              <h3 className="ge-section-title">О перегородке</h3>
+            </div>
             <span className="ge-section-meta">Без адреса и телефона клиента</span>
           </div>
 
           <div className="ge-field">
             <span className="ge-label" id={partitionLabelId}>
-              Конструкция
+              Тип конструкции
             </span>
             <div className="ge-type-grid" role="radiogroup" aria-labelledby={partitionLabelId}>
               {PARTITION_ORDER.map((type) => {
@@ -906,7 +950,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           <div className="ge-field">
             <div className="ge-label-row">
               <label htmlFor={objectInputId} className="ge-label">
-                Тип объекта
+                Объект
               </label>
               <span className="ge-label-meta">необязательно</span>
             </div>
@@ -951,7 +995,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
             </div>
             <input
               id={titleInputId}
-              className="ge-input"
+              className={`ge-input${titleError ? " ge-input--error" : ""}`}
               type="text"
               required
               maxLength={200}
@@ -965,93 +1009,113 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
               }}
               placeholder="Чёрный профиль, проход 90 см"
             />
-            {titleError && (
+            {titleError ? (
               <span id={titleErrorId} role="alert" className="ge-field-error">
                 {titleError}
+              </span>
+            ) : (
+              <span className="ge-field-hint">
+                Эта строка появится под фото, когда бот отправит работу клиенту.
               </span>
             )}
           </div>
 
-          <div className="ge-field">
-            <div className="ge-label-row">
-              <span className="ge-label" id={shapeLabelId}>
-                Форма
+          <details className="ge-details" open={hasInitialOptionalDetails}>
+            <summary className="ge-details-summary">
+              <span>Форма, стекло и матировка</span>
+              <span className="ge-details-right">
+                <span className="ge-details-opt">по желанию</span>
+                <ChevronIcon />
               </span>
-              <span className="ge-label-meta">необязательно</span>
-            </div>
-            <div className="ge-pill-row" role="radiogroup" aria-labelledby={shapeLabelId}>
-              {SHAPE_OPTIONS.map((option) => {
-                const selected = shape === option;
-                return (
+            </summary>
+            <div className="ge-details-body">
+              <div className="ge-field">
+                <div className="ge-label-row">
+                  <span className="ge-label" id={shapeLabelId}>
+                    Форма
+                  </span>
+                </div>
+                <div className="ge-pill-row" role="radiogroup" aria-labelledby={shapeLabelId}>
+                  {SHAPE_OPTIONS.map((option) => {
+                    const selected = shape === option;
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={busy}
+                        className="ge-pill"
+                        onClick={() => setShape(selected ? "" : option)}
+                      >
+                        <ShapeSchematic shape={option} />
+                        <span>{option}</span>
+                      </button>
+                    );
+                  })}
                   <button
-                    key={option}
                     type="button"
                     role="radio"
-                    aria-checked={selected}
+                    aria-checked={shape === ""}
                     disabled={busy}
                     className="ge-pill"
-                    onClick={() => setShape(selected ? "" : option)}
+                    onClick={() => setShape("")}
                   >
-                    <ShapeSchematic shape={option} />
-                    <span>{option}</span>
+                    Не указана
                   </button>
-                );
-              })}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={shape === ""}
-                disabled={busy}
-                className="ge-pill"
-                onClick={() => setShape("")}
-              >
-                Не указана
-              </button>
-            </div>
-          </div>
-
-          <details className="ge-details" open={Boolean(initial?.glass_type || initial?.matting)}>
-            <summary className="ge-details-summary">Стекло и матировка <ChevronIcon /></summary>
-            <div className="ge-details-body">
-          <div className="ge-field-row">
-            <div className="ge-field">
-              <div className="ge-label-row">
-                <label htmlFor={glassInputId} className="ge-label">
-                  Стекло
-                </label>
+                </div>
               </div>
-              <input
-                id={glassInputId}
-                maxLength={120}
-                className="ge-input"
-                type="text"
-                list={glassListId}
-                disabled={busy}
-                value={glassType}
-                onChange={(e) => setGlassType(e.target.value)}
-                placeholder="Выберите или введите"
-              />
-              <datalist id={glassListId}>
-                {glassOptions.map((name) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
-            </div>
 
-            <div className="ge-field">
-              <div className="ge-label-row">
-                <label htmlFor={mattingInputId} className="ge-label">
-                  Матировка
-                </label>
+              <div className="ge-field-row">
+                <div className="ge-field">
+                  <div className="ge-label-row">
+                    <label htmlFor={glassInputId} className="ge-label">
+                      Стекло
+                    </label>
+                  </div>
+                  <input
+                    id={glassInputId}
+                    maxLength={120}
+                    className="ge-input"
+                    type="text"
+                    list={glassListId}
+                    disabled={busy}
+                    value={glassType}
+                    onChange={(e) => setGlassType(e.target.value)}
+                    placeholder="Выберите или введите"
+                  />
+                  <datalist id={glassListId}>
+                    {glassOptions.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="ge-field">
+                  <div className="ge-label-row">
+                    <label htmlFor={mattingInputId} className="ge-label">
+                      Матировка
+                    </label>
+                  </div>
+                  <select
+                    id={mattingInputId}
+                    className="ge-input ge-select"
+                    disabled={busy}
+                    value={matting}
+                    onChange={(e) => setMatting(e.target.value)}
+                  >
+                    <option value="">Не указана</option>
+                    {Object.entries(MATTING).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                    {matting && !MATTING[matting] && (
+                      <option value={matting}>{matting}</option>
+                    )}
+                  </select>
+                </div>
               </div>
-              <select id={mattingInputId} className="ge-input" disabled={busy}
-                value={matting} onChange={(e) => setMatting(e.target.value)}>
-                <option value="">Не указана</option>
-                {Object.entries(MATTING).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
-                {matting && !MATTING[matting] && <option value={matting}>{matting}</option>}
-              </select>
-            </div>
-          </div>
             </div>
           </details>
 
@@ -1061,7 +1125,10 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
                 <LockIcon />
                 <span>Заметки для сотрудников</span>
               </span>
-              <ChevronIcon />
+              <span className="ge-details-right">
+                <span className="ge-details-opt">только для команды</span>
+                <ChevronIcon />
+              </span>
             </summary>
             <div className="ge-details-body">
               <label htmlFor={notesInputId} className="ge-private-hint">
@@ -1080,12 +1147,15 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
           </details>
         </section>
 
-        {/* ── Live customer preview ───────────────────────────────── */}
+        {/* ── Live WhatsApp client preview ────────────────────────── */}
         <section className="ge-panel ge-area-preview" aria-label="Предпросмотр для клиента">
           <div className="ge-panel-header">
-            <h3 className="ge-section-title">Так увидит клиент</h3>
+            <div className="ge-step-heading">
+              <span className="ge-step-index">3.</span>
+              <h3 className="ge-section-title">Так увидит клиент</h3>
+            </div>
             <span className="ge-section-meta">
-              {isPublished ? "В каталоге" : "После публикации"}
+              {isPublished ? "Сейчас в WhatsApp" : "После публикации"}
             </span>
           </div>
 
@@ -1106,12 +1176,12 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
               ) : (
                 <div className="ge-preview-empty">
                   <CameraIcon size={26} />
-                  <span>Добавьте фото, чтобы показать работу</span>
+                  <span>Здесь появится выбранная обложка</span>
                 </div>
               )}
             </div>
             <div className="ge-preview-body">
-              <span className="ge-preview-kicker">{previewKicker}</span>
+              {previewKicker && <span className="ge-preview-kicker">{previewKicker}</span>}
               <p className={`ge-preview-title${previewTitle ? "" : " ge-preview-title--placeholder"}`}>
                 {previewTitle || "Описание появится здесь"}
               </p>
@@ -1129,14 +1199,21 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
 
       {/* ── Explicit action footer ────────────────────────────────── */}
       <footer className="ge-actions">
-        <button
-          type="button"
-          className="ge-btn ge-btn-ghost ge-actions-cancel"
-          disabled={busy}
-          onClick={closeEditor}
-        >
-          Отмена
-        </button>
+        <div className="ge-actions-lead">
+          <button
+            type="button"
+            className="ge-btn ge-btn-ghost ge-actions-cancel"
+            disabled={busy}
+            onClick={closeEditor}
+          >
+            Отмена
+          </button>
+          <span className="ge-actions-hint">
+            {isPublished
+              ? "Изменения сразу обновят карточку в каталоге."
+              : "В WhatsApp работа попадёт только после нажатия кнопки публикации."}
+          </span>
+        </div>
 
         <div className="ge-actions-group">
           {isPublished ? (
@@ -1174,7 +1251,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
                 disabled={busy}
                 onClick={() => void runSave("publish")}
               >
-                {activeAction === "publish" ? "Публикация…" : "Опубликовать"}
+                {activeAction === "publish" ? "Публикация…" : "Опубликовать в WhatsApp"}
               </button>
             </>
           )}

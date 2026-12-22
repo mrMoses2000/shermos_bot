@@ -1,0 +1,238 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ConfirmButton from "../components/ConfirmButton";
+import MeasurementCalendar from "../components/MeasurementCalendar";
+import OrderTape from "../components/OrderTape";
+import { amount, dateKey, dayLabel, plural, span } from "../format";
+import Clients from "./Clients";
+import Dashboard from "./Dashboard";
+import Orders from "./Orders";
+
+let container: HTMLDivElement;
+let root: Root;
+const auth = { jwt: true } as const;
+const hour = 3600000;
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+const text = () => container.textContent ?? "";
+const button = (label: string) =>
+  Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.includes(label))!;
+
+type Reply = Record<string, unknown>;
+function server(routes: Record<string, Reply | (() => Reply)>) {
+  const send = vi.fn(async (url: string, init?: RequestInit) => {
+    const key = Object.keys(routes).find((part) => url.includes(part) && (init?.method ?? "GET") === "GET");
+    if (!key && init?.method && init.method !== "GET") return Response.json({ ok: true });
+    if (!key) return Response.json({ detail: "fail" }, { status: 500 });
+    const reply = routes[key];
+    return Response.json(typeof reply === "function" ? reply() : reply);
+  });
+  vi.stubGlobal("fetch", send);
+  return send;
+}
+
+const order = {
+  request_id: "a41f7c20-demo", chat_id: 996700000101, status: "new", client_name: "Айгерим",
+  progress: 0.5, visit_status: "scheduled", visit_time: "2026-12-24T09:30:00Z",
+  details_json: { partition_type: "sliding_2", shape: "Прямая", width_a: 3, height: 2.6 },
+  render_paths: { "30deg": "b.png", "0deg": "a.png" },
+  price: { total_price: 1170, currency: "USD", total_kgs: 102316.5 }, preview: "https://cabinet.test/o/token",
+};
+
+describe("formats", () => {
+  it("writes days, durations and money in plain Russian", () => {
+    const now = Date.parse("2026-12-22T17:30:00Z"); // 23:30 in Bishkek
+    expect(dayLabel("2026-12-22T10:00:00Z", undefined, now)).toBe("Сегодня, 22 декабря");
+    expect(dayLabel("2026-12-22T18:10:00Z", undefined, now)).toBe("Завтра, 23 декабря");
+    expect(dayLabel("2026-12-24T09:30:00Z", undefined, now)).toBe("Четверг, 24 декабря");
+    expect(dateKey("2026-12-22T18:10:00Z")).toBe("2026-12-23");
+    expect(span(90 * 60000).replace(/\s/g, " ")).toBe("1 ч 30 мин");
+    expect([1, 3, 5, 11, 22].map((n) => plural(n, "дело", "дела", "дел"))).toEqual(["дело", "дела", "дел", "дел", "дела"]);
+    expect(amount(102316.5, "KGS").replace(/\s/g, " ")).toBe("102 316,50 KGS");
+    expect(amount(undefined, "USD")).toBe("—");
+  });
+});
+
+describe("OrderTape", () => {
+  it("marks the current stage and hides itself for a cancelled order", () => {
+    act(() => root.render(<OrderTape position={3} />));
+    expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("В работе");
+    expect(container.querySelector<HTMLElement>(".tape-fill")?.style.width).toBe("75%");
+    act(() => root.render(<OrderTape position={null} />));
+    expect(container.querySelector(".tape")).toBeNull();
+  });
+});
+
+describe("ConfirmButton", () => {
+  it("acts only on the second tap and folds back on Escape", () => {
+    const act2 = vi.fn();
+    act(() => root.render(<ConfirmButton label="Отменить" question="Точно?" confirmLabel="Да" onConfirm={act2} />));
+    act(() => button("Отменить").click());
+    expect(act2).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toBe("Не менять");
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(document.activeElement).toBe(button("Отменить"));
+    act(() => button("Отменить").click());
+    act(() => button("Да").click());
+    expect(act2).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Orders", () => {
+  it("opens an order in place, moves it to the next stage and reloads the list", async () => {
+    let status = "new";
+    const send = server({ "/api/orders": () => ({ items: [{ ...order, status, progress: status === "new" ? 0.5 : 2 }] }) });
+    await act(async () => root.render(<Orders initData={auth} />));
+    expect(text()).toContain("Раздвижная, 2 створки");
+    expect(text()).toContain("3 × 2,6 м · Айгерим");
+    expect(text()).toContain("Назначен замер");
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://cabinet.test/o/token/render/0deg?w=320");
+    expect(container.querySelector(".tape")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+    expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("Замер");
+    status = "confirmed";
+    await act(async () => button("Заказ согласован").click());
+    expect(send).toHaveBeenCalledWith("/api/orders/a41f7c20-demo/status", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ status: "confirmed" }),
+    }));
+    expect(text()).toContain("Этап заказа: согласован.");
+    expect(button("Взять в работу")).toBeTruthy();
+  });
+
+  it("says that the visit stays when the order is cancelled", async () => {
+    const send = server({ "/api/orders": { items: [order] } });
+    await act(async () => root.render(<Orders initData={auth} />));
+    act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+    act(() => button("Отменить заказ").click());
+    expect(text()).toContain("Замер останется в календаре");
+    expect(send.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    await act(async () => button("Да, отменить").click());
+    expect(send).toHaveBeenCalledWith("/api/orders/a41f7c20-demo/status", expect.objectContaining({
+      body: JSON.stringify({ status: "cancelled" }),
+    }));
+  });
+
+  it("does not call a failed request an empty list", async () => {
+    server({});
+    await act(async () => root.render(<Orders initData={auth} />));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Не удалось загрузить заказы");
+    expect(text()).not.toContain("Текущих заказов нет");
+    expect(text()).toContain("Текущие —");
+  });
+});
+
+describe("Visit card", () => {
+  const visit = {
+    id: 3, scheduled_time: new Date(Date.now() + 26 * hour).toISOString(), status: "scheduled",
+    address: "ул. Токтогула 112", client_name: "Айгерим", client_phone: "+996 700 000 101",
+  };
+
+  it("offers only free time and sends the chosen slot", async () => {
+    server({ "/slots/": { slots: ["10:00", "14:15"] } });
+    const decide = vi.fn();
+    await act(async () => root.render(
+      <MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={decide} initData={auth} />));
+    expect(container.querySelector('a[href="tel:+996700000101"]')).not.toBeNull();
+    await act(async () => button("Перенести").click());
+    expect(button("Выберите время").disabled).toBe(true);
+    act(() => button("14:15").click());
+    act(() => button("Предложить").click());
+    const [id, action, body] = decide.mock.calls[0];
+    expect([id, action, body.time]).toEqual([3, "proposal", "14:15"]);
+    expect(body.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("falls back to manual date entry when free time is unavailable", async () => {
+    server({});
+    await act(async () => root.render(
+      <MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={vi.fn()} initData={auth} />));
+    await act(async () => button("Перенести").click());
+    expect(container.querySelector('input[type="datetime-local"]')).not.toBeNull();
+  });
+
+  it("needs a reason before it cancels", async () => {
+    const decide = vi.fn();
+    act(() => root.render(<MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={decide} />));
+    act(() => button("Отменить замер").click());
+    expect(button("Отменить и сообщить").disabled).toBe(true);
+    const input = container.querySelector("input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " Мастер заболел ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button("Отменить и сообщить").click());
+    expect(decide).toHaveBeenCalledWith(3, "cancel", { reason: "Мастер заболел" });
+  });
+});
+
+describe("Dashboard", () => {
+  const stats = { total_orders: 18, total_revenue: 12450, orders_today: 3, pending_measurements: 5 };
+
+  it("puts decisions first and counts them", async () => {
+    const at = (h: number) => new Date(Date.now() + h * hour).toISOString();
+    server({
+      "/alerts": { items: [] },
+      "/followups": { items: [{ chat_id: 42, name: "Тест", last_id: 5, last_at: at(-30) }] },
+      "/api/measurements": { timezone: "Asia/Bishkek", items: [
+        { id: 1, scheduled_time: at(50), status: "scheduled", address: "Ждёт ответа" },
+        { id: 2, scheduled_time: at(3), status: "confirmed", address: "Уже решён" },
+        { id: 4, scheduled_time: at(-3), status: "confirmed", address: "Прошёл" },
+        { id: 5, scheduled_time: at(-90), status: "completed", address: "Архивный" },
+      ] },
+      "/api/orders": { items: [order] },
+      "/api/analytics/dashboard": stats,
+    });
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    expect(container.querySelector("h1")?.textContent).toBe("3 дела ждут вашего решения");
+    const cards = Array.from(container.querySelectorAll(".visit h3")).map((el) => el.textContent);
+    expect(cards).toEqual(["Прошёл", "Ждёт ответа"]);
+    expect(container.querySelector(".agenda")?.textContent).toContain("Уже решён");
+    expect(text()).not.toContain("Архивный");
+    expect(text()).toMatch(/12\s450 USD/);
+    expect(container.querySelector('a[href="#gallery/add"]')?.textContent).toContain("Загрузить фото");
+  });
+
+  it("keeps the page usable when every request fails", async () => {
+    server({});
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map((el) => el.textContent).join(" ");
+    for (const part of ["замеры", "заказы", "показатели"]) expect(alerts).toContain("Не удалось загрузить " + part);
+    expect(text()).not.toContain("Срочных дел нет");
+    expect(container.querySelector('a[href="#measurements"]')).not.toBeNull();
+    expect(container.querySelector('a[href="#gallery"]')).not.toBeNull();
+  });
+});
+
+describe("Clients", () => {
+  it("finds a client by name or by part of the number", async () => {
+    server({ "/api/clients": { items: [
+      { chat_id: 1, name: "Айгерим", phone: "+996700000101", address: "ул. Токтогула 112" },
+      { chat_id: 2, name: "Бакыт", phone: "+996555111222", address: null },
+    ] } });
+    await act(async () => root.render(<Clients initData={auth} />));
+    const search = (value: string) => act(() => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const names = () => Array.from(container.querySelectorAll(".row h2")).map((el) => el.textContent);
+    expect(names()).toEqual(["Айгерим", "Бакыт"]);
+    search("555 111");
+    expect(names()).toEqual(["Бакыт"]);
+    search("токтогула");
+    expect(names()).toEqual(["Айгерим"]);
+    search("никого");
+    expect(text()).toContain("Никого не нашли");
+  });
+});

@@ -43,7 +43,7 @@ export default function CmsApp() {
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getAccessToken()));
 
   useEffect(() => {
-    document.documentElement.style.colorScheme = "dark";
+    document.documentElement.style.colorScheme = "light";
     const navigate = () => {
       setPage(currentPage());
       window.scrollTo(0, 0);

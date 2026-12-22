@@ -2,7 +2,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Layout, { sections } from "./Layout";
-import Dashboard from "../pages/Dashboard";
 import type { Page } from "../cms/App";
 
 let container: HTMLDivElement;
@@ -241,58 +240,5 @@ describe("Layout navigation", () => {
     });
 
     expect(onLogout).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("Dashboard overview", () => {
-  it("renders real metrics, calendar and gallery upload links, and inline blueprint SVG", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        Response.json({
-          total_orders: 18,
-          total_revenue: 12450,
-          orders_today: 3,
-          pending_measurements: 5,
-        })
-      )
-    );
-
-    await act(async () => {
-      root.render(<Dashboard initData={{ jwt: true }} />);
-      await flushAsync();
-    });
-
-    const text = container.textContent ?? "";
-    expect(text).toContain("Обзор работы");
-    expect(text).toContain("Календарь замеров");
-    expect(container.querySelector('a[href="#gallery/add"]')?.textContent).toContain("Загрузить фото");
-    expect(text).toContain("Активные замеры");
-    expect(text).toContain("Заказы сегодня");
-    expect(text).toContain("Заказы за 30 дней");
-    expect(text).toMatch(/12\s450 USD/);
-    expect(text).toContain("Галерея работ");
-    expect(container.querySelector('a[href="#measurements"]')).not.toBeNull();
-    expect(container.querySelector('a[href="#gallery"]')).not.toBeNull();
-    expect(container.querySelector(".cab-blueprint-svg")).not.toBeNull();
-    expect(container.querySelector("img")).toBeNull();
-  });
-
-  it("shows alert when dashboard stats fail while keeping navigation actions available", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ detail: "fail" }, { status: 500 }))
-    );
-
-    await act(async () => {
-      root.render(<Dashboard initData={{ jwt: true }} />);
-      await flushAsync();
-    });
-
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Не удалось загрузить показатели"
-    );
-    expect(container.querySelector('a[href="#measurements"]')).not.toBeNull();
-    expect(container.querySelector('a[href="#gallery"]')).not.toBeNull();
   });
 });
