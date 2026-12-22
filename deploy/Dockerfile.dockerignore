@@ -1,0 +1,14 @@
+**
+!mini-app/package*.json
+!mini-app/public/**
+!mini-app/index.html
+!mini-app/src/**
+!mini-app/tsconfig.json
+!mini-app/vite.config.ts
+!config/**
+!requirements.txt
+!run_worker.py
+!src/**
+!utils/**
+!migrations/**
+**/__pycache__/

@@ -63,6 +63,14 @@ class Settings(BaseSettings):
 
     cors_allowed_origins: str = ""  # comma-separated; empty = no CORS allowed
 
+    inference_url: str = ""
+    waha_url: str = ""
+    waha_api_key: str = ""
+    waha_phone: str = ""
+    waha_audience: str = ""  # comma-separated pilot phones, or * for all
+    waha_send_images: bool = False
+    owner_numbers: str = ""
+    manual_confirmation: bool = False
     bridge_shared_secret: str = ""
     whatsapp_bridge_url: str = "http://localhost:3001"
     manager_whatsapp_bridge_url: str = ""

@@ -19,3 +19,4 @@ uvicorn==0.38.0
 # systemd integration (production only — sd_notify watchdog)
 # Install on server with: apt install libsystemd-dev && pip install systemd-python>=235
 # systemd-python>=235
+PyJWT==2.15.1

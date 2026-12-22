@@ -1,0 +1,85 @@
+name: shermos
+x-common: &common
+  restart: unless-stopped
+  logging:
+    options: {max-size: "10m", max-file: "3"}
+x-app: &app
+  <<: *common
+  image: shermos:local
+  env_file: ../.env
+  volumes: ["../data/renders:/app/data/renders", "../data/gallery:/app/data/gallery"]
+  init: true
+services:
+  db:
+    <<: *common
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: shermos_bot
+      POSTGRES_USER: shermos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "shermos", "-d", "shermos_bot"]
+      interval: 5s
+      retries: 10
+  redis:
+    <<: *common
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?}"]
+    volumes: ["redis:/data"]
+  waha:
+    <<: *common
+    image: devlikeapro/waha@sha256:2e4cbc92b16f82da330f8324064e0877e142b81224585938b2314c1d6c90774d
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WAHA_API_KEY: ${WAHA_API_KEY:?}
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+      WHATSAPP_DOWNLOAD_MEDIA: "false"
+      WHATSAPP_RESTART_ALL_SESSIONS: "true"
+    volumes: ["sessions:/app/.sessions"]
+    mem_limit: 512m
+  api:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["uvicorn", "src.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:18190:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 4s
+  worker:
+    <<: *app
+    command: ["python", "run_worker.py"]
+    mem_limit: 1200m
+    cpus: 2
+    networks: [default, inference]
+    depends_on:
+      api: {condition: service_healthy}
+      agy: {condition: service_started}
+  agy:
+    <<: *common
+    image: shermos:local
+    init: true
+    working_dir: /tmp
+    environment:
+      HOME: /home/agent
+      PYTHONPATH: /app
+      LLM_CLI_COMMAND: /usr/local/bin/agy
+      LLM_CLI_FLAGS: "--no-server --disable-slash-commands --model gemini-helium-high -p"
+      MAX_LLM_CONCURRENCY: "1"
+    command: ["uvicorn", "src.llm.sidecar:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
+    volumes: ["${HOME}/.local/bin/agy:/usr/local/bin/agy:ro", "../data/agy:/home/agent"]
+    networks: [inference]
+    mem_limit: 900m
+volumes:
+  pg:
+  redis:
+  sessions:
+networks:
+  inference:
