@@ -150,6 +150,9 @@ def normalize_wall(value: str | None) -> str | None:
     return WALL_ALIASES.get(stripped.lower(), stripped.lower())
 
 
+LEAVES = {"sliding_2": 2, "sliding_3": 3, "sliding_4": 4}
+
+
 def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(params)
     normalized["shape"] = normalize_shape(normalized.get("shape"))
@@ -176,6 +179,11 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
         for wall in ("front", "side", "left", "right"):
             normalized.pop(f"rows_{wall}", None)
             normalized.pop(f"cols_{wall}", None)
+        # "No glazing bars" means one pane per leaf, not one fixed pane for the whole opening.
+        leaves = LEAVES.get(normalized["partition_type"], 0)
+        custom = normalized.get("mullion_positions") or normalized.get("vertical_mullions")
+        if normalized.get("cols") and int(normalized["cols"]) < leaves and not custom:
+            normalized["cols"] = leaves
         if normalized.get("handle_wall") not in ("front", "main", None):
             normalized["handle_wall"] = "front"
         if normalized.get("door_wall") not in ("front", "main", None):

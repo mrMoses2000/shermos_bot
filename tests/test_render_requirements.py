@@ -1,3 +1,5 @@
+import pytest
+
 from src.engine.render_requirements import merge_render_params, missing_render_params
 
 
@@ -135,3 +137,16 @@ def test_shape_switch_contamination_is_cleaned_up():
     assert merged.get("door_wall") == "front"
     assert merged.get("handle_wall") == "front"
     assert merged.get("door_sections") == [2]
+
+
+@pytest.mark.parametrize("partition_type,cols,extra,expected", [
+    ("sliding_2", 1, {}, 2), ("sliding_3", 2, {}, 3), ("sliding_4", 1, {}, 4),
+    ("sliding_2", 4, {}, 4), ("fixed", 1, {}, 1), ("sliding_2", None, {}, None),
+    ("sliding_2", 1, {"mullion_positions": {"vertical_mullions": [0.5]}}, 1),
+    ("sliding_2", 1, {"vertical_mullions": [0.5]}, 1),
+])
+def test_render_shows_every_ordered_leaf(partition_type, cols, extra, expected):
+    from src.utils.query_parser import normalize_render_params
+
+    params = {"shape": "Прямая", "partition_type": partition_type, "cols": cols, "rows": 1, **extra}
+    assert normalize_render_params(params)["cols"] == expected

@@ -327,6 +327,7 @@ state_patch обязателен в каждом ответе и должен с
 Матировка: none, matting_solid, matting_stripes, matting_logo.
 Ручки: add_handle true/false, handle_sections=[номер секции]; для Г/П формы также handle_wall.
 Секции по сторонам: cols_front/rows_front, cols_side/rows_side, cols_left/rows_left, cols_right/rows_right. Если делений нет: cols_*=1, rows_*=1.
+Для прямой раздвижной без раскладки cols равно числу створок: sliding_2 — cols=2, sliding_3 — cols=3, sliding_4 — cols=4.
 
 ═══ ДЕЙСТВИЯ (actions) ═══
 
