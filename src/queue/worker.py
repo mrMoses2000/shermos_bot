@@ -245,7 +245,9 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
             sender,
             "",
             job.chat_id,
-            CLIENT_COMMANDS[text],
+            (CLIENT_COMMANDS[text] if not settings.waha_url else
+             "Здравствуйте! Я менеджер «Мир Стекла». Подберу перегородку, покажу 3D и реальные "
+             "примеры, рассчитаю цену и согласую замер. Напишите, куда нужна перегородка и какого размера."),
         )
         return True
     return False
@@ -536,6 +538,16 @@ async def process_client_job(
         if not client:
             client = await postgres.create_client(pg_pool, job.chat_id, first_name, username)
         state = await postgres.get_conversation_state(pg_pool, job.chat_id)
+        if settings.waha_url and state:
+            collected = state.get("collected_params") or {}
+            quote = collected.get("_rendered_order_id")
+            if quote and job.text.strip().casefold().rstrip(".!") in (
+                "хочу замер", "запишите на замер", "согласен на замер", "хочу записаться на замер",
+            ):
+                collected["_visit_consent"] = quote
+                state = await postgres.upsert_conversation_state(
+                    pg_pool, job.chat_id, "scheduling", "measurement", collected
+                )
         history = await postgres.get_chat_messages(pg_pool, job.chat_id, settings.max_context_messages)
         memory = await _get_memory_best_effort(pg_pool, job.chat_id)
 
@@ -557,21 +569,21 @@ async def process_client_job(
             history,
             available_slots=available_slots,
             conversation_memory=memory,
-            pending_reschedule_info=pending_info,
+            pending_reschedule_info=None if settings.waha_url else pending_info,
             **({"catalog": catalog} if catalog is not None else {}),
         )
         if settings.waha_url:
             prompt = prompt.replace("как текст, так и голосовые сообщения", "текстовые сообщения")
             prompt += ("\nИспользуй только доступные коды материалов. Фотографии и 3D доступны по ссылке "
                        "после расчёта. Не выдумывай цены и ссылки. Замер подтверждает мастер. "
-                       "До согласия с расчётом не записывай на замер. "
+                       "Для записи нужен расчёт и ответ «Хочу замер». Если нет _visit_consent, "
+                       "попроси эту фразу, когда клиент заинтересовался записью. "
+                       "Если есть _visit_consent, предложи доступные часы и собери контакты. "
                        "Не применяй инструменты среды или терминал, ответь только JSON.")
         if settings.waha_url and pending_info:
             from src.engine.visit_decisions import acceptance
-            from src.engine.measurement_service import get_active_measurement_for_chat
-            active = await get_active_measurement_for_chat(pg_pool, job.chat_id)
-            if active and active.get("pending_reschedule_at"):
-                prompt += f"\nДля согласия попроси прислать точно «{acceptance(active)}». Не меняй время сам."
+            proposal = {"id": pending_info["measurement_id"], "pending_reschedule_at": pending_info["proposed_at"]}
+            prompt += f"\nДля согласия попроси прислать точно «{acceptance(proposal)}». Не меняй время сам."
         raw_llm = await call_llm(prompt)
         parsed = parse_actions(raw_llm)
 
@@ -582,13 +594,28 @@ async def process_client_job(
             parsed, pg_pool, sender, job.chat_id, settings
         )
         try:
-            action_result = await apply_actions(
-                parsed, job.chat_id, client, state, pg_pool, redis_client, settings
-            )
+            actions = parsed.actions or {}
+            if settings.waha_url and actions.get("schedule_measurement"):
+                if actions.get("render_partition"):
+                    raise ValueError("Сначала согласуем расчёт, затем выберем время замера.")
+                async with pg_pool.acquire() as conn, conn.transaction():
+                    action_result = await apply_actions(
+                        parsed, job.chat_id, client, state, conn, redis_client, settings
+                    )
+            else:
+                action_result = await apply_actions(
+                    parsed, job.chat_id, client, state, pg_pool, redis_client, settings
+                )
         finally:
             if progress_task is not None:
                 progress_task.cancel()
 
+        if settings.manual_confirmation and action_result.get("measurement"):
+            from src.utils.datetime_format import fmt_local
+            visit = action_result["measurement"]
+            parsed.reply_text = f"Замер №{visit['id']} на {fmt_local(visit['scheduled_time'])}. "
+            parsed.reply_text += ("Время подтверждено." if visit["status"] == "confirmed"
+                                  else "Заявка передана мастеру. Пришлю его ответ сюда.")
         await send_and_record(
             pg_pool,
             sender,

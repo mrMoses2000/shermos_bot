@@ -77,6 +77,9 @@ async def accept_proposal(pool, chat_id, text):
             if updated["status"] == "scheduled":
                 updated = await visits.update_measurement_status(conn, mid, "confirmed")
             await conn.execute("UPDATE measurements SET reminder_sent_at=NULL WHERE id=$1", mid)
+            await postgres.insert_chat_message(
+                conn, chat_id, "assistant", f"Замер №{mid} перенесён на {fmt_local(local)}."
+            )
             notice = f"Новое время подтверждено — {fmt_local(local)}."
             await notify(conn, updated, notice)
             await notify(conn, updated, notice, staff=True)

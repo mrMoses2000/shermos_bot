@@ -94,7 +94,7 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id"):
+    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent"):
         patch_collected.pop(key, None)
     merged_collected = {**current_collected, **patch_collected}
     requested_mode = pending_state_patch.get("mode")
@@ -306,6 +306,13 @@ async def apply_actions(
 
         params = ScheduleMeasurementAction(**_measurement_state_payload(merged_collected))
 
+        if getattr(settings, "waha_url", ""):
+            rid = system_collected_patch.get("_rendered_order_id") or current_collected.get("_rendered_order_id")
+            if not rid or current_collected.get("_visit_consent") != rid:
+                raise ValueError("После согласования расчёта напишите «Хочу замер».")
+            order = await postgres.get_order(pg_pool, rid)
+            if not order or order["chat_id"] != chat_id or order["status"] != "new":
+                raise ValueError("Этот расчёт уже закрыт или передан мастеру. Проверьте статус по ссылке.")
         # Update client profile with provided contact info
         await postgres.update_client(
             pg_pool,
@@ -391,6 +398,24 @@ async def apply_actions(
             )
             if not own:
                 raise ValueError("Нет подходящего активного замера.")
+            if (params.time or params.date) and not own["pending_reschedule_at"]:
+                from src.engine.measurement_service import validate_time, check_conflict
+                from src.utils.datetime_format import fmt_local
+                if not (params.date and params.time):
+                    raise ValueError("Напишите желаемую дату и время переноса.")
+                start = validate_time(params.date, params.time, settings.timezone)
+                if await check_conflict(pg_pool, start, exclude_id=m_id):
+                    raise ValueError("В это время уже есть замер. Выберите другое время.")
+                for phone in settings.manager_whatsapp_numbers_list:
+                    await postgres.insert_outbound_event(
+                        pg_pool, int(phone),
+                        f"Клиент просит перенести замер №{m_id} на {fmt_local(start)}. "
+                        f"Предложите время в кабинете {settings.mini_app_url}/#measurements",
+                        channel="whatsapp", bot_type="manager", external_chat_id=phone,
+                        idempotency_key=f"request-change:{m_id}:{int(start.timestamp())}:{phone}",
+                    )
+                actions.reply_text = "Запросил перенос у мастера. До согласования остаётся прежнее время."
+                return result
             if own["pending_reschedule_at"] and (params.time or params.date):
                 from src.engine.visit_decisions import acceptance
                 raise ValueError(f"Для согласия на перенос отправьте «{acceptance(dict(own, id=m_id))}».")

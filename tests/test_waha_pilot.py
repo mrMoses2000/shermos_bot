@@ -151,6 +151,7 @@ async def test_pilot_decision_rules(pilot, monkeypatch):
              "pending_reschedule_at": None}
     conn.fetchrow = AsyncMock(return_value=visit)
     conn.execute = AsyncMock()
+    conn.fetchval = AsyncMock()
     enqueue = AsyncMock()
     monkeypatch.setattr(decisions.postgres, "insert_outbound_event", enqueue)
     change = AsyncMock(return_value=visit)

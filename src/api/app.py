@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-
 from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from src.api import portal
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
 from src.api import (
+    portal,
     routes_analytics,
     routes_auth,
     routes_clients,

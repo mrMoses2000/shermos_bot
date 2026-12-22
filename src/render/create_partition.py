@@ -159,7 +159,7 @@ def _create_handle(handle_style, handle_position, width, height, door='Осно�
         else:
             x_pos = width * (1 - x_pos_offset)
 
-    y_pos = height * 0.5  # По центру высоты
+    y_pos = min(1.05, height * 0.5) if os.environ.get("RENDER_PROFILE") == "catalog" else height * 0.5
 
     for s in side_signs:
         if handle_style == 'Современный':
