@@ -23,3 +23,21 @@ TIMER
 systemctl --user daemon-reload
 systemctl --user enable --now shermos-check.timer
 systemctl --user start shermos-check.service
+cat > "$units/shermos-backup.service" <<SERVICE
+[Unit]
+Description=Shermos nightly database and gallery snapshot
+[Service]
+Type=oneshot
+ExecStart=$here/backup.sh
+SERVICE
+cat > "$units/shermos-backup.timer" <<TIMER
+[Unit]
+Description=Daily Shermos backup
+[Timer]
+OnCalendar=*-*-* 03:25:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+TIMER
+systemctl --user daemon-reload
+systemctl --user enable --now shermos-backup.timer

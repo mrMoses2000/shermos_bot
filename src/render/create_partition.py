@@ -838,7 +838,7 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
                                                      metallicFactor=0.0, roughnessFactor=0.94)
             scene.add(pyrender.Mesh.from_trimesh(mesh, material=mat, smooth=False))
 
-        slab(cx, low[1] - 0.025, cz, span * 6, 0.05, span * 6, [0.46, 0.44, 0.41])
+        slab(cx, low[1] - 0.025, cz, span * 12, 0.05, span * 12, [0.46, 0.44, 0.41])
         # Project only opaque profiles onto the floor. Glass must not cast
         # a solid rectangular shadow in software EGL rendering.
         shadow = frame_mesh.copy()
