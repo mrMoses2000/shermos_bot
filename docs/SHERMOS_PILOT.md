@@ -111,9 +111,9 @@ python3 deploy/access.py --owner "$OWNER" --master "$MASTER" --client "$TEST_CLI
 
 ## Проверки и источники
 
-- Локально `.venv/bin/python -m pytest -q --cov=src --cov-report=term-missing` — 436 тестов прошли. Покрытие 89,98% относится только к включённым в pyproject.toml модулям. API, БД, очередь и большая часть графического кода исключены существующей конфигурацией.
-- В отдельном контейнере с shermos_test и Redis DB 15 — 36 интеграционных тестов прошли. Нельзя запускать фикстуру reset_integration_db против рабочей базы, она очищает таблицы.
-- Mini App — `npm ci`, `npm run build`, `npm test`, 26 тестов прошли. Экраны владельца и мастера проверены в Chrome с тестовыми данными на ширине 390 и 1280 пикселей. Форма входа проверена через публичный адрес.
+- Локально `.venv/bin/python -m pytest -q --cov=src --cov-report=term-missing` — 440 тестов прошли. Покрытие 88,65% относится только к включённым в pyproject.toml модулям. API, БД, очередь и большая часть графического кода исключены существующей конфигурацией.
+- В отдельном контейнере с shermos_test и Redis DB 15 — 39 интеграционных тестов прошли. Проверены одновременное восстановление цены, отмена после запроса нового адреса, однократное повторное уведомление и резервирование исходящего сообщения. Нельзя запускать фикстуру reset_integration_db против рабочей базы, она очищает таблицы.
+- Mini App — `npm ci`, `npm run build`, `npm test`, 41 тест прошёл. Срочные уведомления и журнал цен проверены в Chrome на ширине 375 пикселей. Экраны владельца и мастера проверены в Chrome с тестовыми данными на ширине 390 и 1280 пикселей. Форма входа проверена через публичный адрес.
 - [События WAHA](https://waha.devlike.pro/docs/how-to/events/), [сопоставление LID](https://waha.devlike.pro/docs/how-to/contacts/), [версия NOWEB](https://waha.devlike.pro/docs/engines/noweb/), [отправка изображений](https://waha.devlike.pro/docs/how-to/send-messages/).
 - [Управление именованным туннелем](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/), [настройка DNS](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/dns/).
 - [Рендер без дисплея](https://pyrender.readthedocs.io/en/latest/examples/offscreen.html), [параметры Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/sampling.html).
