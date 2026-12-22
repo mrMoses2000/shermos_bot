@@ -67,3 +67,138 @@ async def test_archived_material_is_not_reinserted():
     await cache.reload(pool)
     with pytest.raises(ValueError):
         cache.require_available("1", "1")
+
+
+async def test_waha_protocol(pilot, monkeypatch, tmp_path):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from src.bot.errors import PermanentSendError
+    from src.bot.whatsapp_sender import WhatsAppSender
+
+    received = []
+
+    async def endpoint(request):
+        assert request.headers["X-Api-Key"] == "local"
+        if request.method == "GET":
+            return web.json_response({"pn": "70000000002@c.us"})
+        data = await request.json()
+        received.append((request.path, data))
+        if data.get("text") == "offline":
+            return web.Response(status=503)
+        return web.json_response({} if data.get("text") == "empty" else {"id": "m"})
+
+    app = web.Application()
+    app.router.add_route("*", "/api/{name:.*}", endpoint)
+    monkeypatch.setattr(settings, "waha_api_key", "local")
+    async with TestServer(app) as server:
+        monkeypatch.setattr(settings, "waha_url", str(server.make_url("")).rstrip("/"))
+        pilot["payload"]["from"] = "999123@lid"
+        assert (await waha.normalize(pilot))["bridge_role"] == "manager"
+        sender = WhatsAppSender()
+        await sender.start()
+        try:
+            assert await sender.send_message("", "70000000002@s.whatsapp.net", "<b>hi</b>") == "m"
+            assert received[-1][1]["chatId"] == "70000000002@c.us"
+            assert received[-1][1]["text"] == "hi"
+            path = tmp_path / "test.png"
+            path.write_bytes(b"png")
+            await sender.send_photo("", 70000000003, str(path), caption="3D")
+            assert received[-1][0] == "/api/sendImage"
+            assert received[-1][1]["file"]["data"] == "cG5n"
+            with pytest.raises(PermanentSendError):
+                await sender.send_message("", 70000000008, "outside pilot")
+            for body in ("offline", "empty"):
+                with pytest.raises(RuntimeError):
+                    await sender.send_message("", 70000000003, body)
+        finally:
+            await sender.close()
+
+
+async def test_media_and_identity(pilot, monkeypatch):
+    from src.llm import sidecar
+
+    monkeypatch.setattr(sidecar, "call_llm", AsyncMock(return_value="ok"))
+    assert await sidecar.infer(sidecar.Inference(prompt="health")) == {"text": "ok"}
+    pilot["payload"]["body"] = ""
+    assert not await waha.normalize(pilot)
+    pilot["payload"]["hasMedia"] = True
+    assert "Вложение" in (await waha.normalize(pilot))["text"]
+    pilot["payload"]["from"] = "998877@lid"
+    monkeypatch.setattr(waha, "get", AsyncMock(return_value={}))
+    with pytest.raises(ValueError):
+        await waha.normalize(pilot)
+    pilot["me"]["id"] = "70000000002@c.us"
+    assert not await waha.normalize(pilot)
+    pilot["event"] = "message.any"
+    assert not await waha.normalize(pilot)
+
+
+async def test_pilot_decision_rules(pilot, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import datetime, UTC, timedelta
+    from unittest.mock import MagicMock
+
+    from src.engine import visit_decisions as decisions
+    from src.llm import manager_tools
+
+    pool, conn = MagicMock(), MagicMock()
+    pool.acquire.return_value = nullcontext(conn)
+    conn.transaction.return_value = nullcontext()
+    now = datetime.now(UTC)
+    visit = {"id": 7, "client_chat_id": 70000000003, "status": "scheduled",
+             "scheduled_time": now + timedelta(days=1), "updated_at": now,
+             "pending_reschedule_at": None}
+    conn.fetchrow = AsyncMock(return_value=visit)
+    conn.execute = AsyncMock()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(decisions.postgres, "insert_outbound_event", enqueue)
+    change = AsyncMock(return_value=visit)
+    monkeypatch.setattr(decisions.visits, "update_measurement_status", change)
+    monkeypatch.setattr(decisions.visits, "update_measurement", AsyncMock(return_value=visit))
+    assert "подтверждён" in await manager_tools.confirm_measurement(pool, {"measurement_id": 7})
+    assert "отменён" in await manager_tools.cancel_measurement(pool, {"measurement_id": 7})
+    assert enqueue.await_count == 2
+    with pytest.raises(ValueError):
+        await decisions.decide(pool, 7, "invalid")
+    proposed = dict(visit, pending_reschedule_at=visit["scheduled_time"] + timedelta(hours=1))
+    monkeypatch.setattr(decisions.visits, "propose_reschedule", AsyncMock(return_value=proposed))
+    assert "согласия" in await manager_tools.propose_reschedule(pool, {"measurement_id": 7, "new_time": "10:30"})
+    conn.fetchrow.return_value = proposed
+    with pytest.raises(ValueError):
+        await decisions.decide(pool, 7, "confirmed")
+    assert not await decisions.accept_proposal(pool, 70000000003, "да")
+    reply = decisions.acceptance(proposed)
+    assert await decisions.accept_proposal(pool, 70000000003, reply)
+    assert enqueue.await_count == 5
+    assert enqueue.await_args.kwargs["bot_type"] == "manager"
+    conn.fetchrow.return_value = None
+    with pytest.raises(ValueError):
+        await decisions.accept_proposal(pool, 70000000003, reply)
+    with pytest.raises(ValueError):
+        await decisions.decide(pool, 7, "confirmed")
+
+
+async def test_manager_views_and_catalog(pilot):
+    from datetime import datetime, UTC
+    from src.llm import manager_tools, manager_prompt_builder
+
+    pool = AsyncMock()
+    now = datetime.now(UTC)
+    visit = {"id": 4, "scheduled_time": now, "status": "scheduled"}
+    pool.fetch.return_value = [visit]
+    assert "#4" in await manager_tools.list_upcoming_measurements(pool, {})
+    assert "#4" in manager_prompt_builder.build_manager_prompt("замеры", [visit])
+    assert "нет активных" in manager_prompt_builder.build_manager_prompt("замеры", [])
+    order = {"created_at": now, "price": {"total_price": 25, "currency": "USD"},
+             "request_id": "order-1", "chat_id": 7, "status": "new"}
+    pool.fetch.return_value = [order]
+    assert "25 USD" in await manager_tools.list_recent_orders(pool, {})
+    assert "25 USD" in await manager_tools.get_order_details(pool, {"request_id": "order"})
+    pool.fetch.return_value = [order, order]
+    assert "несколько" in await manager_tools.get_order_details(pool, {"request_id": "order"})
+    pool.fetch.return_value = []
+    assert "не найден" in await manager_tools.get_order_details(pool, {"request_id": "order"})
+    cache = PricingCache()
+    cache.require_available("1", "1")
+    assert "Прозрачное" in cache.catalog_text()

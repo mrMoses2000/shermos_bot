@@ -839,6 +839,17 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
             scene.add(pyrender.Mesh.from_trimesh(mesh, material=mat, smooth=False))
 
         slab(cx, low[1] - 0.025, cz, span * 6, 0.05, span * 6, [0.46, 0.44, 0.41])
+        # Project only opaque profiles onto the floor. Glass must not cast
+        # a solid rectangular shadow in software EGL rendering.
+        shadow = frame_mesh.copy()
+        elevation = shadow.vertices[:, 1] - low[1]
+        shadow.vertices[:, 0] -= elevation * 0.38
+        shadow.vertices[:, 2] -= elevation * 0.51
+        shadow.vertices[:, 1] = low[1] + 0.001
+        shadow.update_faces(shadow.face_normals[:, 1] > 0.5)
+        shadow_mat = pyrender.MetallicRoughnessMaterial(
+            baseColorFactor=[0.32, 0.31, 0.30, 1.0], metallicFactor=0.0, roughnessFactor=0.94)
+        scene.add(pyrender.Mesh.from_trimesh(shadow, material=shadow_mat, smooth=False))
         if params.get("shape") == "Прямая":
             wall_z = low[2] - span * 0.65
             slab(cx, cy, wall_z, span * 6, span * 4, 0.06, [0.62, 0.61, 0.58])
@@ -965,8 +976,7 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
                 raise RuntimeError("Не удалось инициализировать рендеринг. Проверьте установку OpenGL.")
     
     try:
-        flags = pyrender.RenderFlags.SHADOWS_DIRECTIONAL if studio else 0
-        color, depth = renderer.render(scene, flags=flags)
+        color, depth = renderer.render(scene)
     finally:
         # Всегда удаляем рендерер для освобождения ресурсов
         if renderer:
