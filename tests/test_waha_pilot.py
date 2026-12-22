@@ -84,6 +84,8 @@ async def test_waha_protocol(pilot, monkeypatch, tmp_path):
             return web.json_response({"pn": "70000000002@c.us"})
         data = await request.json()
         received.append((request.path, data))
+        if data.get("text") == "noweb":
+            return web.json_response({"key": {"id": "nested"}}, status=201)
         if data.get("text") == "offline":
             return web.Response(status=503)
         return web.json_response({} if data.get("text") == "empty" else {"id": "m"})
@@ -101,6 +103,7 @@ async def test_waha_protocol(pilot, monkeypatch, tmp_path):
             assert await sender.send_message("", "70000000002@s.whatsapp.net", "<b>hi</b>") == "m"
             assert received[-1][1]["chatId"] == "70000000002@c.us"
             assert received[-1][1]["text"] == "hi"
+            assert await sender.send_message("", 70000000002, "noweb") == "nested"
             path = tmp_path / "test.png"
             path.write_bytes(b"png")
             await sender.send_photo("", 70000000003, str(path), caption="3D")

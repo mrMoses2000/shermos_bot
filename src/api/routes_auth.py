@@ -110,7 +110,7 @@ async def send_otp(body: OtpRequest, request: Request, pool=Depends(get_pool)):
         await manager_whatsapp_sender.send_message(
             "",
             f"{phone}@s.whatsapp.net",
-            f"Ваш код для входа в Shermos CMS: {code}\nДействует {settings.otp_expiry_minutes} минут.",
+            f"Мир Стекла. Код для входа {code}\nДействует {settings.otp_expiry_minutes} минут. Никому не сообщайте код.",
         )
         logger.info("otp_sent", extra={"phone": phone})
     except Exception as exc:

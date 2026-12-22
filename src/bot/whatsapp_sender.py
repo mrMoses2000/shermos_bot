@@ -147,6 +147,9 @@ class WhatsAppSender:
             if response.status >= 400:
                 raise RuntimeError(f"WAHA {endpoint} HTTP {response.status}")
             data = await response.json()
+            # NOWEB returns a Baileys message with key.id, other engines use id.
+            if not data.get("id") and isinstance(data.get("key"), dict):
+                data["id"] = data["key"].get("id")
             if not data.get("id"):
                 raise RuntimeError("WAHA returned no message id")
             return data
