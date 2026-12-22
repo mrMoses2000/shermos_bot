@@ -98,8 +98,8 @@ def glass():
 
 
 def matte():
-    m = material("matte", (0.80, 0.89, 0.86), 0.62, Transmission_Weight=0.62, IOR=1.2)
-    return pass_light(m, (0.62, 0.68, 0.66))
+    m = material("matte", (0.875, 0.905, 0.895), 0.62, Transmission_Weight=0.62, IOR=1.2)
+    return pass_light(m, (0.66, 0.68, 0.675))
 
 
 def metal():
@@ -618,15 +618,13 @@ def camera(direction, eye):
         look = (Vector((middle.x, middle.y, middle.z * 0.6 + eye * 0.4)) - place).normalized()
         right = look.cross(Vector((0, 0, 1))).normalized()
         up = right.cross(look)
-        fits = True
-        for c in corners:
-            v = c - place
-            deep = v.dot(look)
-            if deep < 0.2 or abs(v.dot(right)) / deep * ratio > 0.86 or abs(v.dot(up)) / deep * ratio * 1.25 > 0.90:
-                fits = False
+        views = [(v.dot(look), v.dot(right) * ratio, v.dot(up) * ratio * 1.25) for v in (c - place for c in corners)]
+        if min(deep for deep, _, _ in views) > 0.2:
+            heights = [y / deep for deep, _, y in views]
+            # The lens moves up or down instead of tilting, so the product fills the frame and stays upright.
+            data.shift_y = (max(heights) + min(heights)) / 2 * 0.4
+            if max(abs(x) / deep for deep, x, _ in views) <= 0.86 and max(heights) - min(heights) <= 1.68:
                 break
-        if fits:
-            break
         distance += 0.05
     o.location = place
     o.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
