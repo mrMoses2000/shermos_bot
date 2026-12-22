@@ -68,10 +68,8 @@ async def render(token: str, view: str, pool=Depends(get_pool)):
 @router.get("/o/{token}/photo/{photo_id}")
 async def photo(token: str, photo_id: str, pool=Depends(get_pool)):
     order = await _order(token, pool)
-    path = await pool.fetchval("""
-        SELECT p.file_path FROM gallery_photos p JOIN gallery_works w ON w.id=p.work_id
-        WHERE p.id=$1 AND w.is_published AND w.partition_type=$2
-    """, photo_id, order["details_json"].get("partition_type"))
+    works = await examples(pool, order["details_json"])
+    path = next((w["file_path"] for w in works if w["photo_id"] == photo_id), None)
     if not path:
         raise HTTPException(404)
     return media(settings.gallery_dir, Path(settings.gallery_dir) / path)
@@ -79,14 +77,19 @@ async def photo(token: str, photo_id: str, pool=Depends(get_pool)):
 
 async def examples(pool, params):
     return await pool.fetch("""
-        SELECT w.title, w.object_type, w.shape, w.glass_type, w.matting, p.id AS photo_id, p.file_path
+        SELECT w.title, w.object_type, w.shape, w.glass_type,
+            CASE w.matting WHEN 'none' THEN 'Без матировки'
+              WHEN 'matting_solid' THEN 'Сплошная матировка'
+              WHEN 'matting_stripes' THEN 'Матовые полосы'
+              WHEN 'matting_logo' THEN 'Рисунок' ELSE w.matting END AS matting,
+            p.id AS photo_id, p.file_path
         FROM gallery_works w JOIN LATERAL (
             SELECT id, file_path FROM gallery_photos WHERE work_id=w.id ORDER BY sort_order,id LIMIT 1
         ) p ON true
         WHERE w.is_published AND w.partition_type=$1
         ORDER BY (w.shape=$2) DESC NULLS LAST,
                  (lower(w.object_type)=lower(nullif($5,''))) DESC NULLS LAST,
-                 (lower(w.glass_type) IN ($3,(SELECT lower(name) FROM materials WHERE id='glass_'||$3))) DESC NULLS LAST,
+                 (lower(NULLIF(w.glass_type,'')) IN (lower($3),(SELECT lower(name) FROM materials WHERE id='glass_'||$3))) DESC NULLS LAST,
                  (w.matting=$4) DESC NULLS LAST, w.updated_at DESC, w.id LIMIT 3
     """, params.get("partition_type"), params.get("shape"), str(params.get("glass_type") or ""),
         params.get("matting"), params.get("object_type") or "")

@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+
 import pytest
 from fastapi.testclient import TestClient
 from src.api.app import app
@@ -20,6 +22,8 @@ PNG_1x1 = bytes.fromhex(
 @pytest.fixture
 def fake_pool():
     pool = FakePool([])
+    pool.acquire = lambda: nullcontext(pool)
+    pool.transaction = nullcontext
     
     # Wait, we need to override get_pool in the router, not the global dependencies if it's there.
     # Actually it's easier to mock get_pool directly.
@@ -136,7 +140,7 @@ async def test_upload_oversize_declared_size(monkeypatch):
 def test_upload_decompression_bomb(fake_pool, monkeypatch):
     """Upload of a pixel-bomb image returns 400 (decompression bomb)."""
     from PIL import Image as PILImage
-    import src.api.routes_gallery as gallery_mod
+    import src.api.gallery_images as gallery_mod
 
     fake_pool.results = [{"id": "w1", "partition_type": "fixed", "photos": []}]
 
@@ -256,7 +260,8 @@ def test_delete_photo(fake_pool, tmp_path, monkeypatch):
 
     # Call sequence: get_gallery_photo (fetchrow) then delete_gallery_photo (fetchrow)
     fake_pool.results = [
-        {"id": "p1", "file_path": "w1/test.png"},  # get_gallery_photo
+        {"id": "p1", "work_id": "w1", "file_path": "w1/test.png"},  # get_gallery_photo
+        "w1",  # lock parent
         {"id": "p1", "file_path": "w1/test.png"},  # delete_gallery_photo
     ]
     res = client.delete(
@@ -284,7 +289,8 @@ def test_delete_photo_file_unlink_fails_returns_500(fake_pool, tmp_path, monkeyp
     (tmp_path / "w1" / "test.png").write_bytes(PNG_1x1)
 
     fake_pool.results = [
-        {"id": "p1", "file_path": "w1/test.png"},  # get_gallery_photo
+        {"id": "p1", "work_id": "w1", "file_path": "w1/test.png"},  # get_gallery_photo
+        "w1",  # lock parent
         # delete_gallery_photo should NOT be called
     ]
 

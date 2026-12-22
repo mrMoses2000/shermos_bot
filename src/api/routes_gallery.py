@@ -1,23 +1,20 @@
 """Gallery API routes."""
 
-import io
+import asyncio
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from PIL import Image
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from src.api.auth import require_auth
-from src.api.portal import media
+from src.api.gallery_images import prepare_photo, thumbnail
+from src.api.portal import PRIVATE, media
 from src.api.deps import get_pool
 from src.config import settings
 from src.db import postgres
 from src.utils.logger import setup_logger
-
-# Pixel-bomb guard: PIL raises DecompressionBombError if image exceeds this many pixels.
-Image.MAX_IMAGE_PIXELS = 50_000_000
 
 logger = setup_logger(__name__)
 
@@ -31,6 +28,7 @@ PartitionType = Literal["fixed", "sliding_2", "sliding_3", "sliding_4"]
 ShapeType = Literal["Прямая", "Г-образная", "П-образная"]
 
 class WorkCreate(BaseModel):
+    is_published: bool | None = None
     object_type: str = Field(default="", max_length=80)
     partition_type: PartitionType
     shape: ShapeType | None = None
@@ -49,7 +47,12 @@ class WorkPatch(BaseModel):
     matting: str | None = None
     is_published: bool | None = None
 
-FORMAT_EXT = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+class CoverChoice(BaseModel):
+    photo_id: str = Field(min_length=1, max_length=100)
+
+
+# Limit peak memory for large phone photos on the shared server.
+_image_slots = asyncio.Semaphore(1)
 ALLOWED_MIME = {"image/jpeg", "image/png", "image/webp"}
 
 @router.get("/works")
@@ -70,9 +73,13 @@ async def create_work(
     auth: dict = Depends(require_auth),
     pool=Depends(get_pool),
 ):
+    if data.is_published:
+        raise HTTPException(409, "Сначала загрузите фото. Затем опубликуйте работу.")
     work = await postgres.create_gallery_work(
         pool,
         partition_type=data.partition_type,
+        # Legacy clients outside the single-number pilot relied on implicit publication.
+        is_published=data.is_published is None and not settings.waha_url,
         shape=data.shape,
         glass_type=data.glass_type,
         matting=data.matting,
@@ -96,13 +103,28 @@ async def get_work(work_id: str, pool=Depends(get_pool)):
 
 @router.patch("/works/{work_id}")
 async def update_work(work_id: str, data: WorkPatch, pool=Depends(get_pool)):
+    fields = data.model_dump(exclude_unset=True)
     try:
-        work = await postgres.update_gallery_work(
-            pool, work_id, **data.model_dump(exclude_none=True)
-        )
-        return work
+        if data.is_published:
+            async with pool.acquire() as conn, conn.transaction():
+                if not await conn.fetchval("SELECT id FROM gallery_works WHERE id=$1 FOR UPDATE", work_id):
+                    raise HTTPException(404, "Работа не найдена.")
+                if not await conn.fetchval("SELECT 1 FROM gallery_photos WHERE work_id=$1 LIMIT 1", work_id):
+                    raise HTTPException(409, "Сначала загрузите хотя бы одно фото.")
+                return await postgres.update_gallery_work(conn, work_id, **fields)
+        return await postgres.update_gallery_work(pool, work_id, **fields)
     except ValueError:
-        raise HTTPException(status_code=404, detail="Work not found")
+        raise HTTPException(404, "Работа не найдена.")
+
+
+@router.post("/works/{work_id}/cover")
+async def change_cover(work_id: str, data: CoverChoice, pool=Depends(get_pool)):
+    try:
+        await postgres.set_gallery_cover(pool, work_id, data.photo_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"cover_id": data.photo_id}
+
 
 @router.delete("/works/{work_id}")
 async def delete_work(work_id: str, pool=Depends(get_pool)):
@@ -177,51 +199,42 @@ async def upload_photos(
             buf.extend(chunk)
             if len(buf) > limit:
                 raise HTTPException(status_code=413, detail="Файл слишком большой")
-        data = bytes(buf)
+        async with _image_slots:
+            data, ext, width, height = await asyncio.to_thread(prepare_photo, bytes(buf))
+        if len(data) > limit:
+            raise HTTPException(413, "После обработки файл слишком большой. Уменьшите размер фото.")
 
-        # 2.6.d — single open: pixel-bomb guard + format/size extraction
-        try:
-            with Image.open(io.BytesIO(data)) as img:
-                img_format = img.format
-                width, height = img.size
-                # Trigger full decode — catches corrupt files and pixel bombs
-                img.load()
-        except Image.DecompressionBombError:
-            raise HTTPException(status_code=400, detail="Изображение слишком большое (decompression bomb)")
-        except Exception:
-            raise HTTPException(status_code=400, detail="Неподдерживаемый формат")
-
-        if img_format not in FORMAT_EXT:
-            raise HTTPException(status_code=400, detail="Неподдерживаемый формат")
-
-        photo_id = uuid4().hex
-        ext = FORMAT_EXT[img_format]
-        rel_path = f"{work_id}/{photo_id}.{ext}"
+        rel_path = f"{work_id}/{uuid4().hex}.{ext}"
         abs_path = base_dir / rel_path
-
         abs_path.parent.mkdir(parents=True, exist_ok=True)
-        abs_path.write_bytes(data)
-
-        photo = await postgres.add_gallery_photo(
-            pool,
-            work_id,
-            rel_path,
-            sort_order=next_order + i,
-            width=width,
-            height=height,
-            size_bytes=len(data),
-        )
+        try:
+            await asyncio.to_thread(abs_path.write_bytes, data)
+            photo = await postgres.add_gallery_photo(
+                pool, work_id, rel_path, sort_order=next_order + i,
+                width=width, height=height, size_bytes=len(data),
+            )
+        except Exception:
+            abs_path.unlink(missing_ok=True)
+            raise
         photo["url"] = f"/gallery/{photo['file_path']}"
         added_photos.append(photo)
         
     return {"items": added_photos}
 
 @router.get("/photos/{photo_id}")
-async def read_photo(photo_id: str, pool=Depends(get_pool)):
+async def read_photo(photo_id: str, pool=Depends(get_pool), preview: bool = False):
     photo = await postgres.get_gallery_photo(pool, photo_id)
     if not photo:
         raise HTTPException(404)
-    return media(settings.gallery_dir, Path(settings.gallery_dir) / photo["file_path"])
+    original = media(settings.gallery_dir, Path(settings.gallery_dir) / photo["file_path"])
+    if not preview:
+        return original
+    async with _image_slots:
+        try:
+            data = await asyncio.to_thread(thumbnail, Path(original.path))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Фото удалено.") from exc
+    return Response(data, media_type="image/jpeg", headers=PRIVATE)
 
 
 @router.delete("/photos/{photo_id}")
@@ -231,19 +244,19 @@ async def delete_photo(photo_id: str, pool=Depends(get_pool)):
     if not photo:
         raise HTTPException(status_code=404, detail="Photo not found")
 
-    abs_path = Path(settings.gallery_dir) / photo["file_path"]
-    try:
-        abs_path.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.error(
-            "gallery_photo_unlink_failed",
-            extra={"photo_id": photo_id, "error": str(exc)},
-        )
-        raise HTTPException(status_code=500, detail="Не удалось удалить файл")
-
-    # File unlinked successfully — now delete the DB row
-    deleted = await postgres.delete_gallery_photo(pool, photo_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Photo not found")
-
+    async with pool.acquire() as conn, conn.transaction():
+        work_id = photo["work_id"]
+        await conn.fetchval("SELECT id FROM gallery_works WHERE id=$1 FOR UPDATE", work_id)
+        abs_path = Path(settings.gallery_dir) / photo["file_path"]
+        try:
+            abs_path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(500, "Не удалось удалить файл") from exc
+        if not await postgres.delete_gallery_photo(conn, photo_id):
+            raise HTTPException(404, "Фото не найдено.")
+        await conn.execute("""
+            UPDATE gallery_works SET updated_at=now(),
+                is_published=is_published AND EXISTS(SELECT 1 FROM gallery_photos WHERE work_id=$1)
+            WHERE id=$1
+        """, work_id)
     return {"ok": True}

@@ -1311,12 +1311,13 @@ async def create_gallery_work(
     created_by_chat_id: int | None,
     shape: str | None = None,
     object_type: str = "",
+    is_published: bool = True,
 ) -> dict[str, Any]:
     work_id = uuid4().hex
     row = await pool.fetchrow(
         """
-        INSERT INTO gallery_works (id, partition_type, glass_type, matting, title, notes, created_by_chat_id, shape, object_type)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        INSERT INTO gallery_works (id, partition_type, glass_type, matting, title, notes, created_by_chat_id, shape, object_type, is_published)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         RETURNING *
         """,
         work_id,
@@ -1328,6 +1329,7 @@ async def create_gallery_work(
         created_by_chat_id,
         shape,
         object_type,
+        is_published,
     )
     return dict(row)
 
@@ -1378,7 +1380,7 @@ async def get_gallery_work(pool, work_id: str) -> dict[str, Any] | None:
 
 async def update_gallery_work(pool, work_id: str, **fields: Any) -> dict[str, Any]:
     allowed = {"title", "notes", "object_type", "partition_type", "shape", "glass_type", "matting", "is_published"}
-    updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+    updates = {k: v for k, v in fields.items() if k in allowed and (v is not None or k in {"shape", "glass_type", "matting"})}
     if not updates:
         existing = await pool.fetchrow("SELECT * FROM gallery_works WHERE id=$1", work_id)
         if not existing:
@@ -1400,6 +1402,21 @@ async def update_gallery_work(pool, work_id: str, **fields: Any) -> dict[str, An
     if not row:
         raise ValueError(f"Gallery work not found: {work_id}")
     return dict(row)
+
+async def set_gallery_cover(pool, work_id: str, photo_id: str) -> None:
+    """Keep one ordering for the cabinet, portal and WhatsApp."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.fetchval("SELECT id FROM gallery_works WHERE id=$1 FOR UPDATE", work_id)
+        ids = await conn.fetch("""
+            SELECT id FROM gallery_photos WHERE work_id=$1
+            ORDER BY (id=$2) DESC, sort_order, id FOR UPDATE
+        """, work_id, photo_id)
+        if not ids or ids[0]["id"] != photo_id:
+            raise ValueError("Фотография не найдена в этой работе.")
+        await conn.executemany("UPDATE gallery_photos SET sort_order=$2 WHERE id=$1",
+                               [(row["id"], i) for i, row in enumerate(ids)])
+        await conn.execute("UPDATE gallery_works SET updated_at=now() WHERE id=$1", work_id)
+
 
 async def delete_gallery_work(pool, work_id: str) -> list[dict[str, Any]]:
     # fetch photos to return so caller can unlink files
