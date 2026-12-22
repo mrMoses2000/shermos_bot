@@ -37,6 +37,7 @@ type GalleryWork = {
   notes: string;
   is_published: boolean;
   photo_count: number;
+  cover_id?: string;
   created_at: string;
   photos?: GalleryPhoto[];
 };
@@ -73,8 +74,10 @@ export default function Gallery({ initData }: Props) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [expandedWorkId, setExpandedWorkId] = useState<string | null>(null);
 
+  const [editId, setEditId] = useState<string | null>(null);
   const [newType, setNewType] = useState<PartitionType>("sliding_2");
   const [newShape, setNewShape] = useState<ShapeType | "">("");
+  const [glassTypes, setGlassTypes] = useState<string[]>([]);
   const [newGlass, setNewGlass] = useState("");
   const [newMatting, setNewMatting] = useState("");
   const [newTitle, setNewTitle] = useState("");
@@ -95,6 +98,7 @@ export default function Gallery({ initData }: Props) {
         initData,
       );
       setWorks(res.items);
+      setExpandedWorkId(null);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -106,20 +110,48 @@ export default function Gallery({ initData }: Props) {
     loadWorks();
   }, [filterType, filterShape, initData]);
 
+  useEffect(() => {
+    if (!showAddForm) return;
+    let ignore = false;
+    apiGet<{items: {name: string}[]}>("/api/pricing/materials?kind=glass", initData)
+      .then(({items}) => { if (!ignore) setGlassTypes(items.map(item => item.name)); })
+      .catch(() => { if (!ignore) setGlassTypes([]); });
+    return () => { ignore = true; };
+  }, [initData, showAddForm]);
+
+  function openForm(w?: GalleryWork) {
+    setEditId(w?.id ?? null);
+    setNewType(w?.partition_type ?? (filterType === "all" ? "sliding_2" : filterType));
+    setNewShape(w?.shape ?? (filterShape === "all" ? "" : filterShape));
+    setNewTitle(w?.title ?? "");
+    setNewNotes(w?.notes ?? "");
+    setNewGlass(w?.glass_type ?? "");
+    setNewMatting(w?.matting ?? "");
+    setObjectType(w?.object_type ?? "");
+    setNewFiles(null);
+    setShowAddForm(true);
+    window.scrollTo(0,0);
+  }
+
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSaving(true);
+    let saved = false;
     try {
-      const work = await apiPost<GalleryWork>("/api/gallery/works", initData, {
+      const fields = {
         partition_type: newType,
         shape: newShape || null,
-        glass_type: newGlass || null,
-        matting: newMatting || null,
+        glass_type: newGlass.trim(),
+        matting: newMatting.trim(),
         title: newTitle,
         notes: newNotes,
         object_type: objectType,
-      });
+      };
+      const work = editId
+        ? await apiPatch<GalleryWork>("/api/gallery/works/" + editId, initData, fields)
+        : await apiPost<GalleryWork>("/api/gallery/works", initData, fields);
+      saved = true;
       if (newFiles && newFiles.length > 0) {
         for (const file of Array.from(newFiles)) {
           await apiUpload<{ items: GalleryPhoto[] }>(
@@ -129,18 +161,11 @@ export default function Gallery({ initData }: Props) {
           );
         }
       }
-      setShowAddForm(false);
-      setNewTitle("");
-      setNewNotes("");
-      setObjectType("");
-      setNewShape("");
-      setNewGlass("");
-      setNewMatting("");
-      setNewFiles(null);
-      await loadWorks();
+      setExpandedWorkId(null);
     } catch (err: any) {
-      setError(`Ошибка добавления: ${err.message}`);
+      setError(saved ? "Карточка сохранена. Часть фото не загружена. Откройте карточку и добавьте недостающие снимки." : "Не удалось сохранить работу. Проверьте поля.");
     } finally {
+      if (saved) { setShowAddForm(false); await loadWorks(); }
       setSaving(false);
     }
   };
@@ -149,6 +174,8 @@ export default function Gallery({ initData }: Props) {
     try {
       await apiPatch(`/api/gallery/works/${id}`, initData, { is_published: !isPublished });
       await loadWorks();
+      setExpandedWorkId(id);
+      await loadWorkDetails(id);
     } catch (err: any) {
       setError(err.message);
     }
@@ -168,8 +195,9 @@ export default function Gallery({ initData }: Props) {
     if (!window.confirm("Удалить это фото?")) return;
     try {
       await apiDelete(`/api/gallery/photos/${photoId}`, initData);
-      await loadWorkDetails(workId);
       await loadWorks();
+      setExpandedWorkId(workId);
+      await loadWorkDetails(workId);
     } catch (err: any) {
       setError(err.message);
     }
@@ -182,8 +210,9 @@ export default function Gallery({ initData }: Props) {
       for (const file of Array.from(e.target.files)) {
         await apiUpload(`/api/gallery/works/${workId}/photos`, initData, [file]);
       }
-      await loadWorkDetails(workId);
       await loadWorks();
+      setExpandedWorkId(workId);
+      await loadWorkDetails(workId);
     } catch (err: any) {
       setError(`Ошибка загрузки: ${err.message}`);
     }
@@ -193,7 +222,7 @@ export default function Gallery({ initData }: Props) {
   const loadWorkDetails = async (id: string) => {
     try {
       const work = await apiGet<GalleryWork>(`/api/gallery/works/${id}`, initData);
-      setWorks((prev) => prev.map((w) => (w.id === id ? work : w)));
+      setWorks((prev) => prev.map((w) => (w.id === id ? { ...work, photo_count: work.photos?.length ?? 0, cover_id: work.photos?.[0]?.id } : w)));
     } catch (err: any) {
       setError(err.message);
     }
@@ -223,7 +252,7 @@ export default function Gallery({ initData }: Props) {
       <div className="gallery-filters">
         <select
           className="form-select"
-          style={{ width: "auto", minWidth: "140px" }}
+          aria-label="Фильтр по форме" style={{ width: "auto", minWidth: "140px" }}
           value={filterShape}
           onChange={(e) => setFilterShape(e.target.value as any)}
         >
@@ -234,7 +263,7 @@ export default function Gallery({ initData }: Props) {
         </select>
         <select
           className="form-select"
-          style={{ width: "auto", minWidth: "180px" }}
+          aria-label="Фильтр по конструкции" style={{ width: "auto", minWidth: "180px" }}
           value={filterType}
           onChange={(e) => setFilterType(e.target.value as any)}
         >
@@ -247,7 +276,7 @@ export default function Gallery({ initData }: Props) {
         <button
           className="btn btn-primary"
           style={{ marginLeft: "auto" }}
-          onClick={() => setShowAddForm(!showAddForm)}
+          disabled={saving} onClick={() => showAddForm ? setShowAddForm(false) : openForm()}
           type="button"
         >
           {showAddForm ? "Отмена" : "+ Добавить работу"}
@@ -256,26 +285,27 @@ export default function Gallery({ initData }: Props) {
 
       {showAddForm && (
         <div className="gallery-add-form">
-          <h3>Новая работа</h3>
-          <form onSubmit={handleAddSubmit}>
+          <h3>{editId ? "Изменить работу" : "Новая работа"}</h3>
+          <p className="section-subtitle">Клиент увидит описание и первое фото опубликованной работы. Не указывайте адрес и телефон.</p>
+          <form key={editId || "new"} onSubmit={handleAddSubmit}>
             <div className="form-grid">
               <div className="form-group">
-                <label className="form-label">Форма</label>
+                <label htmlFor="gallery-0" className="form-label">Форма</label>
                 <select
-                  className="form-select"
-                  value={newShape}
+                  id="gallery-0" className="form-select"
+                  required value={newShape}
                   onChange={(e) => setNewShape(e.target.value as any)}
                 >
-                  <option value="">— не указана —</option>
+                  <option value="">Выберите форму</option>
                   {SHAPE_OPTIONS.map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
               </div>
               <div className="form-group">
-                <label className="form-label">Конструкция</label>
+                <label htmlFor="gallery-1" className="form-label">Конструкция</label>
                 <select
-                  className="form-select"
+                  id="gallery-1" className="form-select"
                   value={newType}
                   onChange={(e) => setNewType(e.target.value as any)}
                 >
@@ -286,57 +316,60 @@ export default function Gallery({ initData }: Props) {
                 </select>
               </div>
               <div className="form-group">
-                <label className="form-label">Стекло (опц.)</label>
+                <label htmlFor="gallery-2" className="form-label">Стекло (опц.)</label>
                 <input
-                  className="form-input"
+                  id="gallery-2" className="form-input"
                   type="text"
-                  value={newGlass}
+                  list="catalog-glass" value={newGlass}
                   onChange={(e) => setNewGlass(e.target.value)}
-                  placeholder="напр. матовое, тонированное"
+                  placeholder="Выберите или введите название"
                 />
+                <datalist id="catalog-glass">
+                  {glassTypes.map(name => <option key={name} value={name}/>)}
+                </datalist>
               </div>
               <div className="form-group">
-                <label className="form-label">Матировка (опц.)</label>
+                <label htmlFor="gallery-3" className="form-label">Матировка (опц.)</label>
                 <input
-                  className="form-input"
+                  id="gallery-3" className="form-input"
                   type="text"
                   value={newMatting}
                   onChange={(e) => setNewMatting(e.target.value)}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Тип объекта</label>
-                <input className="form-input" list="object-types" value={objectType} maxLength={80}
+                <label htmlFor="gallery-4" className="form-label">Тип объекта</label>
+                <input id="gallery-4" className="form-input" list="object-types" value={objectType} maxLength={80}
                   onChange={event => setObjectType(event.target.value)} placeholder="Кухня-гостиная" />
                 <datalist id="object-types">
                   {["Кухня-гостиная", "Гардеробная", "Спальня", "Офис", "Магазин"].map(v => <option key={v}>{v}</option>)}
                 </datalist>
               </div>
               <div className="form-group">
-                <label className="form-label">Краткое описание для клиента</label>
+                <label htmlFor="gallery-5" className="form-label">Краткое описание для клиента</label>
                 <input
-                  className="form-input"
+                  id="gallery-5" className="form-input"
                   type="text"
-                  value={newTitle}
+                  required maxLength={200} value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="Чёрный профиль, проход 90 см"
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Заметки для сотрудников</label>
+                <label htmlFor="gallery-6" className="form-label">Заметки для сотрудников</label>
                 <textarea
-                  className="form-textarea"
-                  value={newNotes}
+                  id="gallery-6" className="form-textarea"
+                  maxLength={2000} value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Фотографии</label>
+                <label htmlFor="gallery-7" className="form-label">Фото · JPG, PNG, WebP</label>
                 <input
-                  className="form-input"
+                  id="gallery-7" className="form-input"
                   type="file"
                   multiple
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   onChange={(e) => setNewFiles(e.target.files)}
                 />
               </div>
@@ -352,8 +385,7 @@ export default function Gallery({ initData }: Props) {
         <Spinner />
       ) : works.length === 0 ? (
         <div className="empty-state">
-          <div className="empty-state-icon" aria-hidden="true">🖼️</div>
-          <p className="empty-state-text">Нет работ. Добавьте первую.</p>
+          <p className="empty-state-text">{showAddForm ? "" : "Нет работ по выбранным условиям."}</p>
         </div>
       ) : (
         <div className="gallery-list">
@@ -361,9 +393,9 @@ export default function Gallery({ initData }: Props) {
             const isExpanded = expandedWorkId === work.id;
             return (
               <div key={work.id} className="gallery-work-card">
-                <div className="gallery-work-header" onClick={() => handleCardClick(work.id)}>
-                  {work.photos && work.photos.length > 0 ? (
-                    <PrivatePhoto className="gallery-thumb" id={work.photos[0].id} />
+                <button type="button" aria-expanded={isExpanded} className="gallery-work-header" onClick={() => handleCardClick(work.id)}>
+                  {work.cover_id ? (
+                    <PrivatePhoto className="gallery-thumb" id={work.cover_id} />
                   ) : (
                     <div className="gallery-thumb-placeholder" />
                   )}
@@ -384,11 +416,13 @@ export default function Gallery({ initData }: Props) {
                       )}
                     </div>
                   </div>
-                </div>
+                </button>
 
                 {isExpanded && (
                   <div className="gallery-work-body">
+                    <p className="section-subtitle">{[work.glass_type, work.matting, work.notes].filter(Boolean).join(" · ")}</p>
                     <div className="gallery-actions">
+                      <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => openForm(work)}>Изменить</button>
                       <button
                         className="btn btn-secondary btn-sm"
                         type="button"
@@ -401,7 +435,7 @@ export default function Gallery({ initData }: Props) {
                         <input
                           type="file"
                           multiple
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp"
                           style={{ display: "none" }}
                           onChange={(e) => handleUploadMore(work.id, e)}
                         />

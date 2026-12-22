@@ -11,6 +11,7 @@
 
 import {
   getAccessToken,
+  clearAuth,
   getCsrfToken,
   getAuthHeaders,
   setAccessToken,
@@ -75,7 +76,8 @@ async function silentRefresh(): Promise<string | null> {
 }
 
 function redirectToLogin(): void {
-  window.location.href = "/login";
+  clearAuth();
+  window.location.replace("/");
 }
 
 // ─── core request ────────────────────────────────────────────────────────────
@@ -98,10 +100,10 @@ async function request<T>(
     },
   });
 
-  if (response.status === 401 && !isRetry) {
+  if (response.status === 401) {
     const isJwt = "jwt" in auth && auth.jwt;
     if (isJwt) {
-      const newToken = await silentRefresh();
+      const newToken = isRetry ? null : await silentRefresh();
       if (newToken) {
         // Retry once with the refreshed token
         return request<T>(path, init, auth, true);
@@ -113,7 +115,7 @@ async function request<T>(
   }
 
   if (!response.ok) {
-    throw new Error(`API error ${response.status}`);
+    throw new ApiError(response.status, await readErrorDetail(response));
   }
   return (await response.json()) as T;
 }

@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { ApiError, requestOtp, verifyOtp } from "../api/client";
 import { setAccessToken } from "../auth";
 
@@ -31,13 +31,13 @@ export function describeApiError(err: unknown, fallback: string): string {
       return `${fallback} (сервер недоступен или CORS блокирует домен фронта)`;
     }
     if (err.status === 429) {
-      return `Слишком много попыток. Подождите минуту и повторите. (HTTP 429: ${err.detail})`;
+      return "Слишком много попыток. Подождите и повторите позже. (HTTP 429)";
     }
     if (err.status === 400) {
       return `Неверный формат данных: ${err.detail || "проверьте номер."} (HTTP 400)`;
     }
     if (err.status === 401) {
-      return `Не авторизовано: ${err.detail || "код не подходит."} (HTTP 401)`;
+      return "Код неверный или срок его действия истёк. Проверьте код или запросите новый.";
     }
     if (err.status >= 500) {
       return `Сервер ответил ошибкой ${err.status}. Попробуйте через минуту.`;
@@ -55,11 +55,18 @@ export default function Login({ onSuccess }: LoginProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const handleSendOtp = async (e: FormEvent) => {
-    e.preventDefault();
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = window.setTimeout(() => setWait(wait - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [wait]);
+
+  const handleSendOtp = async (e?: FormEvent) => {
+    e?.preventDefault();
     const normalized = normalizePhoneInput(phone);
-    if (!normalized) {
-      setError("Введите номер телефона.");
+    if (!/^\+?[1-9]\d{6,14}$/.test(normalized)) {
+      setError("Введите номер с кодом страны.");
       return;
     }
     setLoading(true);
@@ -67,6 +74,8 @@ export default function Login({ onSuccess }: LoginProps) {
     try {
       await requestOtp(normalized);
       setPhone(normalized);
+      setOtp("");
+      setWait(60);
       setStep("otp");
     } catch (err) {
       setError(describeApiError(err, "Не удалось отправить код."));
@@ -108,7 +117,7 @@ export default function Login({ onSuccess }: LoginProps) {
       {step === "phone" ? (
         <>
           <p className="empty-state-text">
-            Введите номер сотрудника. Мы отправим код для входа в WhatsApp.
+            Код приходит в WhatsApp только на номера сотрудников с доступом к кабинету.
           </p>
           <form className="browser-login-form" onSubmit={handleSendOtp}>
             <label className="form-group">
@@ -117,7 +126,7 @@ export default function Login({ onSuccess }: LoginProps) {
                 className="form-input"
                 type="tel"
                 autoComplete="tel"
-                placeholder="+7 700 000 00 00"
+                placeholder="+996 700 000 000"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 disabled={loading}
@@ -136,8 +145,7 @@ export default function Login({ onSuccess }: LoginProps) {
       ) : (
         <>
           <p className="empty-state-text">
-            Проверьте WhatsApp на номере <strong>{phone}</strong>.
-            Введите 8-значный код ниже.
+            Если номер <strong>{phone}</strong> есть в списке сотрудников, код придёт в WhatsApp. Введите 8 цифр.
           </p>
           <form className="browser-login-form" onSubmit={handleVerifyOtp}>
             <label className="form-group">
@@ -164,6 +172,10 @@ export default function Login({ onSuccess }: LoginProps) {
               disabled={loading || otp.length !== 8}
             >
               {loading ? "Проверка..." : "Войти"}
+            </button>
+            <p className="section-subtitle">Код не пришёл? Проверьте номер. Попросите владельца проверить доступ.</p>
+            <button type="button" className="btn btn-secondary" disabled={loading || wait > 0} onClick={() => void handleSendOtp()}>
+              {wait ? `Повторить через ${wait} с` : "Запросить новый код"}
             </button>
             <button
               className="btn btn-secondary"

@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { apiGet, apiPost, type ApiAuth } from "../api/client";
+import { apiGet, apiPost, apiPatch, type ApiAuth } from "../api/client";
 import type { Material } from "../components/PriceTable";
 import Spinner from "../components/Spinner";
 
@@ -36,6 +36,7 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
   const [tasks, setTasks] = useState<CodegenTask[] | null>(null);
   const [includeInactive, setIncludeInactive] = useState(true);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [promptModal, setPromptModal] = useState<{ id: number; text: string } | null>(null);
 
@@ -62,6 +63,7 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
   useEffect(reload, [initData, includeInactive]);
 
   const toggleActive = async (m: MaterialAware) => {
+    setSaving(true);
     try {
       await apiPost<MaterialAware>(
         `/api/pricing/materials/${m.id}/active`,
@@ -71,8 +73,19 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
       reload();
     } catch (err) {
       setError(`Не удалось изменить статус: ${(err as Error).message}`);
-    }
+    } finally { setSaving(false); }
   };
+
+  async function updateColor(m: MaterialAware, value: string) {
+    setSaving(true);
+    try {
+      await apiPatch("/api/pricing/materials/" + m.id, initData, {
+        color: [...hexToRgbFloats(value), m.color?.[3] ?? (m.kind === "glass" ? 0.3 : 1)]
+      });
+      reload();
+    } catch { setError("Не удалось изменить цвет. Повторите сохранение."); }
+    finally { setSaving(false); }
+  }
 
   const dispatch = async (taskId: number) => {
     try {
@@ -97,8 +110,7 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
       <div className="section-heading">
         <h2 className="section-title">Материалы</h2>
         <p className="section-subtitle">
-          Тогглы «Активен» сразу включают/выключают материал у клиентов и в боте.
-          Удалённые материалы остаются в БД (soft-delete) — можно вернуть в любой момент.
+          Снимите материал с продажи, если его нет в наличии. Когда он появится, верните его в каталог.
         </p>
       </div>
 
@@ -111,7 +123,7 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
             checked={includeInactive}
             onChange={(e) => setIncludeInactive(e.target.checked)}
           />{" "}
-          Показывать отключённые
+          Показать снятые с продажи
         </label>
         <button className="btn btn-primary" type="button" onClick={() => setShowAdd((v) => !v)}>
           {showAdd ? "Отменить" : "+ Добавить материал"}
@@ -129,8 +141,8 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
       ) : null}
 
       {pendingTasks.length > 0 ? (
-        <section className="codegen-pending">
-          <h3 className="section-title">Ждут codegen ({pendingTasks.length})</h3>
+        <details className="codegen-pending">
+          <summary>Задачи для разработчика ({pendingTasks.length})</summary>
           <p className="section-subtitle">
             Эти изменения уже в БД, но в коде ещё не отражены. Нажмите «Получить промт» —
             скопируйте текст в Claude/Codex, дождитесь PR.
@@ -149,58 +161,39 @@ export default function MaterialsPage({ initData }: { initData: ApiAuth }) {
               </li>
             ))}
           </ul>
-        </section>
+        </details>
       ) : null}
 
-      <table className="data-table">
-        <thead>
-          <tr>
-            <th>Цвет</th>
-            <th>Тип</th>
-            <th>ID</th>
-            <th>Название</th>
-            <th>Активен</th>
-            <th>Codegen</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {materials.map((m) => (
-            <tr key={m.id} className={m.is_active === false ? "row-disabled" : ""}>
-              <td>
-                <span
-                  className="color-swatch"
-                  style={{ backgroundColor: colorPreview(m.color) }}
-                  aria-hidden="true"
-                />
-              </td>
-              <td>{KIND_LABEL[m.kind] ?? m.kind}</td>
-              <td>
-                <code>{m.id}</code>
-              </td>
-              <td>{m.name}</td>
-              <td>{m.is_active === false ? "нет" : "да"}</td>
-              <td>{m.pending_codegen ? "ожидает" : "—"}</td>
-              <td>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  type="button"
-                  onClick={() => toggleActive(m)}
-                >
-                  {m.is_active === false ? "Восстановить" : "Отключить"}
-                </button>
-              </td>
-            </tr>
-          ))}
-          {materials.length === 0 ? (
-            <tr>
-              <td colSpan={7} className="empty-state-text">
-                Материалов нет.
-              </td>
-            </tr>
-          ) : null}
-        </tbody>
-      </table>
+      {materials.length === 0 && !error && <p>Нет материалов.</p>}
+      <div className="material-list">
+        {materials.map(m => (
+          <article className="material-tile" key={m.id}>
+            <div className="material-look" style={{ backgroundColor: colorPreview(m.color) }} />
+            <div className="material-info">
+              <div>{KIND_LABEL[m.kind] ?? m.kind}</div>
+              <h3>{m.name}</h3>
+              <span className={m.is_active === false ? "badge badge-default" : "badge badge-success"}>
+                {m.is_active === false ? "Снят с продажи" : "В наличии"}
+              </span>
+            </div>
+            <button className="btn btn-secondary" disabled={saving} onClick={() => toggleActive(m)}>
+              {m.is_active === false ? "Вернуть в каталог" : "Снять с продажи"}
+            </button>
+            <details>
+              <summary>Изменить цвет</summary>
+              <form className="visit-actions" onSubmit={event => {
+                event.preventDefault();
+                void updateColor(m, String(new FormData(event.currentTarget).get("color")));
+              }}>
+                <input type="color" name="color" aria-label={"Цвет · " + m.name}
+                  defaultValue={"#" + (m.color ?? [.8,.8,.8]).slice(0,3)
+                    .map(value => Math.round(value * 255).toString(16).padStart(2,"0")).join("")}/>
+                <button className="btn btn-primary btn-sm" disabled={saving}>Сохранить</button>
+              </form>
+            </details>
+          </article>
+        ))}
+      </div>
 
       {promptModal ? (
         <PromptModal
@@ -242,7 +235,7 @@ function AddMaterialForm({
           name: name.trim(),
           color: [...rgb, kind === "glass" ? 0.3 : 1.0],
           roughness: Number(roughness),
-          price_modifier: Number(priceModifier),
+          price_modifier: kind === "frame" ? Number(priceModifier) : 1,
         }
       );
       if (result._restored) {
@@ -311,15 +304,11 @@ function AddMaterialForm({
           />
         </label>
         {kind === "frame" && <label className="form-group">
-          <span className="form-label">Коэффициент рамы (больше 1 включает наценку из прайса)</span>
-          <input
-            className="form-input"
-            type="number"
-            step="0.01"
-            min="0"
-            value={priceModifier}
-            onChange={(e) => setPriceModifier(e.target.value)}
-          />
+          <span className="form-label">Наценка за цвет</span>
+          <select className="form-select" value={priceModifier} onChange={e => setPriceModifier(e.target.value)}>
+            <option value="1.0">Без наценки</option>
+            <option value="1.04">По прайсу</option>
+          </select>
         </label>}
       </div>
       {info ? <p className="info-banner">{info}</p> : null}

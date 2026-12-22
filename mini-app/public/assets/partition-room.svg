@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 260" fill="none">
+  <defs>
+    <linearGradient id="glaze" x2=".7" y2="1">
+      <stop stop-color="#bddde5" stop-opacity=".48"/>
+      <stop offset=".6" stop-color="#8badcc" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#73a6bc" stop-opacity=".35"/>
+    </linearGradient>
+    <linearGradient id="glint">
+      <stop stop-color="#ebfcff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#ebfcff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(235 26)" stroke-linejoin="round">
+    <g stroke="#9cd1e0" opacity=".25">
+      <path d="M-220 131 0 64l229 70M-210 190 0 126l229 70M-210 221 0 157l229 70M-210 252 0 188l229 70M0 157V-40"/>
+      <path d="M-209 166 0 229l215-65M-109 166 0 199l110-33M-190 110l400 122M-210 232l400-122"/>
+    </g>
+    <g stroke="#b8e3ef" stroke-width="2.2" fill="url(#glaze)">
+      <path d="M-162 49 0 0v148l-162 49z"/>
+      <path d="M0 0 159 49v148L0 148z"/>
+      <path d="M-162 99 0 50l159 49M-108 33v148M-54 16v148M53 16v148M106 33v148" fill="none"/>
+      <path d="M-43 24 10 8v148l-53 16z" fill="#344658" stroke="#ffa46b"/>
+      <path d="M-43 74 10 58M-6 95v24" stroke="#ffa46b" stroke-width="3"/>
+    </g>
+    <path d="M-161 50 -65 21l-85 172-11 3zM54 18l100 31-70 122-29-9z" fill="url(#glint)"/>
+    <path d="M-163 210 0 160l159 50" stroke="#ffa46b" stroke-dasharray="3 5"/>
+  </g>
+</svg>

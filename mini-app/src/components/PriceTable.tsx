@@ -81,7 +81,7 @@ function EditableNumber({
 
   const commit = async () => {
     const next = Number(draft);
-    if (!Number.isFinite(next)) {
+    if (!draft.trim() || !Number.isFinite(next) || next < 0) {
       setDraft(String(value));
       setEditing(false);
       return;
@@ -94,25 +94,28 @@ function EditableNumber({
 
   if (editing) {
     return (
-      <input
+      <form className="inline-price" onSubmit={event => { event.preventDefault(); void commit(); }}>
+      <input autoFocus required min="0" max={suffix === "%" ? 100 : 99999999}
         aria-label={label}
         className="inline-number-input"
         inputMode="decimal"
-        onBlur={() => void commit()}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
           if (e.key === "Escape") { setDraft(String(value)); setEditing(false); }
         }}
         step="0.01"
         type="number"
         value={draft}
       />
+      <button className="btn btn-primary btn-sm" aria-label="Сохранить" disabled={status === "saving"}>Сохранить</button>
+      <button className="btn btn-secondary btn-sm" type="button" onClick={() => setEditing(false)}>Отмена</button>
+      </form>
     );
   }
 
   return (
-    <button className="inline-edit-button mono" onClick={() => setEditing(true)} type="button">
+    <button className="inline-edit-button mono" aria-label={label + " " + value + " " + suffix} disabled={status === "saving"}
+      onClick={() => { setDraft(String(value)); setEditing(true); }} type="button">
       <span>{value}{suffix ? <span className="text-muted"> {suffix}</span> : null}</span>
       <span className="edit-pencil">{"✎"}</span>
       <span className={`save-status save-status-${status}`}>{statusIcon(status)}</span>
@@ -150,7 +153,6 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
   );
   const addons = prices.filter((p) => p.category === "addon");
   const modifiers = prices.filter((p) => p.category === "modifier" || p.category === "discount");
-  const glassMaterials = materials.filter((m) => m.kind === "glass");
   const frameMaterials = materials.filter((m) => m.kind === "frame");
 
   const findBase = (pt: string, gc: string) =>
@@ -183,6 +185,8 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
 
   return (
     <div className="pricing-stack">
+      {[...Object.values(priceStatus), ...Object.values(materialStatus)].includes("error") &&
+        <div className="error-banner" role="alert">Не удалось сохранить значение. Повторите изменение в строке со знаком ✗.</div>}
 
       {/* ===== BASE RATES — one section per partition type ===== */}
       {PARTITION_TYPES.map((pt) => {
@@ -271,7 +275,7 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
 
       {/* ===== MODIFIERS ===== */}
       <section className="pricing-section">
-        <h3 className="pricing-section-title">Модификаторы</h3>
+        <h3 className="pricing-section-title">Наценки и скидки</h3>
         <div className="table-card">
           <table className="data-table price-edit-table">
             <thead>
@@ -299,52 +303,16 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
         </div>
       </section>
 
-      {/* ===== GLASS ===== */}
-      <section className="pricing-section">
-        <h3 className="pricing-section-title">Стекло</h3>
-        <div className="table-card">
-          <table className="data-table price-edit-table">
-            <thead>
-              <tr>
-                <th className="table-header">Название</th>
-                <th className="table-header text-right">Коэф.</th>
-              </tr>
-            </thead>
-            <tbody>
-              {glassMaterials.map((mat) => (
-                <tr key={mat.id}>
-                  <td>
-                    <span className="material-name-cell">
-                      <span className="material-swatch" style={{ background: toRgba(mat.color) }} />
-                      <span>{mat.name}</span>
-                    </span>
-                  </td>
-                  <td className="mono text-right">
-                    <EditableNumber
-                      label={`Коэф. ${mat.name}`}
-                      onSave={(pm) => saveMaterialMod(mat, pm)}
-                      status={materialStatus[mat.id] || "idle"}
-                      suffix="×"
-                      value={mat.price_modifier ?? 1}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       {/* ===== FRAME ===== */}
       <section className="pricing-section">
         <h3 className="pricing-section-title">Профиль (рамка)</h3>
-        <p className="pricing-section-hint">1.04 = +4% к стоимости.</p>
+        <p className="pricing-section-hint">Для отмеченных рам действует наценка за цвет из прайса.</p>
         <div className="table-card">
           <table className="data-table price-edit-table">
             <thead>
               <tr>
                 <th className="table-header">Цвет</th>
-                <th className="table-header text-right">Коэф.</th>
+                <th className="table-header text-right">Наценка</th>
               </tr>
             </thead>
             <tbody>
@@ -357,13 +325,12 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
                     </span>
                   </td>
                   <td className="mono text-right">
-                    <EditableNumber
-                      label={`Коэф. ${mat.name}`}
-                      onSave={(pm) => saveMaterialMod(mat, pm)}
-                      status={materialStatus[mat.id] || "idle"}
-                      suffix="×"
-                      value={mat.price_modifier ?? 1}
-                    />
+                    <label className="form-checkbox">
+                      <input type="checkbox" disabled={materialStatus[mat.id] === "saving"}
+                        checked={Number(mat.price_modifier) > 1.001} aria-label={"Наценка за " + mat.name}
+                        onChange={event => void saveMaterialMod(mat, event.target.checked ? 1.04 : 1)} />
+                      {Number(mat.price_modifier) > 1.001 ? "Да" : "Нет"}
+                    </label>
                   </td>
                 </tr>
               ))}

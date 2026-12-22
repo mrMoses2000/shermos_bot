@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, type ApiAuth } from "../api/client";
 import PriceTable, { type Material, type Price } from "../components/PriceTable";
+import PolicyField from "../components/Policy";
 import Spinner from "../components/Spinner";
 
 export default function PricingEditor({ initData }: { initData: ApiAuth }) {
@@ -38,8 +39,9 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     <div className="page-stack">
       <div className="section-heading">
         <h2 className="section-title">Цены</h2>
-        <p className="section-subtitle">Нажмите на число, чтобы изменить цену.</p>
+        <p className="section-subtitle">Нажмите на сумму. Введите новое значение и сохраните его.</p>
       </div>
+      <PolicyField initData={initData} field="usd_kgs"/>
       <details className="table-card" style={{padding:16}}>
         <summary>Добавить услугу в прайс</summary>
         <p className="section-subtitle">Дополнительные услуги согласуются отдельно. В автоматический расчёт они не входят.</p>

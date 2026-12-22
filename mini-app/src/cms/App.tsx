@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import Layout from "../components/Layout";
+import { apiPost } from "../api/client";
+import Layout, { sections } from "../components/Layout";
 import Dashboard from "../pages/Dashboard";
 import Orders from "../pages/Orders";
 import Clients from "../pages/Clients";
@@ -31,21 +32,33 @@ function isMaster() {
   catch { return false; }
 }
 
+function currentPage() {
+  const pages = sections(isMaster());
+  return pages.find(item => "#" + item.id === location.hash)?.id ?? pages[0].id;
+}
+
 export default function CmsApp() {
-  const [page, setPage] = useState<Page>(isMaster() || location.hash === "#measurements" ? "measurements" : "dashboard");
+  const [page, setPage] = useState<Page>(currentPage);
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getAccessToken()));
 
   useEffect(() => {
     document.documentElement.style.colorScheme = "dark";
+    const navigate = () => {
+      setPage(currentPage());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
   }, []);
 
   const handleLogout = () => {
+    void apiPost("/api/auth/logout", {}, {}).catch(() => {});
     clearAuth();
     setLoggedIn(false);
   };
 
   if (!loggedIn) {
-    return <Login onSuccess={() => { setPage(isMaster() || location.hash === "#measurements" ? "measurements" : "dashboard"); setLoggedIn(true); }} />;
+    return <Login onSuccess={() => { setPage(currentPage()); setLoggedIn(true); }} />;
   }
 
   const content = (() => {
@@ -60,7 +73,7 @@ export default function CmsApp() {
   })();
 
   return (
-    <Layout master={isMaster()} page={page} onPageChange={(p) => setPage(p as Page)} onLogout={handleLogout} showLogout>
+    <Layout master={isMaster()} page={page} onLogout={handleLogout}>
       {content}
     </Layout>
   );
