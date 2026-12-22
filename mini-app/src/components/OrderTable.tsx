@@ -6,6 +6,7 @@ export type Order = {
   status: string;
   price?: { total_price?: number; currency?: string; total_kgs?: number; usd_kgs?: number };
   created_at?: string;
+  preview?: string;
 };
 
 export default function OrderTable({ orders }: { orders: Order[] }) {
@@ -23,7 +24,11 @@ export default function OrderTable({ orders }: { orders: Order[] }) {
         <tbody>
           {orders.map((order) => (
             <tr key={order.request_id}>
-              <td className="mono">{order.request_id.slice(0, 8)}</td>
+              <td className="mono">
+                {order.request_id.slice(0, 8)}
+                {order.preview && <small><a href={order.preview} target="_blank" rel="noreferrer"
+                  className="phone">3D и расчёт ↗</a></small>}
+              </td>
               <td className="text-muted">{order.chat_id}</td>
               <td>
                 <OrderStatusBadge status={order.status} />

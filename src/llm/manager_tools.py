@@ -10,6 +10,7 @@ from src.db import postgres
 from src.config import settings
 from src.engine.business import price_label
 from src.engine.visit_decisions import decide
+from src.utils.datetime_format import fmt_local
 
 
 _STATUS_ICON = {
@@ -26,7 +27,7 @@ async def list_recent_orders(pg_pool, args: dict[str, Any]) -> str:
         return "Заказов пока нет." if not status_filter else f"Заказов со статусом {status_filter} нет."
     lines = ["<b>Последние заказы:</b>", ""]
     for order in orders:
-        created = order["created_at"].strftime("%d.%m %H:%M")
+        created = fmt_local(order["created_at"])
         price_obj = order.get("price") or {}
         price = (
             price_label(price_obj)
@@ -46,7 +47,6 @@ async def list_upcoming_measurements(pg_pool, args: dict[str, Any]) -> str:
     rows = await postgres.list_measurements(pg_pool, upcoming_only=True, limit=limit)
     if not rows:
         return "Ближайших замеров нет."
-    from src.utils.datetime_format import fmt_local
     lines = ["<b>Ближайшие замеры:</b>", ""]
     for m in rows:
         when = fmt_local(m["scheduled_time"])
@@ -82,7 +82,7 @@ async def get_order_details(pg_pool, args: dict[str, Any]) -> str:
     return (
         f"<b>Заказ <code>{str(order['request_id']).split('-')[0]}</code></b>\n\n"
         f"Статус: {order['status']}\n"
-        f"Создан: {order['created_at'].strftime('%d.%m.%Y %H:%M')}\n"
+        f"Создан: {fmt_local(order['created_at'], '%d.%m.%Y %H:%M')}\n"
         f"Клиент: <code>{order['chat_id']}</code>\n"
         f"Форма: {shape} · высота {height} м\n"
         f"Сумма: <b>{price_str}</b>"
@@ -124,7 +124,6 @@ async def confirm_measurement(pg_pool, args: dict[str, Any]) -> str:
         )
     except ValueError as exc:
         return f"Не удалось подтвердить замер #{mid}: {exc}"
-    from src.utils.datetime_format import fmt_local
     when = fmt_local(m["scheduled_time"])
     return f"✅ Замер #{mid} ({when}) подтверждён."
 
@@ -141,7 +140,6 @@ async def cancel_measurement(pg_pool, args: dict[str, Any]) -> str:
         m = await update_measurement_status(pg_pool, mid, "cancelled", reason="Отменён мастером")
     except ValueError as exc:
         return f"Не удалось отменить замер #{mid}: {exc}"
-    from src.utils.datetime_format import fmt_local
     when = fmt_local(m["scheduled_time"])
     return f"❌ Замер #{mid} ({when}) отменён."
 
@@ -194,7 +192,6 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
     # Notify the client via outbox
     proposed = m["pending_reschedule_at"]
     # asyncpg returns TIMESTAMPTZ in UTC; format in the local zone for users.
-    from src.utils.datetime_format import fmt_local
     proposed_str = fmt_local(proposed)
     old_str = fmt_local(m["scheduled_time"])
     client_chat_id = int(m["client_chat_id"])

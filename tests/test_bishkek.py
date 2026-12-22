@@ -143,3 +143,33 @@ async def test_visit_changes_and_followups_db(reset_integration_db, pg_pool_inte
     assert await pool.fetchval("SELECT count(*) FROM visit_history") == 3
     assert await pool.fetchval("SELECT count(*) FROM outbound_events WHERE reply_text LIKE '%СРОЧНО%'") == 3
     assert (await postgres.get_dashboard_stats(pool))["orders_today"] == 1
+
+
+async def test_only_current_cancellation_is_delivered(visit):
+    pool, _, row = visit
+    row["status"] = "cancelled"
+    assert await visits.obsolete_notice(pool, "visit:3:old:88")
+    assert not await visits.obsolete_notice(pool, f"visit:3:{row['updated_at'].isoformat()}:88")
+    assert not await visits.client_change(pool, 88, "Не смогу, перенесите визит на завтра")
+
+
+async def test_staff_preview_and_private_visit_actions(visit, monkeypatch):
+    from src.api import portal, routes_orders
+    monkeypatch.setattr(settings, "waha_url", "http://waha")
+    monkeypatch.setattr(settings, "waha_phone", "70000000001")
+    monkeypatch.setattr(settings, "jwt_secret", "a" * 40)
+    row = visit[2]
+    row["pending_reschedule_at"] = row["scheduled_time"] + timedelta(days=1)
+    pool = AsyncMock()
+    pool.fetch.return_value = []
+    pool.fetchrow.return_value = row
+    order = dict(request_id="abc", chat_id=88, details_json={"width_a":2,"height":2.4,"shape":"Прямая"},
+                 render_paths={"0deg":"internal"}, price={"total_price":100,"total_kgs":8745,"usd_kgs":87.45})
+    monkeypatch.setattr(postgres, "list_orders", AsyncMock(return_value=[order]))
+    monkeypatch.setattr(postgres, "get_order", AsyncMock(return_value=order))
+    items = await routes_orders.list_orders(pool=pool)
+    token = items["items"][0]["preview"].split("/o/")[1]
+    html = (await portal.page(token, pool)).body.decode()
+    assert "wa.me/70000000001" in html and "Отменить замер" in html and "Принять перенос" in html
+    assert "8 745.00 KGS" in html and "Высота 2.4 м" in html
+    assert row["address"] not in html and "internal" not in html

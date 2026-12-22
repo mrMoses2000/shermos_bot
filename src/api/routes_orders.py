@@ -6,6 +6,8 @@ from pydantic import BaseModel
 from src.api.auth import require_auth
 from src.api.deps import get_pool
 from src.db import postgres
+from src.config import settings
+from src.api.portal import order_link
 
 router = APIRouter(prefix="/api/orders", tags=["orders"], dependencies=[Depends(require_auth)])
 
@@ -23,7 +25,12 @@ async def list_orders(
     offset: int = Query(default=0, ge=0),
     pool=Depends(get_pool),
 ):
-    return {"items": await postgres.list_orders(pool, status=status, search=search, limit=limit, offset=offset)}
+    items = await postgres.list_orders(pool, status=status, search=search, limit=limit, offset=offset)
+    if settings.waha_url and len(settings.jwt_secret) >= 32:
+        for order in items:
+            if order.get("render_paths"):
+                order["preview"] = order_link(order["request_id"])
+    return {"items": items}
 
 
 @router.get("/{request_id}")

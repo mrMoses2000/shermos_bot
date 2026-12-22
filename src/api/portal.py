@@ -2,6 +2,7 @@
 from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
+from urllib.parse import urlencode
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException
@@ -108,6 +109,21 @@ async def page(token: str, pool=Depends(get_pool)):
             appointment += "<br>Мастер проверяет новый адрес. Дождитесь ответа в WhatsApp."
         if visit["pending_reschedule_at"] and visit["status"] in ("scheduled", "confirmed"):
             appointment += f'<br>Мастер предлагает {fmt_local(visit["pending_reschedule_at"])}. Ответьте в WhatsApp.'
+    controls = ""
+    if settings.waha_phone.isdigit() and visit and visit["status"] in ("scheduled", "confirmed"):
+        from src.engine.visit_decisions import acceptance, cancellation, rejection
+
+        def action(label, message):
+            query = urlencode({"text": message})
+            return f'<a rel="noreferrer" href="https://wa.me/{settings.waha_phone}?{query}">{label}</a>'
+
+        if visit["pending_reschedule_at"] and not visit.get("pending_address"):
+            controls += action("Принять перенос", acceptance(visit))
+            controls += action("Оставить прежнее время", rejection(visit))
+        controls += action("Изменить адрес", f"Адрес {visit['id']} ")
+        controls += action("Отменить замер", cancellation(visit))
+        controls = ("<p>Откройте WhatsApp и отправьте сообщение со своего номера. "
+                    "Для смены адреса допишите улицу и номер дома.</p>" + controls)
     images = "".join(f'<img alt="Визуализация перегородки" src="/o/{token}/render/{escape(v)}">'
                      for v in views(order))
     works = []
@@ -118,6 +134,15 @@ async def page(token: str, pool=Depends(get_pool)):
     kind = TYPES.get(params.get("partition_type"), "Перегородка")
     number = escape(order["request_id"][:8])
     total = escape(price_label(price))
+    summary = [params.get("shape")]
+    if params.get("width_a") and params.get("height"):
+        widths = " + ".join(str(params[k]) for k in ("width_a","width_b","width_c") if params.get(k))
+        summary.append(f"Ширина {widths} м")
+        summary.append(f"Высота {params['height']} м")
+    summary.extend(item.get("name") for item in (price.get("materials") or {}).values())
+    spec = escape(" · ".join(s for s in summary if s))
+    if params.get("matting") == "matting_logo":
+        spec += "<br>Стоимость включает рисунок. На визуализации рисунок не показан."
     intro = "Реальные работы этого типа" if works else ""
     html = f"""<!doctype html><html lang="ru"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>Мир Стекла · {number}</title>
@@ -125,10 +150,12 @@ async def page(token: str, pool=Depends(get_pool)):
     header{{display:flex;justify-content:space-between;border-bottom:1px solid #bfcac6;padding-bottom:1rem}}
     h1{{font-size:clamp(25px,5vw,42px);line-height:1.15}}figure{{margin:0}}img{{width:100%;border-radius:14px}}
     aside{{background:#e1ebe6;padding:18px;border-radius:14px;margin:1em 0}}section{{display:grid;gap:18px;
-    grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}}small{{color:#496363}}</style>
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}}small{{color:#496363}}
+    aside a{{display:inline-block;margin:4px 8px 4px 0;padding:10px 14px;color:white;background:#204c49;
+    border-radius:12px;text-decoration:none}}aside a:last-child{{color:#8a3329;background:white}}</style>
     <header><strong>Мир Стекла</strong> Заказ {number}</header><h1>{kind}</h1>
-    {escape(params.get("shape") or "")} · Предварительно <b>{total}</b>
-    <aside><b>{status}</b><br>{appointment}</aside>{images}
+    {spec}<p>Предварительно <b>{total}</b></p>
+    <aside><b>{status}</b><br>{appointment}{controls}</aside>{images}
     <h2>{intro}</h2><section>{''.join(works)}</section>
     <p>Чтобы согласовать замер или изменить проект, ответьте менеджеру в WhatsApp.</p>
     <small>Ссылка действует 30 дней. Не передавайте её другим людям.</small></html>"""

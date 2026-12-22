@@ -582,7 +582,8 @@ async def process_client_job(
                        "после расчёта. Не выдумывай цены и ссылки. Замер подтверждает мастер. "
                        "Для записи нужен расчёт и ответ «Хочу замер». Если нет _visit_consent, "
                        "попроси эту фразу, когда клиент заинтересовался записью. "
-                       "Если есть _visit_consent, предложи доступные часы и собери контакты. "
+                       "Если есть _visit_consent, предложи два или три удобных времени, затем собери контакты. "
+                       "Избегай длинных списков, внутренних кодов, терминов JSON и служебных полей. "
                        "Для отмены замера попроси клиента написать «Отменить замер». "
                        "Никогда не сообщай об отмене или смене адреса самостоятельно. "
                        "Для смены адреса нужен ответ мастера. "
@@ -842,7 +843,7 @@ async def _handle_manager_slot_proposal(
         return True
 
     await postgres.upsert_conversation_state(pg_pool, job.chat_id, "idle", None, {})
-    slot_time = slot["slot_start"].strftime("%d.%m.%Y %H:%M")
+    slot_time = slot["slot_start"].astimezone(ZoneInfo(settings.timezone)).strftime("%d.%m.%Y %H:%M")
     await send_and_record(
         pg_pool, sender, "", job.chat_id,
         f"Открытый слот сохранён: <b>{slot_time}</b>.",
@@ -1097,6 +1098,9 @@ async def process_manager_job(
                 "\n".join(lines) if orders else "Заказов пока нет.",
                 bot_type="manager",
             )
+        elif settings.waha_url and cmd_text.startswith(("order_status:", "meas_confirm:", "meas_reject:", "codegen")):
+            await send_and_record(pg_pool, sender, "", job.chat_id,
+                                  f"Откройте кабинет {settings.mini_app_url}/#measurements", bot_type="manager")
         elif cmd_text.startswith("order_status:"):
             _prefix, order_id, status = cmd_text.split(":", 2)
             await postgres.update_order_status(pg_pool, order_id, status)
@@ -1197,7 +1201,9 @@ async def process_manager_job(
                     if len(active_meas) == 1:
                         args["measurement_id"] = int(active_meas[0]["id"])
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
-                if tool == "unknown" or not tool:
+                if settings.waha_url and tool == "cancel_measurement":
+                    reply = f"Подтвердите отмену в кабинете и укажите причину. {settings.mini_app_url}/#measurements"
+                elif tool == "unknown" or not tool:
                     reply = (
                         "Не понял команду. Попробуй так:\n"
                         "• «подтверждаю» / «подтверди замер 5»\n"

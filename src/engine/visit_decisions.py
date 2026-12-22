@@ -194,6 +194,8 @@ async def client_change(pool, chat_id, text):
         return await request_address(pool, int(address[1]), chat_id, address[2])
     command = re.fullmatch(r"(отмена|отклоняю) (\d{1,18}) \d\d\.\d\d\.\d{4} \d\d:\d\d", text.casefold())
     if not command:
+        if re.search(r"\b(?:перенес|перенос|сдвин|перезапиш)", text.casefold()):
+            return None
         if not re.search(r"\b(?:отмен\w*|не смогу|откаж\w*|отказываюсь)\b", text.casefold()) and not text.startswith("/cancel"):
             return None
         return await cancellation_help(pool, chat_id)
@@ -242,12 +244,20 @@ async def cancellation_help(pool, chat_id):
 async def obsolete_notice(pool, key):
     """Recheck current address/time immediately before delivering delayed events."""
     parts = (key or "").split(":")
-    if len(parts) < 2 or not parts[1].isdigit() or parts[0] not in {"reminder", "new_measurement", "request-change"}:
+    if len(parts) < 2 or not parts[1].isdigit() or parts[0] not in {
+        "reminder", "new_measurement", "request-change", "visit"
+    }:
         return False
     row = await pool.fetchrow("""
-        SELECT status, scheduled_time, pending_address, reminder_version
+        SELECT status, scheduled_time, pending_address, reminder_version, updated_at
         FROM measurements WHERE id=$1
     """, int(parts[1]))
+    if parts[0] == "visit":
+        # A cancellation supersedes earlier pending instructions to drive to this address.
+        if not row:
+            return True
+        return (row["status"] in ("cancelled", "rejected", "completed")
+                and ":".join(parts[2:-1]) != row["updated_at"].isoformat())
     if not row or row["status"] not in visits.ACTIVE_STATUSES or row["scheduled_time"] <= datetime.now(UTC):
         return True
     if parts[0] == "new_measurement":

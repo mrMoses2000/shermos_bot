@@ -121,10 +121,10 @@ async def get_available_slots(
         SELECT scheduled_time, duration_minutes
         FROM measurements
         WHERE status IN ('scheduled', 'confirmed')
-          AND scheduled_time::date = $1::date
+          AND (scheduled_time AT TIME ZONE $2)::date = $1::date
         ORDER BY scheduled_time
         """,
-        day_start,
+        day_start.date(), timezone,
     )
     busy_starts = [row["scheduled_time"] for row in rows]
 
