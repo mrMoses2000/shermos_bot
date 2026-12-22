@@ -29,9 +29,10 @@ services:
     volumes: ["redis:/data"]
   waha:
     <<: *common
-    image: devlikeapro/waha@sha256:2e4cbc92b16f82da330f8324064e0877e142b81224585938b2314c1d6c90774d
+    image: devlikeapro/waha@sha256:64aa714ae0c25441e2e94f2bcc91ad2174656c5598d7861be4052c9fe5b53022
     environment:
       WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WAHA_NOWEB_WA_VERSION: auto-web
       WAHA_API_KEY: ${WAHA_API_KEY:?}
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
