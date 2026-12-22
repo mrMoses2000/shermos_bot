@@ -16,7 +16,7 @@ from src.models import ActionsJson
 
 
 PARAMS = {
-    "shape": "Прямая", "width_a": 3, "height": 2, "rows": 1, "cols": 2,
+    "place": "room", "shape": "Прямая", "width_a": 3, "height": 2, "rows": 1, "cols": 2,
     "partition_type": "fixed", "glass_type": "1", "frame_color": "1",
     "matting": "none", "add_handle": False,
 }

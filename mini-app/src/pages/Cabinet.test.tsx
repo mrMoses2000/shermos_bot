@@ -43,7 +43,7 @@ function server(routes: Record<string, Reply | (() => Reply)>) {
 }
 
 const order = {
-  request_id: "a41f7c20-demo", chat_id: 996700000101, status: "new", client_name: "Айгерим",
+  request_id: "a41f7c20-demo", chat_id: 996700000101, status: "new", client_name: "Айгерим", title: "Раздвижная, 2 створки",
   progress: 0.5, visit_status: "scheduled", visit_time: "2026-12-24T09:30:00Z",
   details_json: { partition_type: "sliding_2", shape: "Прямая", width_a: 3, height: 2.6 },
   render_paths: { "30deg": "b.png", "0deg": "a.png" },

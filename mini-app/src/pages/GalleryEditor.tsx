@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState, type ChangeEvent, type DragEvent, t
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiUpload, type ApiAuth } from "../api/client";
 import {
   PARTITION_LABELS,
+  PLACES,
   SHAPE_OPTIONS,
   PrivatePhoto,
   type GalleryPhoto,
   type GalleryWork,
   type PartitionType,
+  type Place,
   type ShapeType,
 } from "./galleryShared";
 import { MATTING, mattingLabel } from "./matting";
@@ -15,8 +17,8 @@ import "./GalleryEditor.css";
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
-const PARTITION_ORDER: PartitionType[] = ["sliding_2", "sliding_3", "sliding_4", "fixed"];
-const OBJECT_SUGGESTIONS = ["Кухня-гостиная", "Гардеробная", "Спальня", "Офис", "Магазин"];
+const PARTITION_ORDER: PartitionType[] = ["sliding_2", "sliding_3", "sliding_4", "swing", "fixed"];
+const OBJECT_SUGGESTIONS = ["Ванная", "Кухня-гостиная", "Гардеробная", "Спальня", "Офис", "Магазин"];
 
 type LocalPhoto = {
   id: string;
@@ -93,6 +95,16 @@ function ChevronIcon() {
 }
 
 function PartitionSchematic({ type }: { type: PartitionType }) {
+  if (type === "swing") {
+    return (
+      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="4" y="5" width="56" height="30" rx="1.5" />
+        <path d="M24 5v30M44 5v30" />
+        <path d="M44 7 24 20l20 13" strokeOpacity="0.45" />
+        <path d="M27.5 17v6" strokeWidth="1.7" />
+      </svg>
+    );
+  }
   if (type === "fixed") {
     return (
       <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -231,6 +243,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
   );
   const [shape, setShape] = useState<ShapeType | "">(initial?.shape ?? "");
   const [objectType, setObjectType] = useState<string>(initial?.object_type ?? "");
+  const [place, setPlace] = useState<Place | "">(initial?.place ?? "");
   const [title, setTitle] = useState<string>(initial?.title ?? "");
   const [glassType, setGlassType] = useState<string>(initial?.glass_type ?? "");
   const [matting, setMatting] = useState<string>(initial?.matting ?? "");
@@ -284,6 +297,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
     title !== (initial?.title ?? "") ||
     notes !== (initial?.notes ?? "") ||
     objectType !== (initial?.object_type ?? "") ||
+    place !== (initial?.place ?? "") ||
     partitionType !== (initial?.partition_type ?? "sliding_2") ||
     shape !== (initial?.shape ?? "") ||
     glassType !== (initial?.glass_type ?? "") ||
@@ -490,6 +504,7 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
       title: title.trim(),
       notes: notes.trim(),
       object_type: objectType.trim(),
+      place: place || null,
     };
   }
 
@@ -945,6 +960,21 @@ export default function GalleryEditor({ initData, initial, onClose, onSaved }: G
                 );
               })}
             </div>
+          </div>
+
+          <div className="ge-field">
+            <div className="ge-label-row">
+              <span className="ge-label" id="ge-place-label">Где установлено</span>
+            </div>
+            <div className="ge-pill-row" role="radiogroup" aria-labelledby="ge-place-label">
+              {PLACES.map(([id, label]) => (
+                <button key={id} type="button" role="radio" aria-checked={place === id} disabled={busy}
+                  className="ge-pill" onClick={() => setPlace(place === id ? "" : id)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="ge-field-hint">Работы из ванной бот показывает только тем, кто заказывает душевую или шторку.</span>
           </div>
 
           <div className="ge-field">

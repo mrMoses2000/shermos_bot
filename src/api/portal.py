@@ -42,7 +42,9 @@ async def _order(token: str, pool):
 
 
 def views(order):
-    paths = order["render_paths"]
+    paths = dict(order["render_paths"])
+    if "photo" in paths:
+        return ["photo", *views({**order, "render_paths": {k: v for k, v in paths.items() if k != "photo"}})]
     if order["details_json"].get("shape") == "Прямая":
         return [v for v in ("0deg", "30deg") if v in paths] or list(paths)[:1]
     return sorted(paths, key=lambda k: int(k[:-3]) if k[:-3].isdigit() else 0)
@@ -103,13 +105,14 @@ async def examples(pool, params):
         FROM gallery_works w JOIN LATERAL (
             SELECT id, file_path FROM gallery_photos WHERE work_id=w.id ORDER BY sort_order,id LIMIT 1
         ) p ON true
-        WHERE w.is_published AND w.partition_type=$1
-        ORDER BY (w.shape=$2) DESC NULLS LAST,
+        WHERE w.is_published AND CASE WHEN $6 THEN w.place='bathroom'
+            ELSE w.partition_type=$1 AND w.place IS DISTINCT FROM 'bathroom' END
+        ORDER BY (w.partition_type=$1) DESC, (w.shape=$2) DESC NULLS LAST,
                  (lower(w.object_type)=lower(nullif($5,''))) DESC NULLS LAST,
                  (lower(NULLIF(w.glass_type,'')) IN (lower($3),(SELECT lower(name) FROM materials WHERE id='glass_'||$3))) DESC NULLS LAST,
                  (w.matting=$4) DESC NULLS LAST, w.updated_at DESC, w.id LIMIT 3
     """, params.get("partition_type"), params.get("shape"), str(params.get("glass_type") or ""),
-        params.get("matting"), params.get("object_type") or "")
+        params.get("matting"), params.get("object_type") or "", params.get("place") == "bathroom")
 
 
 @router.get("/o/{token}", response_class=HTMLResponse)

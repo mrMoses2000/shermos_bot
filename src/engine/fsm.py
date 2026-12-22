@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.render.photo.layout import draws_from_layout, product
 from src.utils.json_tools import ensure_json_object
 
 VALID_TRANSITIONS = {
@@ -30,6 +31,12 @@ def _is_truthy(value: Any) -> bool:
 def get_missing_params(collected_params: dict[str, Any], shape: str | None = None) -> list[str]:
     collected_params = ensure_json_object(collected_params)
     shape_value = shape or collected_params.get("shape")
+    if not collected_params.get("place") or product(collected_params)[1] == "frameless":
+        # Bars, sections and grips are questions for framed partitions only.
+        required = ["place", "shape", "partition_type", "height", "width_a", "glass_type", "frame_color", "matting"]
+        required += {"Г-образная": ["width_b", "shape_side"], "П-образная": ["width_b", "width_c"],
+                     "Пятиугольная": ["width_b", "shape_side"]}.get(shape_value, [])
+        return [key for key in required if collected_params.get(key) in (None, "")]
     required = [
         "shape",
         "partition_type",
@@ -59,7 +66,10 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
             "rows_right", "cols_right",
             "width_b", "width_c",
         ])
-    if _is_truthy(collected_params.get("add_handle")):
+    elif shape_value == "Пятиугольная":
+        required.extend(["width_b", "shape_side"])
+    # Other types have one obvious place for the handle.
+    if _is_truthy(collected_params.get("add_handle")) and not draws_from_layout(collected_params):
         required.append("handle_sections")
         if shape_value in {"Г-образная", "П-образная"}:
             required.append("handle_wall")
@@ -72,6 +82,11 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
 def format_summary(collected_params: dict[str, Any]) -> str:
     collected_params = ensure_json_object(collected_params)
     labels = {
+        "place": "Где стоит",
+        "system": "Конструкция",
+        "on_bath": "На борту ванны",
+        "corner_entry": "Вход с угла",
+        "matting_style": "Вид полос",
         "shape": "Форма",
         "shape_side": "Боковая сторона",
         "partition_type": "Тип перегородки",

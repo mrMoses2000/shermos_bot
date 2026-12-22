@@ -8,23 +8,18 @@ export type Order = {
   request_id: string;
   chat_id: number;
   status: string;
+  title?: string;
   client_name?: string | null;
   progress?: number | null;
   visit_status?: string | null;
   visit_time?: string | null;
   details_json?: Record<string, unknown>;
   render_paths?: Record<string, string>;
-  price?: { total_price?: number; currency?: string; total_kgs?: number; usd_kgs?: number };
+  price?: { total_price?: number | null; on_request?: boolean; currency?: string; total_kgs?: number; usd_kgs?: number };
   created_at?: string;
   preview?: string;
 };
 
-const TYPES: Record<string, string> = {
-  fixed: "Стационарная",
-  sliding_2: "Раздвижная, 2 створки",
-  sliding_3: "Раздвижная, 3 створки",
-  sliding_4: "Раздвижная, 4 створки",
-};
 const NEXT: Record<string, [string, string]> = {
   new: ["confirmed", "Заказ согласован"],
   confirmed: ["in_progress", "Взять в работу"],
@@ -42,10 +37,6 @@ const stage = (order: Order) => (order.status === "scheduled" ? "new" : order.st
 
 export const isOpen = (order: Order) => ["new", "confirmed", "in_progress"].includes(stage(order));
 
-function title(order: Order) {
-  return TYPES[String(order.details_json?.partition_type)] ?? "Перегородка";
-}
-
 function size(order: Order) {
   const d = order.details_json ?? {};
   const widths = [d.width_a, d.width_b, d.width_c].filter(Boolean).join(" + ");
@@ -55,7 +46,7 @@ function size(order: Order) {
 function picture(order: Order) {
   const views = Object.keys(order.render_paths ?? {});
   if (!order.preview || views.length === 0) return null;
-  const view = views.includes("0deg") && order.details_json?.shape === "Прямая"
+  const view = views.includes("photo") ? "photo" : views.includes("0deg") && order.details_json?.shape === "Прямая"
     ? "0deg" : [...views].sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0))[0];
   return `${order.preview}/render/${encodeURIComponent(view)}?w=320`;
 }
@@ -82,12 +73,13 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
           {image && <img src={image} alt="" loading="lazy" decoding="async" width="88" height="70" />}
         </span>
         <span className="order-name">
-          <strong>{title(order)}</strong>
+          <strong>{order.title ?? "Перегородка"}</strong>
           <span>{[size(order), order.client_name || "Клиент"].filter(Boolean).join(" · ")}</span>
           <OrderStatusBadge kind="order" status={stage(order) === "new" && order.visit_status ? "visit_" + order.visit_status : stage(order)} />
         </span>
         <span className="order-sum">
-          <strong>{amount(order.price?.total_price, order.price?.currency ?? "USD")}</strong>
+          {order.price?.on_request ? <span>Цена после замера</span>
+            : <strong>{amount(order.price?.total_price, order.price?.currency ?? "USD")}</strong>}
           {order.price?.total_kgs != null && <span>{amount(order.price.total_kgs, "KGS")}</span>}
         </span>
         <svg className="order-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>

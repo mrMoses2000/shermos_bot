@@ -24,12 +24,14 @@ router = APIRouter(
     dependencies=[Depends(require_auth)],
 )
 
-PartitionType = Literal["fixed", "sliding_2", "sliding_3", "sliding_4"]
-ShapeType = Literal["Прямая", "Г-образная", "П-образная"]
+PartitionType = Literal["fixed", "swing", "sliding_2", "sliding_3", "sliding_4"]
+ShapeType = Literal["Прямая", "Г-образная", "П-образная", "Пятиугольная"]
+Place = Literal["room", "office", "bathroom"]
 
 class WorkCreate(BaseModel):
     is_published: bool | None = None
     object_type: str = Field(default="", max_length=80)
+    place: Place | None = None
     partition_type: PartitionType
     shape: ShapeType | None = None
     glass_type: str | None = None
@@ -41,6 +43,7 @@ class WorkPatch(BaseModel):
     object_type: str | None = Field(default=None, max_length=80)
     title: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=2000)
+    place: Place | None = None
     partition_type: PartitionType | None = None
     shape: ShapeType | None = None
     glass_type: str | None = None
@@ -85,6 +88,7 @@ async def create_work(
         matting=data.matting,
         title=data.title,
         object_type=data.object_type,
+        place=data.place,
         notes=data.notes,
         created_by_chat_id=(auth.get("user_json") or {}).get("id"),
     )

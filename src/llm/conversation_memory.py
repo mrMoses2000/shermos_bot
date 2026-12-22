@@ -33,6 +33,12 @@ _LLM_COMPRESSION_PROMPT = (
 )
 
 _FACT_KEYS = (
+    "place",
+    "system",
+    "on_bath",
+    "corner_entry",
+    "matting_style",
+    "door_width",
     "shape",
     "shape_side",
     "height",

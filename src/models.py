@@ -29,7 +29,9 @@ class Job(BaseModel):
 
 
 class RenderPartitionAction(BaseModel):
-    shape: Literal["Прямая", "Г-образная", "П-образная"]
+    place: Literal["room", "office", "bathroom"] = "room"
+    system: Optional[Literal["framed", "frameless"]] = None
+    shape: Literal["Прямая", "Г-образная", "П-образная", "Пятиугольная"]
     shape_side: Optional[str] = None
     height: float
     width_a: float
@@ -39,6 +41,10 @@ class RenderPartitionAction(BaseModel):
     frame_color: Union[str, int] = "1"
     partition_type: str = "sliding_2"
     matting: str = "none"
+    matting_style: Optional[Literal["fade", "band", "lines"]] = None
+    on_bath: bool = False
+    corner_entry: bool = False
+    door_width: Optional[float] = None
     complex_pattern: bool = False
     rows: int = 1
     cols: int = 2

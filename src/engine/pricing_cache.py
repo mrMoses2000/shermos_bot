@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from src.db import postgres
+from src.render.photo.layout import product
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -136,6 +137,20 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
         "metadata": {"threshold_sqm": 8, "description": "% скидка при площади > 8 м²"},
     },
 }
+
+# Products that the printed price list does not cover. Zero means that the owner has not set a rate:
+# the client then hears that the master names the price after the visit.
+_EXTRA_RATES = {
+    "shower_sliding": "Душевая раздвижная", "shower_swing": "Душевая с распашной дверью",
+    "shower_fixed": "Неподвижное стекло для душа или ванны",
+    "glass_sliding": "Цельное стекло, раздвижное", "glass_swing": "Цельное стекло с распашной дверью",
+    "glass_fixed": "Цельное стекло без двери", "framed_swing": "В профиле с распашной дверью",
+}
+DEFAULT_PRICES.update({
+    f"rate_{family}": {"id": f"rate_{family}", "name": name, "category": "base", "amount": 0, "currency": "USD",
+                       "metadata": {"family": family, "unit": "sqm"}}
+    for family, name in _EXTRA_RATES.items()
+})
 
 DEFAULT_MATERIALS: dict[str, dict[str, Any]] = {
     "glass_1": {
@@ -280,15 +295,17 @@ class PricingCache:
         self.require_available(params.get("glass_type"), params.get("frame_color"))
         construction = params.get("partition_type")
         matting = params.get("matting")
-        if (construction not in ("fixed", "sliding_2", "sliding_3", "sliding_4")
+        if (construction not in ("fixed", "swing", "sliding_2", "sliding_3", "sliding_4")
                 or matting not in ("none", "matting_solid", "matting_stripes", "matting_logo")):
             raise ValueError("Выберите конструкцию и матировку из каталога.")
-        required = {self._base_id(construction, params["glass_type"]), "mod_volume_discount"}
+        if self.is_on_request(params):
+            return
+        required = {self.rate_id(params), "mod_volume_discount"}
         if self.is_frame_nonblack(params["frame_color"]):
             required.add("mod_frame_nonblack")
         if matting != "none":
             required.add(f"addon_{matting}")
-        if params.get("add_handle"):
+        if params.get("add_handle") and not self.family(params):
             required.add("addon_handle")
         if params.get("complex_pattern"):
             required.add("addon_complex_pattern")
@@ -332,6 +349,11 @@ class PricingCache:
             if key not in self._published:
                 continue
             meta = row.get("metadata") or {}
+            if meta.get("family"):
+                price = f"{row['amount']} {row['currency']}/м² с фурнитурой" if float(row["amount"]) else (
+                    "цену мастер называет после замера")
+                lines.append(f"{row['name']} — {price}")
+                continue
             if row["category"] == "base" and meta.get("glass_category") not in categories:
                 continue
             unit = {"piece": "/шт.", "sqm": "/м²"}.get(meta.get("unit"), "")
@@ -341,6 +363,29 @@ class PricingCache:
             name = json.dumps(row["name"], ensure_ascii=False)
             lines.append(f"{key} {name} — {row['amount']} {row['currency']}{unit}{note}")
         return "\n".join(lines)
+
+    @staticmethod
+    def family(params: dict) -> str | None:
+        """Rate family outside the printed price list. None: a framed partition from the list."""
+        place, system = product(params)
+        kind = str(params.get("partition_type") or "sliding_2")
+        if system == "framed" and kind != "swing":
+            return None
+        opening = "sliding" if kind.startswith("sliding") else kind
+        return ("shower_" if place == "bathroom" else "framed_" if system == "framed" else "glass_") + opening
+
+    def rate_id(self, params: dict) -> str:
+        family = self.family(params)
+        return f"rate_{family}" if family else self._base_id(
+            params.get("partition_type"), params.get("glass_type"))
+
+    def is_on_request(self, params: dict) -> bool:
+        """No rate yet, or fluted glass, which the extra rates do not cover."""
+        if not self.family(params):
+            return False
+        row = self._prices.get(self.rate_id(params)) or {}
+        return (self.rate_id(params) not in self._published or row.get("currency") != "USD"
+                or not float(row.get("amount") or 0) or str(params.get("glass_type")) == "4")
 
     @staticmethod
     def _base_id(partition_type: str, glass_type: str) -> str:
@@ -355,6 +400,9 @@ class PricingCache:
             return float(row["amount"])
         fallback = self._prices.get("base_sliding2_standard")
         return float(fallback["amount"]) if fallback else 150.0
+
+    def get_family_rate(self, family: str) -> float:
+        return float(self._prices[f"rate_{family}"]["amount"])
 
     def get_addon_price(self, addon_type: str) -> float:
         """Get addon price by addon_type metadata."""

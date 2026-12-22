@@ -82,7 +82,7 @@ async def test_gallery_draft_cover_publish_and_unpublish(gallery_client):
         assert f"{link}/photo/{p2['id']}" in page.text
         assert f"{link}/photo/{p1['id']}" not in page.text and note not in page.text
 
-        assert "Матовые полосы" in page.text and "matting_stripes" not in page.text
+        assert "MainWork" in page.text and "matting_stripes" not in page.text
         cover_resp = await client.get(f"{link}/photo/{p2['id']}")
         assert cover_resp.status_code == 200 and cover_resp.content.startswith(b"\x89PNG")
         assert (await client.get(f"{link}/photo/{p1['id']}")).status_code == 404

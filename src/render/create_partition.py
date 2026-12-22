@@ -633,6 +633,11 @@ def create_partition_mesh(params):
     Функция верхнего уровня для генерации геометрии на основе выбранной формы.
     Она комбинирует один или несколько сегментов стены.
     """
+    from src.render.photo.layout import draws_from_layout
+    if draws_from_layout(params):
+        from src.render.photo.quick import meshes
+        return meshes(params)
+
     # Безопасное извлечение параметров с дефолтными значениями
     H = float(params.get('height', 3.0))
     R = int(params.get('rows', 1))
@@ -1047,13 +1052,13 @@ def generate_from_params(user_params, system_config=None):
     frame, glass, handle = create_partition_mesh(user_params)
     
     current_shape = user_params.get('shape', 'Прямая')
-    is_complex_shape = current_shape in ['Г-образная', 'П-образная']
+    is_complex_shape = current_shape in ['Г-образная', 'П-образная', 'Пятиугольная']
 
     if is_complex_shape:
         print(f"\n[ИНФО] Генерация 4 ракурсов для {current_shape.lower()} формы...")
         angles = [0, 90, 180, 270]
         base_angle = -45  # Базовый угол для красивого вида в 3/4
-        if os.environ.get("RENDER_PROFILE") == "catalog" and current_shape == "Г-образная":
+        if os.environ.get("RENDER_PROFILE") == "catalog" and current_shape in ("Г-образная", "Пятиугольная"):
             # View the outside corner first, so neither wall conceals the other.
             base_angle = -45 if user_params.get("shape_side") == "left" else 45
         output_files = []

@@ -1,7 +1,8 @@
+from src.engine.pricing_cache import PricingCache
 from src.engine.pricing_engine import calculate_price
 
 
-class LegacyCache:
+class LegacyCache(PricingCache):
     def get_base_rate(self, partition_type, glass_type):
         return 180.0
 

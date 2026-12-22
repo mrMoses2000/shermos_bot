@@ -14,8 +14,8 @@ from src.bot.transcribe import TranscriptionError, extract_voice_file_id, transc
 from src.bot.whatsapp_sender import WhatsAppSender, manager_whatsapp_sender, whatsapp_sender
 from src.bot.sender_common import send_and_record
 from src.config import settings
-from src.engine import order_stages
-from src.engine.business import price_label
+from src.engine import order_stages, photo_jobs
+from src.engine.business import price_label, product_name
 from src.db import postgres
 from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
@@ -264,21 +264,16 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
     details = price.get("details") or {}
     paths = [render_paths[key] for key in sorted(render_paths.keys())]
 
-    pt_names = {
-        "fixed": "Стационарная",
-        "sliding_2": "Раздвижная 2 створки",
-        "sliding_3": "Раздвижная 3 створки",
-        "sliding_4": "Раздвижная 4 створки",
-    }
-    pt = details.get("partition_type", "sliding_2")
+    name = product_name(order.get("details_json") or details)
 
     lines = ["<b>Рендер готов</b>"]
     lines.append(f"Заказ: <code>{order.get('request_id', '')}</code>")
     lines.append("")
-    lines.append(f"Тип: {pt_names.get(pt, pt)}")
+    lines.append(f"Тип: {name}")
     lines.append(f"Площадь: {details.get('area_sq_m', '—')} м²")
-    lines.append(f"Базовая ставка: {details.get('base_rate_per_sqm', '—')} $/м²")
-    lines.append(f"Базовая стоимость: {details.get('base_price', '—')} $")
+    if not price.get("on_request"):
+        lines.append(f"Базовая ставка: {details.get('base_rate_per_sqm', '—')} $/м²")
+        lines.append(f"Базовая стоимость: {details.get('base_price', '—')} $")
 
     matting_price = details.get("matting_price", 0)
     if matting_price:
@@ -307,7 +302,8 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         lines.append(f"Скидка за объём: -{discount} $")
 
     lines.append("")
-    lines.append(f"<b>Итого: {price_label(price)}</b>")
+    lines.append("<b>Цена: мастер назовёт её после замера</b>" if price.get("on_request")
+                 else f"<b>Итого: {price_label(price)}</b>")
 
     caption = "\n".join(lines)
 
@@ -319,7 +315,7 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
             pg_pool, sender, "", job.chat_id,
             caption.replace("Итого:", "Предварительно:") +
             f"\n\n3D, примеры работ и статус заказа (30 дней):\n{link}\n\n"
-            "Если расчёт подходит, напишите «Хочу замер». Подберём время.",
+            f"Если {'проект' if price.get('on_request') else 'расчёт'} подходит, напишите «Хочу замер». Подберём время.",
             idempotency_key=f"quote:{order['request_id']}",
         )
         if settings.waha_send_images:
@@ -335,11 +331,11 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
             try:
                 for work in await examples(pg_pool, order["details_json"]):
                     description = " · ".join(work[k] for k in (
-                        "object_type", "title", "shape", "glass_type", "matting"
+                        "object_type", "shape", "glass_type", "matting"
                     ) if work[k])
                     await send_image(
                         str(Path(settings.gallery_dir) / work["file_path"]),
-                        caption="Реальная работа · " + (description or pt_names.get(pt, pt)),
+                        caption="Реальная работа: " + (work["title"] or description or name),
                     )
             except Exception as exc:
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
@@ -360,7 +356,7 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         "",
         job.chat_id,
         "Показать 3 реальные работы такого же типа? Это поможет представить результат.",
-        reply_markup=gallery_offer_keyboard(order.get("request_id", ""), pt, shape),
+        reply_markup=gallery_offer_keyboard(order.get("request_id", ""), details.get("partition_type", "sliding_2"), shape),
     )
 
 
@@ -443,7 +439,11 @@ async def _resolve_voice_text(
 
 
 async def _send_gallery_works(job: Job, pg_pool, sender: WhatsAppSender, order_id: str, partition_type: str, shape: str = "") -> None:
-    works = await postgres.pick_random_gallery_works(pg_pool, partition_type, shape=shape or None, limit=3)
+    order = await postgres.get_order(pg_pool, order_id)
+    bathroom = ((order or {}).get("details_json") or {}).get("place") == "bathroom"
+    works = await postgres.pick_random_gallery_works(
+        pg_pool, partition_type, shape=shape or None, limit=3, bathroom=bathroom,
+    )
     if not works:
         await sender.send_message(
             "", job.chat_id,
@@ -482,7 +482,7 @@ async def _handle_client_callback(job: Job, pg_pool, sender: WhatsAppSender) -> 
         order_id = parts[1]
         partition_type = parts[2] if len(parts) > 2 else "sliding_2"
         shape = parts[3] if len(parts) > 3 else ""
-        allowed_types = {"fixed", "sliding_2", "sliding_3", "sliding_4"}
+        allowed_types = {"swing", "fixed", "sliding_2", "sliding_3", "sliding_4"}
         pt = partition_type if partition_type in allowed_types else "sliding_2"
         await _send_gallery_works(job, pg_pool, sender, order_id, pt, shape)
         return True
@@ -1313,6 +1313,7 @@ async def run_worker() -> None:
         *([] if settings.manual_confirmation else [asyncio.create_task(_measurement_auto_confirm_loop(pg_pool, whatsapp_sender))]),
         asyncio.create_task(_measurement_reminder_loop(pg_pool)),
         asyncio.create_task(_maintenance_loop(pg_pool)),
+        *([asyncio.create_task(photo_jobs.send_loop(pg_pool, whatsapp_sender))] if settings.photo_worker_token else []),
         asyncio.create_task(recover_stuck_jobs_periodic_loop(redis_client)),
     ]
     try:

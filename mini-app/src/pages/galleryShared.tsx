@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { getAuthHeaders } from "../auth";
 
-export type PartitionType = "fixed" | "sliding_2" | "sliding_3" | "sliding_4";
-export type ShapeType = "Прямая" | "Г-образная" | "П-образная";
+export type PartitionType = "fixed" | "swing" | "sliding_2" | "sliding_3" | "sliding_4";
+export type ShapeType = "Прямая" | "Г-образная" | "П-образная" | "Пятиугольная";
+export type Place = "room" | "office" | "bathroom";
 
 export const PARTITION_LABELS: Record<PartitionType, string> = {
   sliding_2: "Раздвижная 2 створки",
   sliding_3: "Раздвижная 3 створки",
   sliding_4: "Раздвижная 4 створки",
+  swing: "С распашной дверью",
   fixed: "Стационарная",
 };
 
-export const SHAPE_OPTIONS: ShapeType[] = ["Прямая", "Г-образная", "П-образная"];
+export const PLACES: [Place, string][] = [["bathroom", "Ванная"], ["room", "Комната"], ["office", "Офис"]];
+
+export const SHAPE_OPTIONS: ShapeType[] = ["Прямая", "Г-образная", "П-образная", "Пятиугольная"];
 
 export type GalleryPhoto = {
   id: string;
@@ -27,6 +31,7 @@ export type GalleryPhoto = {
 export type GalleryWork = {
   id: string;
   partition_type: PartitionType;
+  place?: Place | null;
   shape: ShapeType | null;
   glass_type: string | null;
   matting: string | null;

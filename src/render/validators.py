@@ -51,7 +51,7 @@ class PartitionValidator:
         Returns:
             (valid, error_message): Кортеж с результатом валидации
         """
-        valid_shapes = ['Прямая', 'Г-образная', 'П-образная']
+        valid_shapes = ['Прямая', 'Г-образная', 'П-образная', 'Пятиугольная']
         if shape not in valid_shapes:
             return False, f"Недопустимая форма: {shape}. Допустимые: {', '.join(valid_shapes)}"
         return True, None
@@ -68,10 +68,10 @@ class PartitionValidator:
             (valid, error_message): Кортеж с результатом валидации
         """
         shape = params.get('shape')
-        if shape == 'Г-образная':
+        if shape in ('Г-образная', 'Пятиугольная'):
             shape_side = str(params.get('shape_side') or '').strip().lower()
             if shape_side not in ('left', 'right'):
-                return False, "Для Г-образной формы укажите сторону боковой стены: left или right"
+                return False, "Для этой формы укажите сторону боковой стены: left или right"
         
         # Проверка высоты
         height_raw = params.get('height')
@@ -99,7 +99,7 @@ class PartitionValidator:
                 max_w = config.get_constraint('max', 'width')
                 return False, f"Ширина должна быть от {min_w} до {max_w} метров"
                 
-        elif shape == 'Г-образная':
+        elif shape in ('Г-образная', 'Пятиугольная'):
             width_a_raw = params.get('width_a')
             width_b_raw = params.get('width_b')
             if width_a_raw is None or width_b_raw is None:

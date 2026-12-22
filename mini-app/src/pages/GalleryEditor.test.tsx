@@ -10,9 +10,11 @@ vi.mock("./galleryShared", () => {
       sliding_2: "Раздвижная 2 створки",
       sliding_3: "Раздвижная 3 створки",
       sliding_4: "Раздвижная 4 створки",
+      swing: "С распашной дверью",
       fixed: "Стационарная",
     },
-    SHAPE_OPTIONS: ["Прямая", "Г-образная", "П-образная"],
+    SHAPE_OPTIONS: ["Прямая", "Г-образная", "П-образная", "Пятиугольная"],
+    PLACES: [["bathroom", "Ванная"], ["room", "Комната"], ["office", "Офис"]],
     PrivatePhoto: ({ id, className, alt }: { id: string; className: string; alt?: string }) => (
       <img className={className} src={`/mock/${id}`} alt={alt ?? "Пример работы"} data-photo-id={id} />
     ),

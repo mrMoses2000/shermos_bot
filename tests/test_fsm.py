@@ -7,16 +7,16 @@ def test_fsm_transitions_and_missing_params():
     assert is_valid_transition("rendering", "scheduling")
     assert is_valid_transition("rendering", "collecting")
 
-    missing = get_missing_params({"shape": "П-образная", "height": 2.5, "width_a": 2})
+    missing = get_missing_params({"place": "room", "shape": "П-образная", "height": 2.5, "width_a": 2})
     assert "width_b" in missing
     assert "width_c" in missing
 
-    l_missing = get_missing_params({"shape": "Г-образная", "height": 2.5, "width_a": 2, "width_b": 1})
+    l_missing = get_missing_params({"place": "room", "shape": "Г-образная", "height": 2.5, "width_a": 2, "width_b": 1})
     assert "shape_side" in l_missing
 
     handle_missing = get_missing_params(
         {
-            "shape": "П-образная",
+            "place": "room", "shape": "П-образная",
             "height": 2.5,
             "width_a": 3,
             "width_b": 1,

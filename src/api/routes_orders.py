@@ -10,6 +10,7 @@ from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
 from src.api.portal import order_link
+from src.engine.business import product_name
 from src.engine.order_stages import progress
 
 router = APIRouter(prefix="/api/orders", tags=["orders"], dependencies=[Depends(require_auth)])
@@ -30,6 +31,7 @@ async def list_orders(
 ):
     items = await postgres.list_orders(pool, status=status, search=search, limit=limit, offset=offset)
     for order in items:
+        order["title"] = product_name(order.get("details_json") or {})
         order["progress"] = progress(order.get("status"), order.get("visit_status"))
     if settings.waha_url and len(settings.jwt_secret) >= 32:
         for order in items:

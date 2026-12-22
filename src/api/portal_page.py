@@ -5,14 +5,15 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import price_label
+from src.engine.business import price_label, product_name
 from src.engine.order_stages import STAGES, progress
+from src.render.photo.layout import product
 from src.utils.datetime_format import fmt_local
 
-TYPES = {"fixed": "Стационарная", "sliding_2": "Раздвижная, 2 створки",
-         "sliding_3": "Раздвижная, 3 створки", "sliding_4": "Раздвижная, 4 створки"}
 MATTING = {"none": "Без матировки", "matting_solid": "Сплошная матировка",
            "matting_stripes": "Матовые полосы", "matting_logo": "Рисунок"}
+MATTING_STYLES = {"band": "Широкая матовая полоса", "lines": "Матовое с прозрачными полосами",
+                  "fade": "Матовая полоса с переходом"}
 ACTIVE = ("scheduled", "confirmed")
 _MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
            "сентября", "октября", "ноября", "декабря")
@@ -57,12 +58,13 @@ font-weight:600;text-align:center;text-decoration:none;color:var(--ink);backgrou
 .btn-main{background:var(--ink);color:#fff}.btn-main:hover{background:#2b323a}
 .btn-stop{background:none;color:var(--stop);font-weight:500}.btn-stop:hover{background:#fbeceb}
 .hint{font-size:14px;color:var(--ink-2)}
+.views-note{padding:0 18px 14px}
 .views{background:var(--panel);border-radius:14px;overflow:hidden;position:relative}
 .views input{position:absolute;opacity:0;pointer-events:none}
 .shot{display:none}.shot img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;background:var(--sunk)}
-.thumbs{display:grid;grid-template-columns:repeat(4,minmax(0,92px));gap:8px;padding:10px}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fit,minmax(56px,1fr));gap:8px;padding:10px}
 .thumb{display:contents}
-.thumb label{display:block;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent}
+.thumb label{display:block;max-width:92px;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent}
 .thumb label img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;border-radius:5px}
 .price{font-size:32px;line-height:1.15;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;white-space:nowrap;word-spacing:.09em}
 .kgs{font-size:17px;margin-top:4px;font-variant-numeric:tabular-nums}
@@ -76,7 +78,8 @@ dt{color:var(--ink-2)}dd{overflow-wrap:anywhere}
 .sum dl div{grid-template-columns:1fr auto;font-variant-numeric:tabular-nums}
 .works{margin-top:28px}
 .cards{display:grid;gap:12px;margin-top:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr))}
-.card img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;background:var(--sunk)}
+@media(max-width:699px){.cards{display:flex;overflow-x:auto;scroll-snap-type:x proximity;margin-inline:-16px;padding-inline:16px;scroll-padding:16px}.card{flex:0 0 68%;scroll-snap-align:start}}
+.card img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;background:var(--sunk)}
 .card figcaption{padding-top:8px;font-size:14px;color:var(--ink-2)}
 .foot{margin-top:32px;font-size:13px;color:var(--ink-2)}
 @media(min-width:860px){
@@ -197,6 +200,7 @@ def _views_html(token: str, keys: list[str], straight: bool) -> str:
     if not keys:
         return ""
     names = {"0deg": "Вид спереди", "30deg": "Вид под углом"} if straight else {}
+    names["photo"] = "Вид в интерьере"
     rules, inputs, shots, thumbs = [], [], [], []
     for index, key in enumerate(keys):
         name = e(names.get(key, f"Вид {index + 1}"))
@@ -212,12 +216,14 @@ def _views_html(token: str, keys: list[str], straight: bool) -> str:
         else:
             rules.append(".s0{display:block}")
     strip = f'<div class="thumbs">{"".join(thumbs)}</div>' if thumbs else ""
+    if "photo" in keys:
+        strip += '<p class="hint views-note">На виде в интерьере обстановка условная. Размеры и вид стекла из вашего заказа.</p>'
     return (f'<style>{"".join(rules)}</style><section class="views" aria-label="3D-визуализация">'
             f'{"".join(inputs)}{"".join(shots)}{strip}</section>')
 
 
 def _specs(params: dict, price: dict) -> str:
-    rows = [("Тип", TYPES[params["partition_type"]])] if params.get("partition_type") in TYPES else []
+    rows = [("Тип", product_name(params))] if params.get("partition_type") else []
     if params.get("shape"):
         rows.append(("Форма", params["shape"]))
     widths = " + ".join(str(params[k]) for k in ("width_a", "width_b", "width_c") if params.get(k))
@@ -226,12 +232,13 @@ def _specs(params: dict, price: dict) -> str:
         size.append(f"Высота {params['height']} м")
     if size:
         rows.append(("Размеры", " · ".join(size)))
+    metal = "Фурнитура" if product(params)[0] == "bathroom" else "Профиль"
     for key, item in (price.get("materials") or {}).items():
         if isinstance(item, dict) and item.get("name"):
-            rows.append(("Стекло" if str(key).startswith("glass_") else "Профиль", item["name"]))
+            rows.append(("Стекло" if str(key).startswith("glass_") else metal, item["name"]))
     if params.get("matting") in MATTING:
-        rows.append(("Матировка", MATTING[params["matting"]]))
-    if params.get("add_handle"):
+        rows.append(("Матировка", MATTING_STYLES.get(params.get("matting_style"), MATTING[params["matting"]])))
+    if params.get("add_handle") and params.get("handle_style") and product(params)[1] == "framed":
         rows.append(("Ручка", " · ".join(str(params[k]) for k in ("handle_style", "handle_position") if params.get(k)) or "Да"))
     if isinstance(params.get("rows"), int) and isinstance(params.get("cols"), int):
         rows.append(("Секции", f"{params['rows']} × {params['cols']}"))
@@ -268,6 +275,9 @@ def _breakdown(price: dict) -> str:
 
 
 def _price(price: dict) -> str:
+    if price.get("on_request"):
+        return ('<section class="panel sum"><h2>Стоимость</h2><p>Мастер назовёт цену после замера. '
+                'Она зависит от точных размеров, стекла и фурнитуры.</p></section>')
     main, _, extra = price_label(price).partition(" · ")
     if isinstance(price.get("total_price"), (int, float)):
         main = f"{_amount(price['total_price'])} {price.get('currency', 'USD')}"
@@ -281,10 +291,11 @@ def _price(price: dict) -> str:
 def _works(token: str, works) -> str:
     cards = []
     for work in works:
-        label = " · ".join(str(work[k]) for k in ("object_type", "title", "shape", "glass_type", "matting") if work[k])
+        label = work["title"] or " · ".join(
+            str(work[k]) for k in ("object_type", "shape", "glass_type", "matting") if work[k])
         cards.append(f'<figure class="card"><img loading="lazy" decoding="async" alt="Пример работы" '
                      f'src="/o/{token}/photo/{e(quote(str(work["photo_id"]), safe=""))}"><figcaption>{e(label)}</figcaption></figure>')
-    return f'<section class="works"><h2>Наши работы такого же типа</h2><div class="cards">{"".join(cards)}</div></section>' if cards else ""
+    return f'<section class="works"><h2>Наши похожие работы</h2><div class="cards">{"".join(cards)}</div></section>' if cards else ""
 
 
 _MARK = ('<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">'

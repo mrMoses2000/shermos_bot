@@ -111,7 +111,7 @@ async def test_apply_actions_render_creates_order_and_notifies_manager(monkeypat
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",
@@ -190,7 +190,7 @@ async def test_apply_actions_reuses_existing_rendered_order(monkeypatch):
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",
@@ -244,7 +244,7 @@ async def test_render_reuse_rejects_stale_rendered_order_when_params_changed(mon
             "rendered_order_id": "order-1",
             "order_status": "new",
             "details_json": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",
@@ -298,7 +298,7 @@ async def test_render_reuse_rejects_stale_rendered_order_when_params_changed(mon
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Г-образная", # CHANGED PARAMETER
+                "place": "room", "shape": "Г-образная", # CHANGED PARAMETER
                 "height": 2.5,
                 "width_a": 3,
                 "width_b": 1,
@@ -361,7 +361,7 @@ async def test_render_geometry_diff_is_logged_with_changed_keys(monkeypatch, cap
             "rendered_order_id": "order-1",
             "order_status": "new",
             "details_json": {
-                "shape": "Прямая", "height": 2.5, "width_a": 3,
+                "place": "room", "shape": "Прямая", "height": 2.5, "width_a": 3,
                 "partition_type": "sliding_2", "glass_type": "1",
                 "frame_color": "1", "matting": "none",
                 "add_handle": False, "rows": 1, "cols": 2,
@@ -390,7 +390,7 @@ async def test_render_geometry_diff_is_logged_with_changed_keys(monkeypatch, cap
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Прямая", "height": 2.5, "width_a": 3,
+                "place": "room", "shape": "Прямая", "height": 2.5, "width_a": 3,
                 "partition_type": "sliding_2",
                 "glass_type": "2",       # <-- mutated by Gemini without client asking
                 "frame_color": "1", "matting": "none",
@@ -442,7 +442,7 @@ async def test_apply_actions_blocks_render_until_required_fields(monkeypatch):
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Г-образная",
+                "place": "room", "shape": "Г-образная",
                 "height": 2.5,
                 "width_a": 3,
                 "width_b": 1,
@@ -707,7 +707,7 @@ async def test_apply_actions_suppresses_render_during_measurement_flow(monkeypat
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",
@@ -1129,7 +1129,7 @@ async def test_render_partition_routes_outbox_per_channel(monkeypatch):
         reply_text="ok",
         actions={
             "render_partition": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",

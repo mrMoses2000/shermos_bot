@@ -4,7 +4,7 @@ from src.engine.render_requirements import merge_render_params, missing_render_p
 
 
 def test_missing_render_params_does_not_accept_model_defaults_as_collected_data():
-    missing = missing_render_params({"shape": "Прямая", "height": 2, "width_a": 3})
+    missing = missing_render_params({"place": "room", "shape": "Прямая", "height": 2, "width_a": 3})
 
     assert "partition_type" in missing
     assert "glass_type" in missing
@@ -16,7 +16,7 @@ def test_missing_render_params_does_not_accept_model_defaults_as_collected_data(
 def test_missing_render_params_requires_l_shape_side():
     missing = missing_render_params(
         {
-            "shape": "Г-образная",
+            "place": "room", "shape": "Г-образная",
             "height": 2,
             "width_a": 3,
             "width_b": 1,
@@ -37,7 +37,7 @@ def test_missing_render_params_requires_l_shape_side():
 def test_missing_render_params_requires_handle_location_when_handle_enabled():
     missing = missing_render_params(
         {
-            "shape": "Г-образная",
+            "place": "room", "shape": "Г-образная",
             "shape_side": "right",
             "height": 2,
             "width_a": 3,
@@ -72,7 +72,7 @@ def test_handle_side_is_optional_when_handle_enabled():
     is more comfortable), but missing handle_side must NOT block the render."""
     missing = missing_render_params(
         {
-            "shape": "Прямая",
+            "place": "room", "shape": "Прямая",
             "height": 2,
             "width_a": 3,
             "partition_type": "sliding_2",
@@ -93,7 +93,7 @@ def test_handle_side_not_required_when_no_handle():
     """handle_side must NOT be required when add_handle is False."""
     missing = missing_render_params(
         {
-            "shape": "Прямая",
+            "place": "room", "shape": "Прямая",
             "height": 2,
             "width_a": 3,
             "partition_type": "sliding_2",
@@ -111,7 +111,7 @@ def test_handle_side_not_required_when_no_handle():
 def test_shape_switch_contamination_is_cleaned_up():
     merged = merge_render_params(
         {
-            "shape": "Г-образная",
+            "place": "room", "shape": "Г-образная",
             "shape_side": "left",
             "width_a": 3,
             "width_b": 1,

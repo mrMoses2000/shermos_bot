@@ -223,6 +223,7 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
     }),
     [prices],
   );
+  const extraRates = prices.filter((p) => p.category === "base" && metadataOf(p).family);
   const addons = prices.filter((p) => p.category === "addon");
   const modifiers = prices.filter((p) => p.category === "modifier" || p.category === "discount");
   const frameMaterials = materials.filter((m) => m.kind === "frame");
@@ -323,6 +324,34 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
           </section>
         );
       })}
+
+      {/* ===== RATES OUTSIDE THE PRINTED PRICE LIST ===== */}
+      {extraRates.length > 0 && (
+        <section className="pricing-section">
+          <h3 className="pricing-section-title">Душевые, цельное стекло и распашные двери</h3>
+          <p className="pricing-section-hint">
+            Пока стоит 0, бот не называет цену и говорит, что мастер назовёт её после замера. Впишите ставку с фурнитурой, и бот начнёт считать сам. Рифлёное стекло всегда после замера.
+          </p>
+          <div className="table-card">
+            <table className="data-table price-edit-table">
+              <thead>
+                <tr>
+                  <th className="table-header">Изделие</th>
+                  <th className="table-header text-right">Цена за м²</th>
+                </tr>
+              </thead>
+              <tbody>
+                {extraRates.map((p) => (
+                  <PriceRow key={p.id} label={p.name} editProps={{
+                    label: p.name, value: p.amount, suffix: "$/м²",
+                    status: priceStatus[p.id] || "idle", onSave: (v) => savePrice(p, v),
+                  }} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* ===== ADDONS ===== */}
       <section className="pricing-section">

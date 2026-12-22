@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
 from src.db import postgres
-from src.engine.business import convert_price, price_label
+from src.engine.business import convert_price, price_label, product_name
 from src.engine.fsm import is_valid_transition
 from src.engine.measurement_service import (
     get_active_measurement_for_chat,
@@ -16,6 +16,7 @@ from src.engine.measurement_service import (
 from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import merge_render_params, missing_render_params
+from src.engine import photo_jobs
 from src.engine.render_engine import render_partition
 from src.llm.live_catalog import current_quote, price_args
 from src.models import (
@@ -188,9 +189,10 @@ async def apply_actions(
                     normalized_current = normalize_render_params(params.model_dump(exclude_none=True))
                     old_details = existing_order.get("details_json", {})
                     is_reusable = True
-                    for key in RenderPartitionAction.model_fields.keys():
-                        curr_val = normalized_current.get(key)
-                        old_val = old_details.get(key)
+                    for key, field in RenderPartitionAction.model_fields.items():
+                        # Fields added later are absent from older orders.
+                        curr_val, old_val = (field.default if value is None else value for value in (
+                            normalized_current.get(key), old_details.get(key)))
                         if curr_val != old_val and str(curr_val) != str(old_val):
                             is_reusable = False
                             changed_keys.append(key)
@@ -286,6 +288,8 @@ async def apply_actions(
                         price=price,
                     )
                     result.update({"render_paths": render_result["render_paths"], "price": price, "order": order})
+                    if live and getattr(settings, "photo_worker_token", ""):
+                        await photo_jobs.add(pg_pool, request_id)
                     await postgres.mark_active_order_draft_rendered(pg_pool, chat_id, request_id)
                     render_created_order = True
                     system_collected_patch["_rendered_order_id"] = request_id
@@ -294,7 +298,7 @@ async def apply_actions(
                         "<b>Новый расчёт «Мир Стекла»</b>\n"
                         f"Заказ: <code>{request_id}</code>\n"
                         f"Клиент chat_id: <code>{chat_id}</code>\n"
-                        f"Сумма: <b>{price_label(price)}</b>"
+                        f"{product_name(normalized)}. Цена: <b>{price_label(price)}</b>"
                     )
                     for manager_phone in getattr(settings, "manager_whatsapp_numbers_list", []):
                         await postgres.insert_outbound_event(

@@ -25,6 +25,10 @@ def price_args(details: dict) -> dict:
         "matting": str(details.get("matting") or "none"),
         "complex_pattern": bool(details.get("complex_pattern")),
         "cache": pricing_cache,
+        "place": str(details.get("place") or "room"),
+        "system": details.get("system"),
+        "shape_side": details.get("shape_side"),
+        "door_width": details.get("door_width"),
     }
 
 
@@ -36,6 +40,8 @@ def current_quote(order: dict) -> bool:
         if "materials" in old and old["materials"] != pricing_cache.material_snapshot(details):
             return False
         updated = calculate_price(**price_args(details))
+        if old.get("on_request") or updated["total_price"] is None:
+            return bool(old.get("on_request")) and updated["total_price"] is None
         return old["currency"] == "USD" and float(old["total_price"]) == updated["total_price"]
     except (KeyError, TypeError, ValueError):
         return False

@@ -70,7 +70,12 @@ def glass_texture(params, width, height, angle):
         alpha += 0.11 * wave
 
     matting = params.get("matting")
-    if matting == "matting_stripes":
+    if "frost_zones" in params:
+        # Exact zones of the ordered product, as shares of the glass height.
+        frost = np.zeros_like(tone, dtype=bool)
+        for low, high in params["frost_zones"]:
+            frost |= (v >= low) & (v <= high)
+    elif matting == "matting_stripes":
         # Centre a sample privacy band at eye level, scaled down for short panels.
         y = (v * height - min(1.35, height * 0.55)) / min(height / 2, 1)
         frost = (abs(y) < 0.4) & (np.mod(y + 0.4, 0.1) < 0.071)
@@ -90,7 +95,7 @@ def add_glass(scene, mesh, params, angle):
     x, y, z = panes.vertices.T
     # Carry horizontal texture coordinates around corners. Every wall is
     # parallel to X or Z.
-    across = x + z
+    across = x - z if params.get("shape") == "Пятиугольная" and params.get("shape_side") != "left" else x + z
     width, height = max(np.ptp(across), 1e-6), max(np.ptp(y), 1e-6)
     uv = np.column_stack(((across - across.min()) / width, (y - y.min()) / height))
     texture = glass_texture(params, width, height, angle)

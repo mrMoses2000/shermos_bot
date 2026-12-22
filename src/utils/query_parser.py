@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from src.render.photo.layout import LEAVES, product
+
 SHAPE_ALIASES = {
     "прямая": "Прямая",
     "прямой": "Прямая",
@@ -16,6 +18,27 @@ SHAPE_ALIASES = {
     "u": "П-образная",
     "п": "П-образная",
     "п-образная": "П-образная",
+    "пятиугольная": "Пятиугольная",
+    "пятиугольник": "Пятиугольная",
+    "трапеция": "Пятиугольная",
+}
+
+PLACE_ALIASES = {
+    "bathroom": "bathroom", "ванная": "bathroom", "ванна": "bathroom", "душ": "bathroom",
+    "душевая": "bathroom", "санузел": "bathroom",
+    "room": "room", "комната": "room", "квартира": "room", "дом": "room", "кухня": "room",
+    "спальня": "room", "гостиная": "room", "межкомнатная": "room",
+    "office": "office", "офис": "office", "магазин": "office", "салон": "office",
+}
+
+SYSTEM_ALIASES = {
+    "framed": "framed", "в профиле": "framed", "лофт": "framed", "с рамой": "framed",
+    "frameless": "frameless", "без рамы": "frameless", "безрамная": "frameless", "цельное стекло": "frameless",
+}
+
+MATTING_STYLES = {
+    "fade": "fade", "band": "band", "lines": "lines",
+    "полосы с переходом": "fade", "широкая полоса": "band", "прозрачные полосы": "lines",
 }
 
 _SHAPE_PARENS_RE = re.compile(r"\s*\([^)]*\)\s*$")
@@ -66,6 +89,10 @@ PARTITION_TYPE_ALIASES = {
     "4 створки": "sliding_4",
     "sliding_4": "sliding_4",
     "sliding4": "sliding_4",
+    "распашная": "swing",
+    "распашной": "swing",
+    "дверь на петлях": "swing",
+    "swing": "swing",
 }
 
 MATTING_ALIASES = {
@@ -150,11 +177,23 @@ def normalize_wall(value: str | None) -> str | None:
     return WALL_ALIASES.get(stripped.lower(), stripped.lower())
 
 
-LEAVES = {"sliding_2": 2, "sliding_3": 3, "sliding_4": 4}
+def is_frameless(params: dict[str, Any]) -> bool:
+    """Showers are always frameless. An office may choose, a room has a profile unless asked otherwise."""
+    return product(params)[1] == "frameless"
+
+
+def _alias(params: dict[str, Any], key: str, aliases: dict[str, str]) -> None:
+    value = str(params.get(key) or "").strip().lower()
+    if value:
+        params[key] = aliases.get(value, value)
+    else:
+        params.pop(key, None)
 
 
 def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(params)
+    for key, aliases in (("place", PLACE_ALIASES), ("system", SYSTEM_ALIASES), ("matting_style", MATTING_STYLES)):
+        _alias(normalized, key, aliases)
     normalized["shape"] = normalize_shape(normalized.get("shape"))
     if "shape_side" in normalized:
         normalized["shape_side"] = normalize_shape_side(normalized.get("shape_side"))
@@ -172,6 +211,33 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     if normalized.get("width_c") in ("", 0):
         normalized["width_c"] = None
 
+    if "door_width" in normalized:
+        try:
+            width = float(str(normalized["door_width"]).replace(",", "."))
+        except ValueError:
+            width = 0
+        width = width / 1000 if width >= 400 else width / 100 if width >= 40 else width
+        # An impossible width is left to the usual proportions, the master measures the opening anyway.
+        normalized["door_width"] = width if 0.4 <= width <= 2.5 else None
+
+    if is_frameless(normalized):
+        # Whole panes have no glazing bars. Panes and grips follow from the opening type.
+        for name in ("rows", "cols", "handle_sections", "handle_wall", "door_wall", "door_section", "door_sections",
+                     "mullion_positions", "vertical_mullions", "horizontal_mullions"):
+            for suffix in ("", "_front", "_side", "_left", "_right"):
+                normalized.pop(name + suffix, None)
+        normalized["add_handle"] = normalized["partition_type"] != "fixed"
+    if normalized.get("place") == "bathroom" and normalized.get("system"):
+        normalized["system"] = "frameless"
+    if normalized.get("corner_entry"):
+        # Two doors meet at the corner: a fixed pane and a door on each wall.
+        fits = normalized["shape"] == "Г-образная" and normalized["partition_type"].startswith("sliding")
+        normalized["corner_entry"] = fits
+        if fits:
+            normalized["partition_type"] = "sliding_4"
+    if normalized.get("matting") != "matting_stripes":
+        normalized.pop("matting_style", None)
+
     if normalized.get("shape") == "Прямая":
         normalized.pop("width_b", None)
         normalized.pop("width_c", None)
@@ -180,7 +246,7 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
             normalized.pop(f"rows_{wall}", None)
             normalized.pop(f"cols_{wall}", None)
         # "No glazing bars" means one pane per leaf, not one fixed pane for the whole opening.
-        leaves = LEAVES.get(normalized["partition_type"], 0)
+        leaves = 0 if is_frameless(normalized) else LEAVES.get(normalized["partition_type"], 0)
         custom = normalized.get("mullion_positions") or normalized.get("vertical_mullions")
         if normalized.get("cols") and int(normalized["cols"]) < leaves and not custom:
             normalized["cols"] = leaves

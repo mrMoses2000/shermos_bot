@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.engine.pricing_cache import PricingCache, pricing_cache
+from src.render.photo.layout import PENTAGON, glass_width
 
 
 def _area(shape: str, height: float, width_a: float, width_b: float = 0, width_c: float = 0) -> float:
@@ -31,11 +32,23 @@ def calculate_price(
     matting: str = "none",
     complex_pattern: bool = False,
     cache: PricingCache | None = None,
+    place: str = "room",
+    system: str | None = None,
+    shape_side: str | None = None,
+    door_width: float | None = None,
 ) -> dict[str, Any]:
     pc = cache or pricing_cache
-    area = _area(shape, height, width_a, width_b or 0, width_c or 0)
+    params = {"place": place, "system": system, "shape": shape, "partition_type": partition_type,
+              "glass_type": glass_type, "shape_side": shape_side, "door_width": door_width,
+              "width_a": width_a, "width_b": width_b, "width_c": width_c}
+    area = (round(glass_width(params) * height, 3) if shape == PENTAGON
+            else _area(shape, height, width_a, width_b or 0, width_c or 0))
+    if pc.is_on_request(params):
+        return {"total_price": None, "currency": "USD", "on_request": True,
+                "details": {"area_sq_m": area, "partition_type": partition_type, "matting": matting}}
 
-    base_rate = pc.get_base_rate(partition_type, glass_type)
+    family = pc.family(params)
+    base_rate = pc.get_family_rate(family) if family else pc.get_base_rate(partition_type, glass_type)
     base_price = area * base_rate
 
     matting_price = 0.0
@@ -46,7 +59,8 @@ def calculate_price(
     if complex_pattern:
         pattern_price = area * pc.get_addon_price("complex_pattern")
 
-    handle_price = pc.get_addon_price("handle") if add_handle else 0.0
+    # The extra rates are named "with hardware", so their handle is already paid for.
+    handle_price = pc.get_addon_price("handle") if add_handle and not family else 0.0
 
     subtotal = base_price + matting_price + pattern_price
 

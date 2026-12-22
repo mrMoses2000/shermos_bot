@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     waha_phone: str = ""
     waha_audience: str = ""  # comma-separated pilot phones, or * for all
     waha_send_images: bool = False
+    # Shared with the computer that renders realistic pictures. Empty: no such pictures.
+    photo_worker_token: str = ""
     owner_numbers: str = ""
     manual_confirmation: bool = False
     bridge_shared_secret: str = ""

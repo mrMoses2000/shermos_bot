@@ -11,14 +11,14 @@ def test_missing_params_section_lists_required_fields():
 def test_missing_params_section_requires_l_shape_side():
     section = _missing_params_section({"collected_params": {"shape": "Г-образная", "height": 2.5, "width_a": 2}})
 
-    assert "Сторона боковой стены" in section
+    assert "С какой стороны боковая стена" in section
 
 
 def test_missing_params_section_requires_handle_section_and_wall():
     section = _missing_params_section(
         {
             "collected_params": {
-                "shape": "Г-образная",
+                "place": "room", "shape": "Г-образная",
                 "shape_side": "right",
                 "height": 2.5,
                 "width_a": 3,
@@ -47,14 +47,14 @@ def test_build_prompt_handles_double_encoded_collected_params():
     )
 
     assert "Форма: Г-образная" in prompt
-    assert "Сторона боковой стены" in prompt
+    assert "С какой стороны боковая стена" in prompt
 
 
 def test_missing_params_section_when_complete():
     section = _missing_params_section(
         {
             "collected_params": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",
@@ -186,7 +186,7 @@ def test_missing_params_section_does_not_block_on_handle_side():
     section = _missing_params_section(
         {
             "collected_params": {
-                "shape": "Прямая",
+                "place": "room", "shape": "Прямая",
                 "height": 2.5,
                 "width_a": 3,
                 "partition_type": "sliding_2",

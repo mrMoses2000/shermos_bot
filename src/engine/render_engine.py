@@ -170,7 +170,9 @@ generate_from_params(params, {{"materials": config.get_section("materials")}})
 
     elapsed = time.monotonic() - started_at
     if process.returncode != 0:
-        error_text = stderr.decode("utf-8", errors="ignore")[:500]
+        # The renderer explains some failures on stdout only, and a crash leaves no text at all.
+        output = (stderr or _stdout or b"").decode("utf-8", errors="ignore").strip()
+        error_text = output[-500:] or f"exit code {process.returncode}"
         logger.error(
             "render_failed",
             extra={"request_id": request_id, "elapsed": round(elapsed, 1), "stderr_tail": error_text},
