@@ -57,6 +57,7 @@ async def waha_inbound(request: Request):
     try:
         payload = await waha.normalize(await request.json())
     except (ValueError, TimeoutError, aiohttp.ClientError) as exc:
+        logger.error("waha_inbound_not_accepted", extra={"error": type(exc).__name__})
         raise HTTPException(503, "retry later") from exc
     if not payload:
         return {"queued": False}

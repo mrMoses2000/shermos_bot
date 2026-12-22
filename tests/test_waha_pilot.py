@@ -38,6 +38,25 @@ async def test_single_number(pilot, monkeypatch):
     assert await waha.normalize(pilot) is None
 
 
+async def test_hidden_id_uses_phone_from_event(pilot, monkeypatch):
+    """NOWEB without a store answers 400 to the LID lookup. The event itself carries the phone."""
+    lookup = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(waha, "get", lookup)
+    msg = pilot["payload"]
+    msg["from"] = "998877@lid"
+    msg["_data"] = {"key": {"remoteJid": "998877@lid", "remoteJidAlt": "70000000003@s.whatsapp.net"}}
+    result = await waha.normalize(pilot)
+    assert (result["phone_e164"], result["bridge_role"]) == ("70000000003", "client")
+    lookup.assert_not_called()
+
+    msg["_data"]["key"]["remoteJidAlt"] = "70000000009@s.whatsapp.net"
+    assert await waha.normalize(pilot) is None
+
+    msg["_data"]["key"].update(remoteJid="112233@lid", remoteJidAlt="70000000003@s.whatsapp.net")
+    with pytest.raises(TimeoutError):
+        await waha.normalize(pilot)
+
+
 @pytest.mark.parametrize("jid", ["70000000004@c.us", "70000000002@g.us", "status@broadcast", "70000000001@c.us"])
 async def test_no_unwanted_replies(pilot, jid):
     pilot["payload"]["from"] = jid

@@ -49,8 +49,12 @@ async def normalize(event: dict) -> dict | None:
     if msg.get("fromMe") is not False or not msg.get("id") or msg.get("participant"):
         return None
     if re.fullmatch(r"[0-9]+@lid", jid):
-        mapping = await get(f"default/lids/{jid}")
-        jid = (mapping.get("pn") or "") if isinstance(mapping, dict) else ""
+        # WhatsApp sends a hidden id. NOWEB puts the phone next to it. The lookup API needs the NOWEB store.
+        key = (msg.get("_data") or {}).get("key") or {}
+        jid = str(key.get("remoteJidAlt") or "") if key.get("remoteJid") in (None, jid) else ""
+        if not phone_of(jid):
+            mapping = await get(f"default/lids/{msg['from']}")
+            jid = (mapping.get("pn") or "") if isinstance(mapping, dict) else ""
         if not phone_of(jid):
             raise ValueError("Unresolved WhatsApp LID")
     phone = phone_of(jid)
