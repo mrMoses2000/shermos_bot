@@ -14,6 +14,7 @@ from src.bot.transcribe import TranscriptionError, extract_voice_file_id, transc
 from src.bot.whatsapp_sender import WhatsAppSender, manager_whatsapp_sender, whatsapp_sender
 from src.bot.sender_common import send_and_record
 from src.config import settings
+from src.engine import order_stages
 from src.engine.business import price_label
 from src.db import postgres
 from src.db.redis_client import RedisClient
@@ -232,7 +233,7 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
             for order in orders:
                 price = order.get("price") or {}
                 lines.append(
-                    f"• <code>{order['request_id']}</code> — {order['status']}, "
+                    f"• <code>{order['request_id']}</code> — {order_stages.label(order['status'], order.get('visit_status'))}, "
                     f"{price_label(price)}"
                 )
             reply = "\n".join(lines)

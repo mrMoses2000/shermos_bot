@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from src.api.auth import require_auth
 from src.api.deps import get_pool
+from src.api.portal import order_link
 from src.config import settings
 from src.engine.visit_decisions import decide
 from src.db import postgres
@@ -35,6 +36,10 @@ async def list_measurements(
     items = await postgres.list_measurements(pool, upcoming_only=upcoming_only, limit=limit)
     if status:
         items = [m for m in items if m.get("status") == status]
+    if settings.waha_url and len(settings.jwt_secret) >= 32:
+        for visit in items:
+            if visit.get("order_request_id"):
+                visit["preview"] = order_link(visit["order_request_id"])
     return {"items": items, "timezone": settings.timezone}
 
 

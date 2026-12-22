@@ -139,7 +139,7 @@ async def test_visit_changes_and_followups_db(reset_integration_db, pg_pool_inte
     assert (await calendar.get_due_reminders(pool))[0]["reminder_version"] == 1
     assert await visits.client_change(pool, 88, visits.cancellation(row))
     assert not await calendar.get_due_reminders(pool)
-    assert (await postgres.get_order(pool, "abc"))["status"] == "cancelled"
+    assert (await postgres.get_order(pool, "abc"))["status"] == "confirmed"
     assert await pool.fetchval("SELECT count(*) FROM visit_history") == 3
     assert await pool.fetchval("SELECT count(*) FROM outbound_events WHERE reply_text LIKE '%СРОЧНО%'") == 3
     assert (await postgres.get_dashboard_stats(pool))["orders_today"] == 1

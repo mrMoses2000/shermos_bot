@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 from src.db import postgres
 from src.config import settings
+from src.engine import order_stages
 from src.engine.business import price_label
 from src.engine.visit_decisions import decide
 from src.utils.datetime_format import fmt_local
@@ -81,7 +82,7 @@ async def get_order_details(pg_pool, args: dict[str, Any]) -> str:
     height = details.get("height", "—")
     return (
         f"<b>Заказ <code>{str(order['request_id']).split('-')[0]}</code></b>\n\n"
-        f"Статус: {order['status']}\n"
+        f"Этап: {order_stages.label(order['status'], order.get('visit_status'))}\n"
         f"Создан: {fmt_local(order['created_at'], '%d.%m.%Y %H:%M')}\n"
         f"Клиент: <code>{order['chat_id']}</code>\n"
         f"Форма: {shape} · высота {height} м\n"

@@ -205,7 +205,7 @@ async def schedule_measurement(
             SET status='scheduled',
                 updated_at=now()
             WHERE request_id=$1
-              AND status NOT IN ('cancelled', 'completed')
+              AND status IN ('new', 'scheduled')
             """,
             order_request_id,
         )
@@ -347,24 +347,20 @@ async def update_measurement_status(
     updated = dict(row)
     order_request_id = updated.get("order_request_id")
     if order_request_id:
-        order_status = {
-            "confirmed": "confirmed",
-            "rejected": "cancelled",
-            "cancelled": "cancelled",
-            "completed": "completed",
-            "rescheduled": "scheduled",
-        }.get(new_status)
-        if order_status:
-            await pool.execute(
-                """
-                UPDATE orders
-                SET status=$2,
-                    updated_at=now()
-                WHERE request_id=$1
-                """,
-                order_request_id,
-                order_status,
-            )
+        # A visit is one stage of the order. It cannot approve, finish or cancel the order.
+        # A closed visit returns the order to the quote, so the client can book again.
+        order_status = "new" if new_status in ("rejected", "cancelled") else "scheduled"
+        await pool.execute(
+            """
+            UPDATE orders
+            SET status=$2,
+                updated_at=now()
+            WHERE request_id=$1
+              AND status IN ('new', 'scheduled')
+            """,
+            order_request_id,
+            order_status,
+        )
     logger.info("measurement_status_changed", extra={"id": measurement_id, "from": current_status, "to": new_status})
     return updated
 

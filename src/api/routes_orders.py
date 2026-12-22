@@ -1,5 +1,7 @@
 """Order API routes."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
@@ -8,12 +10,13 @@ from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
 from src.api.portal import order_link
+from src.engine.order_stages import progress
 
 router = APIRouter(prefix="/api/orders", tags=["orders"], dependencies=[Depends(require_auth)])
 
 
 class OrderStatusPatch(BaseModel):
-    status: str
+    status: Literal["new", "confirmed", "in_progress", "completed", "cancelled"]
     note: str = ""
 
 
@@ -26,6 +29,8 @@ async def list_orders(
     pool=Depends(get_pool),
 ):
     items = await postgres.list_orders(pool, status=status, search=search, limit=limit, offset=offset)
+    for order in items:
+        order["progress"] = progress(order.get("status"), order.get("visit_status"))
     if settings.waha_url and len(settings.jwt_secret) >= 32:
         for order in items:
             if order.get("render_paths"):
@@ -43,4 +48,7 @@ async def get_order(request_id: str, pool=Depends(get_pool)):
 
 @router.patch("/{request_id}/status")
 async def update_status(request_id: str, patch: OrderStatusPatch, pool=Depends(get_pool)):
-    return await postgres.update_order_status(pool, request_id, patch.status, patch.note)
+    try:
+        return await postgres.update_order_status(pool, request_id, patch.status, patch.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Заказ не найден.") from exc

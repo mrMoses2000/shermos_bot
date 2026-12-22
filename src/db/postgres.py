@@ -819,7 +819,13 @@ async def list_orders(
     values.extend([limit, offset])
     rows = await pool.fetch(
         f"""
-        SELECT *
+        SELECT *,
+            (SELECT coalesce(nullif(c.name,''), nullif(c.first_name,''))
+             FROM clients c WHERE c.chat_id=orders.chat_id) AS client_name,
+            (SELECT m.status FROM measurements m WHERE m.order_request_id=orders.request_id
+             AND m.client_chat_id=orders.chat_id ORDER BY m.id DESC LIMIT 1) AS visit_status,
+            (SELECT m.scheduled_time FROM measurements m WHERE m.order_request_id=orders.request_id
+             AND m.client_chat_id=orders.chat_id ORDER BY m.id DESC LIMIT 1) AS visit_time
         FROM orders
         {where}
         ORDER BY created_at DESC
@@ -834,7 +840,7 @@ async def update_order_status(pool, request_id: str, status: str, note: str = ""
     row = await pool.fetchrow(
         """
         UPDATE orders
-        SET status=$2, manager_note=$3, updated_at=now()
+        SET status=$2, manager_note=coalesce(nullif($3,''), manager_note), updated_at=now()
         WHERE request_id=$1
         RETURNING *
         """,

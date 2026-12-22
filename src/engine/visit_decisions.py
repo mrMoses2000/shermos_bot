@@ -128,6 +128,10 @@ async def _audit(conn, visit, action, address=None):
 
 
 async def _close(conn, visit):
+    # After a cancelled visit the quote stays in the dialogue, so «Хочу замер» works again.
+    forget = ["_measurement_id", "_visit_consent"]
+    if visit["status"] == "completed":
+        forget.append("_rendered_order_id")
     await visit_alerts.resolve(conn, visit["id"])
     await conn.execute("""
         UPDATE measurements SET pending_address=NULL, pending_reschedule_at=NULL,
@@ -135,9 +139,9 @@ async def _close(conn, visit):
     """, visit["id"])
     await conn.execute("""
         UPDATE conversation_state SET mode='idle', step=NULL,
-            collected_params=collected_params - '_measurement_id' - '_rendered_order_id' - '_visit_consent'
+            collected_params=collected_params - $3::text[]
         WHERE chat_id=$1 AND collected_params->>'_measurement_id'=$2
-    """, visit["client_chat_id"], str(visit["id"]))
+    """, visit["client_chat_id"], str(visit["id"]), forget)
 
 
 async def _owned(conn, mid, chat_id):
@@ -226,7 +230,7 @@ async def client_change(pool, chat_id, text):
             if cancellation(visit).casefold() != text.casefold():
                 raise ValueError("Время изменилось. Запись сохранена. " + change_help(visit))
             updated = await visits.update_measurement_status(conn, mid, "cancelled", reason="Отменён клиентом")
-            await _close(conn, visit)
+            await _close(conn, updated)
             await _audit(conn, visit, "client_cancelled")
             msg = f"Запись на {fmt_local(visit['scheduled_time'])} отменена."
             await notify(conn, updated, urgency(visit) + msg + " Не выезжайте.", staff=True)
