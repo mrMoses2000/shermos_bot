@@ -163,6 +163,16 @@ def _create_handle(handle_style, handle_position, width, height, door='Осно�
 
     for s in side_signs:
         if handle_style == 'Современный':
+            if os.environ.get("RENDER_PROFILE") == "catalog":
+                # The two stand-offs meet the 10 mm pane and leave a grip gap.
+                for direction in (-1, 1):
+                    mount = trimesh.creation.box(extents=[0.031, 0.024, 0.046])
+                    mount.apply_translation([x_pos, y_pos + direction * 0.104, s * 0.028])
+                    handle_parts.append(mount)
+                bar = trimesh.creation.box(extents=[0.025, 0.28, 0.018])
+                bar.apply_translation([x_pos, y_pos, s * 0.060])
+                handle_parts.append(bar)
+                continue
             # Современная ручка - прямоугольная планка
             handle_width = 0.02
             handle_height = 0.15
@@ -357,7 +367,10 @@ def _collect_section_list(value):
     return result
 
 
-def _create_wall_segment(width, height, rows, cols, frame_thickness, vertical_mullions=None, horizontal_mullions=None, door_sections=None):
+def _create_wall_segment(
+    width, height, rows, cols, frame_thickness, vertical_mullions=None,
+    horizontal_mullions=None, door_sections=None, *, shared_post=False,
+):
     """
     Создает геометрию для одного прямого сегмента стены.
     Это основной переиспользуемый блок для построения всех форм.
@@ -378,7 +391,8 @@ def _create_wall_segment(width, height, rows, cols, frame_thickness, vertical_mu
     # Top rail (between posts):
     frame_parts.append(trimesh.creation.box(bounds=[[FRAME_THICKNESS, height - FRAME_THICKNESS, -FRAME_THICKNESS/2], [width - FRAME_THICKNESS, height, FRAME_THICKNESS/2]]))
     # Left post (full height — owns the two left corners):
-    frame_parts.append(trimesh.creation.box(bounds=[[0, 0, -FRAME_THICKNESS/2], [FRAME_THICKNESS, height, FRAME_THICKNESS/2]]))
+    if not shared_post:
+        frame_parts.append(trimesh.creation.box(bounds=[[0, 0, -FRAME_THICKNESS/2], [FRAME_THICKNESS, height, FRAME_THICKNESS/2]]))
     # Right post (full height — owns the two right corners):
     frame_parts.append(trimesh.creation.box(bounds=[[width - FRAME_THICKNESS, 0, -FRAME_THICKNESS/2], [width, height, FRAME_THICKNESS/2]]))
 
@@ -583,6 +597,37 @@ def _create_handles_for_wall(params, width, height, frame_thickness, vertical_mu
                           handle_side=handle_side)
 
 
+def _sliding_front(params, width, height, rows, count, thickness):
+    """Closed leaves on two offset tracks with one profile of overlap."""
+    pitch = (width - thickness) / count
+    leaf_width = pitch + thickness
+    gap = 0.006
+    track_depth = 2 * thickness + 3 * gap
+    frame = [trimesh.creation.box(bounds=[
+        [0, height - thickness, -track_depth / 2], [width, height, track_depth / 2]
+    ])]
+    panes, handles = [], []
+    selections = _collect_handle_sections(params) or _collect_section_list(params.get("door_sections"))
+    if not selections:
+        default = {"Лево": 1, "Центр": (count + 1) // 2, "Право": count}
+        selections = [default.get(params.get("handle_position"), 1)]
+    for index in range(count):
+        leaf, glass = _create_wall_segment(leaf_width, height - thickness - gap, rows, 1, thickness)
+        z = (index % 2 - 0.5) * (thickness + gap)
+        offset = [index * pitch, 0, z]
+        for part in leaf + glass:
+            part.apply_translation(offset)
+        frame.extend(leaf)
+        panes.extend(glass)
+        if params.get("add_handle") and index + 1 in selections:
+            local = dict(params, handle_sections=[1])
+            parts = _create_handles_for_wall(local, leaf_width, height - thickness - gap, thickness, None, 1)
+            for part in parts:
+                part.apply_translation(offset)
+            handles.extend(parts)
+    return frame, panes, handles
+
+
 def create_partition_mesh(params):
     """
     Функция верхнего уровня для генерации геометрии на основе выбранной формы.
@@ -610,6 +655,10 @@ def create_partition_mesh(params):
         if shape_side not in ('left', 'right'):
             shape_side = 'right'
 
+    studio = os.environ.get("RENDER_PROFILE") == "catalog"
+    # Align the return post with the front post, including its outer edge.
+    corner_offset = FT / 2 if studio else FT
+    left_x = FT / 2 if studio else 0
     all_frame_parts = []
     all_glass_panes = []
     all_handle_parts = []
@@ -621,11 +670,20 @@ def create_partition_mesh(params):
         vm = _select_wall_param(params, 'vertical_mullions', 'front', shape_side)
         hm = _select_wall_param(params, 'horizontal_mullions', 'front', shape_side)
         door_sections_front = door_sections if _matches_handle_wall(door_wall, 'front', shape_side) else None
-        frame, glass = _create_wall_segment(W_A, H, R_FRONT, C_FRONT, FT, vm, hm, door_sections_front)
-        all_frame_parts.extend(frame)
-        all_glass_panes.extend(glass)
-        if add_handle and _matches_handle_wall(handle_wall, 'front', shape_side):
-            all_handle_parts.extend(_create_handles_for_wall(params, W_A, H, FT, vm, C_FRONT))
+        # Only infer tracks for an unambiguous one-column-per-leaf layout.
+        # Keep custom mullion positions and user-specified sections intact.
+        leaves = {"sliding_2": 2, "sliding_3": 3, "sliding_4": 4}.get(params.get("partition_type"))
+        if (studio and leaves == C_FRONT and vm is None and hm is None
+                and W_A > (C_FRONT + 1) * FT and H > (R_FRONT + 2) * FT + 0.006):
+            all_frame_parts, all_glass_panes, all_handle_parts = _sliding_front(
+                params, W_A, H, R_FRONT, C_FRONT, FT
+            )
+        else:
+            frame, glass = _create_wall_segment(W_A, H, R_FRONT, C_FRONT, FT, vm, hm, door_sections_front)
+            all_frame_parts.extend(frame)
+            all_glass_panes.extend(glass)
+            if add_handle and _matches_handle_wall(handle_wall, 'front', shape_side):
+                all_handle_parts.extend(_create_handles_for_wall(params, W_A, H, FT, vm, C_FRONT))
 
     elif shape == 'Г-образная':
         W_A = float(params.get('width_a', 2.0))
@@ -647,7 +705,7 @@ def create_partition_mesh(params):
         vm_b = _select_wall_param(params, 'vertical_mullions', 'side', shape_side)
         hm_b = _select_wall_param(params, 'horizontal_mullions', 'side', shape_side)
         door_sections_side = door_sections if _matches_handle_wall(door_wall, 'side', shape_side) else None
-        frame_b, glass_b = _create_wall_segment(W_B, H, R_B, C_B, FT, vm_b, hm_b, door_sections_side)
+        frame_b, glass_b = _create_wall_segment(W_B, H, R_B, C_B, FT, vm_b, hm_b, door_sections_side, shared_post=studio)
         handle_b_parts = []
         if add_handle and _matches_handle_wall(handle_wall, 'side', shape_side):
             handle_b_parts = _create_handles_for_wall(params, W_B, H, FT, vm_b, C_B)
@@ -657,11 +715,10 @@ def create_partition_mesh(params):
         
         if shape_side == 'left':
             # Стыкуем слева (начало стены A)
-            # Wall B (rotated) starts at X=0 (thickness center), extends -Z
-            translation = trimesh.transformations.translation_matrix([0, 0, FT])
+            translation = trimesh.transformations.translation_matrix([left_x, 0, corner_offset])
         else:
             # Стыкуем справа (конец стены A)
-            translation = trimesh.transformations.translation_matrix([W_A - FT, 0, FT])
+            translation = trimesh.transformations.translation_matrix([W_A - corner_offset, 0, corner_offset])
             
         for part in frame_b:
             part.apply_transform(rotation)
@@ -697,13 +754,13 @@ def create_partition_mesh(params):
         vm_a = _select_wall_param(params, 'vertical_mullions', 'left', shape_side)
         hm_a = _select_wall_param(params, 'horizontal_mullions', 'left', shape_side)
         door_sections_left = door_sections if _matches_handle_wall(door_wall, 'left', shape_side) else None
-        frame_a, glass_a = _create_wall_segment(W_LEFT, H, R_LEFT, C_LEFT, FT, vm_a, hm_a, door_sections_left)
+        frame_a, glass_a = _create_wall_segment(W_LEFT, H, R_LEFT, C_LEFT, FT, vm_a, hm_a, door_sections_left, shared_post=studio)
         handle_a_parts = []
         if add_handle and _matches_handle_wall(handle_wall, 'left', shape_side):
             handle_a_parts = _create_handles_for_wall(params, W_LEFT, H, FT, vm_a, C_LEFT)
         rot_a = trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0])
-        trans_a = trimesh.transformations.translation_matrix([0, 0, FT])
-        for part in frame_a: 
+        trans_a = trimesh.transformations.translation_matrix([left_x, 0, corner_offset])
+        for part in frame_a:
             part.apply_transform(rot_a)
             part.apply_transform(trans_a) 
             all_frame_parts.append(part)
@@ -721,13 +778,13 @@ def create_partition_mesh(params):
         vm_c = _select_wall_param(params, 'vertical_mullions', 'right', shape_side)
         hm_c = _select_wall_param(params, 'horizontal_mullions', 'right', shape_side)
         door_sections_right = door_sections if _matches_handle_wall(door_wall, 'right', shape_side) else None
-        frame_c, glass_c = _create_wall_segment(W_RIGHT, H, R_RIGHT, C_RIGHT, FT, vm_c, hm_c, door_sections_right)
+        frame_c, glass_c = _create_wall_segment(W_RIGHT, H, R_RIGHT, C_RIGHT, FT, vm_c, hm_c, door_sections_right, shared_post=studio)
         handle_c_parts = []
         if add_handle and _matches_handle_wall(handle_wall, 'right', shape_side):
             handle_c_parts = _create_handles_for_wall(params, W_RIGHT, H, FT, vm_c, C_RIGHT)
         rot_c = trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0])
-        trans_c = trimesh.transformations.translation_matrix([W_FRONT - FT, 0, FT])
-        for part in frame_c: 
+        trans_c = trimesh.transformations.translation_matrix([W_FRONT - corner_offset, 0, corner_offset])
+        for part in frame_c:
             part.apply_transform(rot_c)
             part.apply_transform(trans_c)
             all_frame_parts.append(part)
@@ -744,6 +801,10 @@ def create_partition_mesh(params):
         # Fallback если ничего не создалось (не должно случаться с дефолтами)
         raise RuntimeError("Не удалось сгенерировать геометрию.")
 
+    if studio:
+        from src.render.catalog import bevel_profile
+
+        all_frame_parts = [bevel_profile(part) for part in all_frame_parts]
     full_frame_mesh = trimesh.util.concatenate(all_frame_parts)
     full_glass_mesh = trimesh.util.concatenate(all_glass_panes)
     
@@ -798,10 +859,6 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     glass_color = params.get('glass_color', [0.85, 0.85, 0.85, 0.3])
     glass_roughness = params.get('glass_roughness', 0.05)
     
-    if studio and params.get("matting") == "matting_solid":
-        glass_color = [*glass_color[:3], 0.86]
-        glass_roughness = 0.78
-
     glass_material = pyrender.MetallicRoughnessMaterial(
         baseColorFactor=glass_color, 
         metallicFactor=0.1,
@@ -816,45 +873,18 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
         roughnessFactor=0.1
     )
 
+    if studio and params.get("handle_style", "Современный") == "Современный":
+        handle_material = frame_material
+
     # Настройка сцены — выбор темы (dark_studio по умолчанию для обратной совместимости)
     scene_theme = config.get("rendering.scene_theme", "dark_studio")
     theme = _get_scene_theme(scene_theme)
     scene = pyrender.Scene(ambient_light=theme["ambient"], bg_color=theme["bg_color"])
     scene.add(pyrender.Mesh.from_trimesh(frame_mesh, material=frame_material, smooth=not studio))
-    scene.add(pyrender.Mesh.from_trimesh(glass_mesh, material=glass_material))
+    if not studio:
+        scene.add(pyrender.Mesh.from_trimesh(glass_mesh, material=glass_material))
 
-    # На светлом фоне без контактного «пола» прозрачное стекло сливается с
-    # фоном и его контуры теряются. Добавляем нейтральный пол под перегородкой.
-    if studio:
-        # Neutral studio floor and a wall behind straight partitions. Keep floor and
-        # object bounds separate so the framing is independent of the plinth.
-        low, high = frame_mesh.bounds
-        cx, cy, cz = frame_mesh.bounds.mean(axis=0)
-        span = max(frame_mesh.extents)
-        def slab(x, y, z, w, h, d, rgb):
-            mesh = trimesh.creation.box(extents=(w, h, d))
-            mesh.apply_translation([x, y, z])
-            mat = pyrender.MetallicRoughnessMaterial(baseColorFactor=[*rgb, 1.0],
-                                                     metallicFactor=0.0, roughnessFactor=0.94)
-            scene.add(pyrender.Mesh.from_trimesh(mesh, material=mat, smooth=False))
-
-        slab(cx, low[1] - 0.025, cz, span * 12, 0.05, span * 12, [0.46, 0.44, 0.41])
-        # Project only opaque profiles onto the floor. Glass must not cast
-        # a solid rectangular shadow in software EGL rendering.
-        shadow = frame_mesh.copy()
-        elevation = shadow.vertices[:, 1] - low[1]
-        shadow.vertices[:, 0] -= elevation * 0.38
-        shadow.vertices[:, 2] -= elevation * 0.51
-        shadow.vertices[:, 1] = low[1] + 0.001
-        shadow.update_faces(shadow.face_normals[:, 1] > 0.5)
-        shadow_mat = pyrender.MetallicRoughnessMaterial(
-            baseColorFactor=[0.32, 0.31, 0.30, 1.0], metallicFactor=0.0, roughnessFactor=0.94)
-        scene.add(pyrender.Mesh.from_trimesh(shadow, material=shadow_mat, smooth=False))
-        if params.get("shape") == "Прямая":
-            wall_z = low[2] - span * 0.65
-            slab(cx, cy, wall_z, span * 6, span * 4, 0.06, [0.62, 0.61, 0.58])
-            slab(cx, low[1] + 0.05, wall_z + 0.04, span * 6, 0.10, 0.025, [0.46, 0.45, 0.42])
-    elif theme.get("floor"):
+    if not studio and theme.get("floor"):
         floor_mesh = _build_studio_floor(frame_mesh, theme["floor"])
         if floor_mesh is not None:
             floor_material = pyrender.MetallicRoughnessMaterial(
@@ -865,13 +895,13 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
             scene.add(pyrender.Mesh.from_trimesh(floor_mesh, material=floor_material))
 
     if handle_mesh is not None:
-        scene.add(pyrender.Mesh.from_trimesh(handle_mesh, material=handle_material))
+        scene.add(pyrender.Mesh.from_trimesh(handle_mesh, material=handle_material, smooth=not studio))
 
     # Настройка камеры. Для технической визуализации используем orthographic,
     # чтобы расстояние между секциями не менялось от ракурса к ракурсу.
     aspect_ratio = float(IMG_WIDTH) / IMG_HEIGHT
     max_extent = np.max(frame_mesh.extents)
-    camera_distance = max(max_extent * 3.0, 4.0)
+    camera_distance = max(max_extent * (4.0 if studio else 3.0), 4.0)
 
     # Углы для камеры
     y_rot_angle = np.radians(y_rotation_deg)
@@ -900,6 +930,12 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
         view_half_width = view_half_height * aspect_ratio
     else:
         view_half_height = view_half_width / aspect_ratio
+
+    if studio:
+        from src.render.catalog import add_glass, add_room
+
+        add_room(scene, frame_mesh, cam_rotation_y, view_half_width, view_half_height, x_rot_angle)
+        add_glass(scene, glass_mesh, params, y_rot_angle)
 
     camera = pyrender.OrthographicCamera(
         xmag=view_half_width,
@@ -1017,6 +1053,9 @@ def generate_from_params(user_params, system_config=None):
         print(f"\n[ИНФО] Генерация 4 ракурсов для {current_shape.lower()} формы...")
         angles = [0, 90, 180, 270]
         base_angle = -45  # Базовый угол для красивого вида в 3/4
+        if os.environ.get("RENDER_PROFILE") == "catalog" and current_shape == "Г-образная":
+            # View the outside corner first, so neither wall conceals the other.
+            base_angle = -45 if user_params.get("shape_side") == "left" else 45
         output_files = []
         for i, angle_offset in enumerate(angles):
             current_angle = base_angle + angle_offset
