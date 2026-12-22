@@ -265,6 +265,8 @@ async def apply_actions(
                         complex_pattern=bool(normalized.get("complex_pattern")),
                         cache=pricing_cache,
                     )
+                    if merged_collected.get("object_type"):
+                        normalized["object_type"] = str(merged_collected["object_type"])[:80]
                     order = await postgres.create_order(
                         pg_pool,
                         request_id=request_id,

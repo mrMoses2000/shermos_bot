@@ -45,6 +45,7 @@ def _render_params(params: RenderPartitionAction) -> dict[str, Any]:
 def _collect_render_paths(output_dir: Path) -> dict[str, str]:
     angle_files = {
         "0deg": output_dir / "partition_render_hq_0deg.png",
+        "30deg": output_dir / "partition_render_hq_30deg.png",
         "90deg": output_dir / "partition_render_hq_90deg.png",
         "180deg": output_dir / "partition_render_hq_180deg.png",
         "270deg": output_dir / "partition_render_hq_270deg.png",
@@ -54,7 +55,7 @@ def _collect_render_paths(output_dir: Path) -> dict[str, str]:
         for angle, path in angle_files.items():
             if angle == "0deg":
                 shutil.copyfile(straight, path)
-            elif not path.exists():
+            elif angle != "30deg" and not path.exists():
                 shutil.copyfile(straight, path)
     return {angle: str(path.resolve()) for angle, path in angle_files.items() if path.exists()}
 

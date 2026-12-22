@@ -47,6 +47,9 @@ async def send_and_record(
         idempotency_key=idempotency_key,
     )
 
+    if event_id is None:
+        return 0  # Already queued by an earlier attempt.
+
     try:
         if channel == "whatsapp":
             msg_id = await sender.send_message(

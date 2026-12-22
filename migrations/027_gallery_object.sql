@@ -1,0 +1,1 @@
+ALTER TABLE gallery_works ADD COLUMN IF NOT EXISTS object_type TEXT NOT NULL DEFAULT '';

@@ -33,6 +33,7 @@ type GalleryWork = {
   glass_type: string | null;
   matting: string | null;
   title: string;
+  object_type?: string;
   notes: string;
   is_published: boolean;
   photo_count: number;
@@ -77,6 +78,7 @@ export default function Gallery({ initData }: Props) {
   const [newGlass, setNewGlass] = useState("");
   const [newMatting, setNewMatting] = useState("");
   const [newTitle, setNewTitle] = useState("");
+  const [objectType, setObjectType] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [newFiles, setNewFiles] = useState<FileList | null>(null);
   const [saving, setSaving] = useState(false);
@@ -116,6 +118,7 @@ export default function Gallery({ initData }: Props) {
         matting: newMatting || null,
         title: newTitle,
         notes: newNotes,
+        object_type: objectType,
       });
       if (newFiles && newFiles.length > 0) {
         for (const file of Array.from(newFiles)) {
@@ -129,6 +132,7 @@ export default function Gallery({ initData }: Props) {
       setShowAddForm(false);
       setNewTitle("");
       setNewNotes("");
+      setObjectType("");
       setNewShape("");
       setNewGlass("");
       setNewMatting("");
@@ -301,17 +305,25 @@ export default function Gallery({ initData }: Props) {
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Объект и Кухня-гостиная, чёрный профиль для клиента</label>
+                <label className="form-label">Тип объекта</label>
+                <input className="form-input" list="object-types" value={objectType} maxLength={80}
+                  onChange={event => setObjectType(event.target.value)} placeholder="Кухня-гостиная" />
+                <datalist id="object-types">
+                  {["Кухня-гостиная", "Гардеробная", "Спальня", "Офис", "Магазин"].map(v => <option key={v}>{v}</option>)}
+                </datalist>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Краткое описание для клиента</label>
                 <input
                   className="form-input"
                   type="text"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Кухня-гостиная, чёрный профиль"
+                  placeholder="Чёрный профиль, проход 90 см"
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Заметки (опц.)</label>
+                <label className="form-label">Заметки для сотрудников</label>
                 <textarea
                   className="form-textarea"
                   value={newNotes}
@@ -356,7 +368,7 @@ export default function Gallery({ initData }: Props) {
                     <div className="gallery-thumb-placeholder" />
                   )}
                   <div className="gallery-work-meta">
-                    <div className="gallery-work-title">{work.title || "Без названия"}</div>
+                    <div className="gallery-work-title">{[work.object_type, work.title].filter(Boolean).join(" · ") || "Без названия"}</div>
                     <div className="gallery-badges">
                       {work.shape && (
                         <span className="badge badge-shape">{work.shape}</span>

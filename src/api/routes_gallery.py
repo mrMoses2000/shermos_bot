@@ -31,6 +31,7 @@ PartitionType = Literal["fixed", "sliding_2", "sliding_3", "sliding_4"]
 ShapeType = Literal["Прямая", "Г-образная", "П-образная"]
 
 class WorkCreate(BaseModel):
+    object_type: str = Field(default="", max_length=80)
     partition_type: PartitionType
     shape: ShapeType | None = None
     glass_type: str | None = None
@@ -39,6 +40,7 @@ class WorkCreate(BaseModel):
     notes: str = Field(default="", max_length=2000)
 
 class WorkPatch(BaseModel):
+    object_type: str | None = Field(default=None, max_length=80)
     title: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=2000)
     partition_type: PartitionType | None = None
@@ -75,6 +77,7 @@ async def create_work(
         glass_type=data.glass_type,
         matting=data.matting,
         title=data.title,
+        object_type=data.object_type,
         notes=data.notes,
         created_by_chat_id=(auth.get("user_json") or {}).get("id"),
     )

@@ -1289,12 +1289,13 @@ async def create_gallery_work(
     notes: str,
     created_by_chat_id: int | None,
     shape: str | None = None,
+    object_type: str = "",
 ) -> dict[str, Any]:
     work_id = uuid4().hex
     row = await pool.fetchrow(
         """
-        INSERT INTO gallery_works (id, partition_type, glass_type, matting, title, notes, created_by_chat_id, shape)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO gallery_works (id, partition_type, glass_type, matting, title, notes, created_by_chat_id, shape, object_type)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING *
         """,
         work_id,
@@ -1305,6 +1306,7 @@ async def create_gallery_work(
         notes,
         created_by_chat_id,
         shape,
+        object_type,
     )
     return dict(row)
 
@@ -1353,7 +1355,7 @@ async def get_gallery_work(pool, work_id: str) -> dict[str, Any] | None:
     return work
 
 async def update_gallery_work(pool, work_id: str, **fields: Any) -> dict[str, Any]:
-    allowed = {"title", "notes", "partition_type", "shape", "glass_type", "matting", "is_published"}
+    allowed = {"title", "notes", "object_type", "partition_type", "shape", "glass_type", "matting", "is_published"}
     updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
     if not updates:
         existing = await pool.fetchrow("SELECT * FROM gallery_works WHERE id=$1", work_id)

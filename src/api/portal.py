@@ -44,7 +44,7 @@ async def _order(token: str, pool):
 def views(order):
     paths = order["render_paths"]
     if order["details_json"].get("shape") == "Прямая":
-        return ["0deg"] if "0deg" in paths else list(paths)[:1]
+        return [v for v in ("0deg", "30deg") if v in paths] or list(paths)[:1]
     return sorted(paths, key=lambda k: int(k[:-3]) if k[:-3].isdigit() else 0)
 
 
@@ -77,15 +77,17 @@ async def photo(token: str, photo_id: str, pool=Depends(get_pool)):
 
 async def examples(pool, params):
     return await pool.fetch("""
-        SELECT w.title, w.shape, w.glass_type, w.matting, p.id AS photo_id
+        SELECT w.title, w.object_type, w.shape, w.glass_type, w.matting, p.id AS photo_id, p.file_path
         FROM gallery_works w JOIN LATERAL (
-            SELECT id FROM gallery_photos WHERE work_id=w.id ORDER BY sort_order,id LIMIT 1
+            SELECT id, file_path FROM gallery_photos WHERE work_id=w.id ORDER BY sort_order,id LIMIT 1
         ) p ON true
         WHERE w.is_published AND w.partition_type=$1
-        ORDER BY (w.shape=$2) DESC NULLS LAST, (w.glass_type=$3) DESC NULLS LAST,
+        ORDER BY (w.shape=$2) DESC NULLS LAST,
+                 (lower(w.object_type)=lower(nullif($5,''))) DESC NULLS LAST,
+                 (lower(w.glass_type) IN ($3,(SELECT lower(name) FROM materials WHERE id='glass_'||$3))) DESC NULLS LAST,
                  (w.matting=$4) DESC NULLS LAST, w.updated_at DESC, w.id LIMIT 3
     """, params.get("partition_type"), params.get("shape"), str(params.get("glass_type") or ""),
-        params.get("matting"))
+        params.get("matting"), params.get("object_type") or "")
 
 
 @router.get("/o/{token}", response_class=HTMLResponse)
@@ -106,7 +108,7 @@ async def page(token: str, pool=Depends(get_pool)):
                      for v in views(order))
     works = []
     for work in await examples(pool, params):
-        label = " · ".join(str(work[k]) for k in ("title", "shape", "glass_type", "matting") if work[k])
+        label = " · ".join(str(work[k]) for k in ("object_type", "title", "shape", "glass_type", "matting") if work[k])
         works.append(f'<figure><img loading="lazy" alt="Пример работы" src="/o/{token}/photo/{work["photo_id"]}">'
                      f'<figcaption>{escape(label)}</figcaption></figure>')
     kind = TYPES.get(params.get("partition_type"), "Перегородка")

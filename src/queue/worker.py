@@ -319,8 +319,20 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
             idempotency_key=f"quote:{order['request_id']}",
         )
         if settings.waha_send_images:
-            for view in views(order):
-                await sender.send_photo("", job.chat_id, render_paths[view])
+            from src.api.portal import examples
+            try:
+                for view in views(order):
+                    await sender.send_photo("", job.chat_id, render_paths[view], caption="3D-визуализация")
+                for work in await examples(pg_pool, order["details_json"]):
+                    description = " · ".join(work[k] for k in (
+                        "object_type", "title", "shape", "glass_type", "matting"
+                    ) if work[k])
+                    await sender.send_photo(
+                        "", job.chat_id, str(Path(settings.gallery_dir) / work["file_path"]),
+                        caption="Реальная работа · " + (description or pt_names.get(pt, pt)),
+                    )
+            except Exception as exc:
+                logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
         return
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)

@@ -772,8 +772,9 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     # Настройка логгера
     logger = setup_logger(__name__)
     
-    IMG_WIDTH, IMG_HEIGHT = 2560, 1440 # 2K разрешение
-    SUPERSAMPLE_FACTOR = 2
+    studio = os.environ.get("RENDER_PROFILE") == "catalog"
+    IMG_WIDTH, IMG_HEIGHT = (1800, 1440) if studio else (2560, 1440)
+    SUPERSAMPLE_FACTOR = 1 if studio else 2
 
     # --- Материалы (PBR) ---
     materials_db = system_config.get('materials', {})
@@ -797,6 +798,10 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     glass_color = params.get('glass_color', [0.85, 0.85, 0.85, 0.3])
     glass_roughness = params.get('glass_roughness', 0.05)
     
+    if studio and params.get("matting") == "matting_solid":
+        glass_color = [*glass_color[:3], 0.86]
+        glass_roughness = 0.78
+
     glass_material = pyrender.MetallicRoughnessMaterial(
         baseColorFactor=glass_color, 
         metallicFactor=0.1,
@@ -815,12 +820,30 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     scene_theme = config.get("rendering.scene_theme", "dark_studio")
     theme = _get_scene_theme(scene_theme)
     scene = pyrender.Scene(ambient_light=theme["ambient"], bg_color=theme["bg_color"])
-    scene.add(pyrender.Mesh.from_trimesh(frame_mesh, material=frame_material))
+    scene.add(pyrender.Mesh.from_trimesh(frame_mesh, material=frame_material, smooth=not studio))
     scene.add(pyrender.Mesh.from_trimesh(glass_mesh, material=glass_material))
 
     # На светлом фоне без контактного «пола» прозрачное стекло сливается с
     # фоном и его контуры теряются. Добавляем нейтральный пол под перегородкой.
-    if theme.get("floor"):
+    if studio:
+        # Neutral studio floor and a wall behind straight partitions. Keep floor and
+        # object bounds separate so the framing is independent of the plinth.
+        low, high = frame_mesh.bounds
+        cx, cy, cz = frame_mesh.bounds.mean(axis=0)
+        span = max(frame_mesh.extents)
+        def slab(x, y, z, w, h, d, rgb):
+            mesh = trimesh.creation.box(extents=(w, h, d))
+            mesh.apply_translation([x, y, z])
+            mat = pyrender.MetallicRoughnessMaterial(baseColorFactor=[*rgb, 1.0],
+                                                     metallicFactor=0.0, roughnessFactor=0.94)
+            scene.add(pyrender.Mesh.from_trimesh(mesh, material=mat, smooth=False))
+
+        slab(cx, low[1] - 0.025, cz, span * 6, 0.05, span * 6, [0.46, 0.44, 0.41])
+        if params.get("shape") == "Прямая":
+            wall_z = low[2] - span * 0.65
+            slab(cx, cy, wall_z, span * 6, span * 4, 0.06, [0.62, 0.61, 0.58])
+            slab(cx, low[1] + 0.05, wall_z + 0.04, span * 6, 0.10, 0.025, [0.46, 0.45, 0.42])
+    elif theme.get("floor"):
         floor_mesh = _build_studio_floor(frame_mesh, theme["floor"])
         if floor_mesh is not None:
             floor_material = pyrender.MetallicRoughnessMaterial(
@@ -841,7 +864,7 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
 
     # Углы для камеры
     y_rot_angle = np.radians(y_rotation_deg)
-    x_rot_angle = np.radians(-15) # Наклон вниз
+    x_rot_angle = np.radians(-9 if studio and not y_rotation_deg else -15) # Наклон вниз
 
     # Составляем матрицу позиции камеры
     cam_rotation_y = trimesh.transformations.rotation_matrix(y_rot_angle, [0, 1, 0])
@@ -859,8 +882,9 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     camera_space = (cam_rotation[:3, :3].T @ (corners - target).T).T
     span_x = float(camera_space[:, 0].max() - camera_space[:, 0].min())
     span_y = float(camera_space[:, 1].max() - camera_space[:, 1].min())
-    view_half_width = max(span_x * 0.75, 1.0)
-    view_half_height = max(span_y * 0.75, 1.0)
+    margin = 0.61 if studio else 0.75
+    view_half_width = max(span_x * margin, 1.0)
+    view_half_height = max(span_y * margin, 1.0)
     if view_half_width / view_half_height < aspect_ratio:
         view_half_width = view_half_height * aspect_ratio
     else:
@@ -941,7 +965,8 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
                 raise RuntimeError("Не удалось инициализировать рендеринг. Проверьте установку OpenGL.")
     
     try:
-        color, depth = renderer.render(scene)
+        flags = pyrender.RenderFlags.SHADOWS_DIRECTIONAL if studio else 0
+        color, depth = renderer.render(scene, flags=flags)
     finally:
         # Всегда удаляем рендерер для освобождения ресурсов
         if renderer:
@@ -1033,6 +1058,11 @@ def generate_from_params(user_params, system_config=None):
     else:
         print("[ИНФО] Рендеринг высококачественной 3D-сцены...")
         image_data = render_scene(frame, glass, user_params, handle, y_rotation_deg=0, system_config=system_config)
+        if os.environ.get("RENDER_PROFILE") == "catalog":
+            Image.fromarray(image_data).save(os.path.join(output_dir, "partition_render_hq_0deg.png"))
+            angled = render_scene(frame, glass, user_params, handle, y_rotation_deg=30, system_config=system_config)
+            Image.fromarray(angled).save(os.path.join(output_dir, "partition_render_hq_30deg.png"))
+            return
         output_path = os.path.join(output_dir, "partition_render_hq.png")
         Image.fromarray(image_data).save(output_path)
 

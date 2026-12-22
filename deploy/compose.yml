@@ -7,7 +7,7 @@ x-app: &app
   <<: *common
   image: shermos:local
   env_file: ../.env
-  environment: {PYGLET_HEADLESS: "true", HOME: /tmp}
+  environment: {PYGLET_HEADLESS: "true", HOME: /tmp, RENDER_PROFILE: catalog, WAHA_SEND_IMAGES: "true"}
   volumes: ["../data/renders:/app/data/renders", "../data/gallery:/app/data/gallery"]
   init: true
 services:

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 from src.db import postgres
+from src.config import settings
+from src.engine.visit_decisions import decide
 
 
 _STATUS_ICON = {
@@ -113,6 +115,8 @@ async def confirm_measurement(pg_pool, args: dict[str, Any]) -> str:
             return "Не понял номер замера."
 
     from src.engine.measurement_service import update_measurement_status
+    if settings.waha_url:
+        update_measurement_status = decide
     try:
         m = await update_measurement_status(
             pg_pool, mid, "confirmed", reason="Подтверждён мастером",
@@ -130,6 +134,8 @@ async def cancel_measurement(pg_pool, args: dict[str, Any]) -> str:
     except (TypeError, ValueError):
         return "Не понял номер замера."
     from src.engine.measurement_service import update_measurement_status
+    if settings.waha_url:
+        update_measurement_status = decide
     try:
         m = await update_measurement_status(pg_pool, mid, "cancelled", reason="Отменён мастером")
     except ValueError as exc:
@@ -170,6 +176,9 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
     reason = str(args.get("reason") or "").strip()
 
     try:
+        if settings.waha_url:
+            await decide(pg_pool, mid, "proposal", date=new_date, time=new_time, reason=reason)
+            return f"Предложение для замера №{mid} в очереди. Ждём согласия клиента."
         m = await _propose(
             pg_pool,
             mid,
