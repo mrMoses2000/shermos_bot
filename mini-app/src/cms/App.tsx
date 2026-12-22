@@ -34,6 +34,7 @@ function isMaster() {
 
 function currentPage() {
   const pages = sections(isMaster());
+  if (location.hash === "#gallery/add" && !isMaster()) return "gallery";
   return pages.find(item => "#" + item.id === location.hash)?.id ?? pages[0].id;
 }
 
