@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 from src.db import postgres
 from src.config import settings
+from src.engine.business import price_label
 from src.engine.visit_decisions import decide
 
 
@@ -28,7 +29,7 @@ async def list_recent_orders(pg_pool, args: dict[str, Any]) -> str:
         created = order["created_at"].strftime("%d.%m %H:%M")
         price_obj = order.get("price") or {}
         price = (
-            f"{price_obj['total_price']} {price_obj.get('currency','')}".strip()
+            price_label(price_obj)
             if isinstance(price_obj, dict) and price_obj.get("total_price")
             else "—"
         )
@@ -71,7 +72,7 @@ async def get_order_details(pg_pool, args: dict[str, Any]) -> str:
     order = matched[0]
     price = order.get("price") or {}
     price_str = (
-        f"{price['total_price']} {price.get('currency','')}".strip()
+        price_label(price)
         if isinstance(price, dict) and price.get("total_price")
         else "—"
     )

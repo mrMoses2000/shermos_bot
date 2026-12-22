@@ -208,3 +208,23 @@ async def resolve_codegen_task(
     if updated is None:
         raise HTTPException(status_code=404, detail="Codegen task not found")
     return updated
+
+
+class PolicyChange(BaseModel):
+    usd_kgs: float | None = Field(default=None, ge=0.0001, le=100000, allow_inf_nan=False)
+    followup_hours: int | None = Field(default=None, ge=0, le=720)
+
+
+@router.get("/policy")
+async def read_policy(pool=Depends(get_pool)):
+    from src.engine.business import get_policy
+    return await get_policy(pool)
+
+
+@router.patch("/policy")
+async def change_policy(body: PolicyChange, pool=Depends(get_pool)):
+    return dict(await pool.fetchrow("""
+        UPDATE business_policy
+        SET usd_kgs=COALESCE($1::float,usd_kgs), followup_hours=COALESCE($2,followup_hours)
+        WHERE singleton RETURNING usd_kgs::float, followup_hours
+    """, body.usd_kgs, body.followup_hours))

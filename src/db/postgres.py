@@ -600,7 +600,7 @@ async def abandon_current_order_draft(pool, chat_id: int, cancel_order: bool = T
             SET status='cancelled',
                 updated_at=now()
             WHERE request_id=$1
-              AND status NOT IN ('cancelled', 'completed')
+              AND status = 'new'
             """,
             draft["rendered_order_id"],
         )
@@ -1262,16 +1262,17 @@ async def seed_default_materials(pool) -> None:
 
 
 async def get_dashboard_stats(pool, days: int = 30) -> dict[str, Any]:
+    from src.config import settings
     row = await pool.fetchrow(
         """
         SELECT
             count(*)::int AS total_orders,
             COALESCE(sum((price->>'total_price')::numeric), 0)::float AS total_revenue,
-            count(*) FILTER (WHERE created_at::date = current_date)::int AS orders_today
+            count(*) FILTER (WHERE (created_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)::int AS orders_today
         FROM orders
         WHERE created_at >= now() - ($1 * interval '1 day')
         """,
-        days,
+        days, settings.timezone,
     )
     pending_measurements = await pool.fetchval(
         "SELECT count(*)::int FROM measurements WHERE status IN ('scheduled', 'confirmed')"
@@ -1333,7 +1334,8 @@ async def list_gallery_works(
     
     query = f"""
         SELECT w.*,
-               count(p.id)::int as photo_count
+               count(p.id)::int as photo_count,
+               (array_agg(p.id ORDER BY p.sort_order, p.id))[1] as cover_id
         FROM gallery_works w
         LEFT JOIN gallery_photos p ON p.work_id = w.id
         {where_sql}

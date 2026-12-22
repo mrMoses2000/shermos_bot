@@ -112,3 +112,32 @@ async def proposal(measurement_id: int, body: Proposal, pool=Depends(get_pool)):
         return await decide(pool, measurement_id, "proposal", date=body.date, time=body.time)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/followups")
+async def followups(pool=Depends(get_pool)):
+    from src.engine.business import due_followups
+    return {"items": await due_followups(pool)}
+
+
+@router.post("/followups/{last_id}/dismiss")
+async def dismiss(last_id: int, pool=Depends(get_pool)):
+    await pool.execute("""
+        UPDATE chat_messages SET followup_closed_at=now()
+        WHERE id=$1 AND role='assistant' AND followup_closed_at IS NULL
+    """, last_id)
+    return {"ok": True}
+
+
+class AddressDecision(BaseModel):
+    accept: bool
+    address: str
+
+
+@router.post("/{measurement_id}/address")
+async def address_decision(measurement_id: int, body: AddressDecision, pool=Depends(get_pool)):
+    from src.engine.visit_decisions import decide_address
+    try:
+        return await decide_address(pool, measurement_id, body.address, body.accept)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc

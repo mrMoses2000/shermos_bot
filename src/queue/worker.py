@@ -14,6 +14,7 @@ from src.bot.transcribe import TranscriptionError, extract_voice_file_id, transc
 from src.bot.whatsapp_sender import WhatsAppSender, manager_whatsapp_sender, whatsapp_sender
 from src.bot.sender_common import send_and_record
 from src.config import settings
+from src.engine.business import price_label
 from src.db import postgres
 from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
@@ -224,6 +225,7 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
         return True
     if text == "/status":
         orders = await postgres.list_orders(pg_pool, search=str(job.chat_id), limit=5)
+        orders = [o for o in orders if str(o.get("chat_id")) == str(job.chat_id)]
         if not orders:
             reply = "У вас пока нет расчетов."
         else:
@@ -232,7 +234,7 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
                 price = order.get("price") or {}
                 lines.append(
                     f"• <code>{order['request_id']}</code> — {order['status']}, "
-                    f"{price.get('total_price', '—')} {price.get('currency', '')}"
+                    f"{price_label(price)}"
                 )
             reply = "\n".join(lines)
         await send_and_record(pg_pool, sender, "", job.chat_id, reply)
@@ -302,10 +304,10 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
 
     discount = details.get("volume_discount", 0)
     if discount:
-        lines.append(f"Скидка за объём (>8 м²): -{discount} $")
+        lines.append(f"Скидка за объём: -{discount} $")
 
     lines.append("")
-    lines.append(f"<b>Итого: {price.get('total_price')} {price.get('currency', 'USD')}</b>")
+    lines.append(f"<b>Итого: {price_label(price)}</b>")
 
     caption = "\n".join(lines)
 
@@ -515,8 +517,11 @@ async def process_client_job(
             await sender.send_chat_action("", job.chat_id)
 
         if settings.waha_url:
-            from src.engine.visit_decisions import accept_proposal
-            if await accept_proposal(pg_pool, job.chat_id, job.text):
+            from src.engine.visit_decisions import accept_proposal, client_change
+            changed = await client_change(pg_pool, job.chat_id, job.text)
+            if isinstance(changed, str):
+                await send_and_record(pg_pool, sender, "", job.chat_id, changed)
+            if changed or await accept_proposal(pg_pool, job.chat_id, job.text):
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
 
@@ -559,9 +564,8 @@ async def process_client_job(
 
         catalog = None
         if settings.waha_url:
-            from src.engine.pricing_cache import pricing_cache
-            await pricing_cache.reload(pg_pool)
-            catalog = pricing_cache.catalog_text()
+            from src.llm.live_catalog import check_catalog_reply, prepare_catalog
+            state, catalog = await prepare_catalog(pg_pool, job.chat_id, state)
         prompt = build_prompt(
             job.text,
             client,
@@ -579,6 +583,9 @@ async def process_client_job(
                        "Для записи нужен расчёт и ответ «Хочу замер». Если нет _visit_consent, "
                        "попроси эту фразу, когда клиент заинтересовался записью. "
                        "Если есть _visit_consent, предложи доступные часы и собери контакты. "
+                       "Для отмены замера попроси клиента написать «Отменить замер». "
+                       "Никогда не сообщай об отмене или смене адреса самостоятельно. "
+                       "Для смены адреса нужен ответ мастера. "
                        "Не применяй инструменты среды или терминал, ответь только JSON.")
         if settings.waha_url and pending_info:
             from src.engine.visit_decisions import acceptance
@@ -586,6 +593,24 @@ async def process_client_job(
             prompt += f"\nДля согласия попроси прислать точно «{acceptance(proposal)}». Не меняй время сам."
         raw_llm = await call_llm(prompt)
         parsed = parse_actions(raw_llm)
+        if catalog is not None:
+            from src.engine.visit_decisions import cancellation_help, request_address
+            actions = parsed.actions or {}
+            if actions.get("cancel_order"):
+                instructions = await cancellation_help(pg_pool, job.chat_id)
+                if instructions:
+                    raise ValueError(instructions)
+            change = actions.get("update_measurement") or {}
+            if change.get("address"):
+                mid = change.get("measurement_id") or ((state or {}).get("collected_params") or {}).get("_measurement_id")
+                if not mid:
+                    raise ValueError("Укажите номер замера и новый адрес.")
+                if change.get("date") or change.get("time"):
+                    raise ValueError(f"Согласуем адрес и время отдельно. Напишите «Адрес {mid}» и новый адрес.")
+                parsed.reply_text = await request_address(pg_pool, int(mid), job.chat_id, change["address"])
+                parsed.actions = {}
+            else:
+                await check_catalog_reply(pg_pool, catalog, parsed.actions)
 
         # If LLM asked to render, kick off a watchdog task that warns the
         # user after `render_progress_notify_after_seconds` so the chat
@@ -616,6 +641,9 @@ async def process_client_job(
             parsed.reply_text = f"Замер №{visit['id']} на {fmt_local(visit['scheduled_time'])}. "
             parsed.reply_text += ("Время подтверждено." if visit["status"] == "confirmed"
                                   else "Заявка передана мастеру. Пришлю его ответ сюда.")
+            if settings.waha_url:
+                from src.engine.visit_decisions import change_help
+                parsed.reply_text += " " + change_help(visit)
         await send_and_record(
             pg_pool,
             sender,
@@ -930,7 +958,10 @@ async def _maintenance_loop(pg_pool, interval_seconds: int = 3600) -> None:
             closed = 0 if settings.manual_confirmation else await auto_close_past_measurements(pg_pool)
             if closed:
                 logger.info("measurements_auto_closed", extra={"count": closed})
-            abandoned = await postgres.abandon_stale_order_drafts(pg_pool)
+            if settings.waha_url:
+                abandoned = await postgres.abandon_stale_order_drafts(pg_pool, max_age_hours=31 * 24)
+            else:
+                abandoned = await postgres.abandon_stale_order_drafts(pg_pool)
             if abandoned:
                 logger.info("order_drafts_abandoned", extra={"count": abandoned})
         except asyncio.CancelledError:
@@ -959,7 +990,13 @@ async def _measurement_reminder_loop(pg_pool, interval_seconds: int = 60) -> Non
                         f"📍 Адрес: {addr}\n\n"
                         "Если планы изменились — напишите нам."
                     )
+                    if settings.waha_url:
+                        from src.engine.visit_decisions import change_help
+                        client_text = (f"Замер №{m['id']} сегодня в {m_time} по Бишкеку. "
+                                       f"Адрес — {addr}. " + change_help(m))
                     client_key = f"reminder:{m['id']}"
+                    if m.get("reminder_version"):
+                        client_key += f":v{m['reminder_version']}"
                     # Clear any prior 'failed' attempt for this key so the
                     # unique idempotency_key constraint doesn't block retry.
                     await postgres.revive_failed_outbound_by_key(pg_pool, client_key)
@@ -974,11 +1011,11 @@ async def _measurement_reminder_loop(pg_pool, interval_seconds: int = 60) -> Non
                     )
                     for manager_phone in settings.manager_whatsapp_numbers_list:
                         manager_text = (
-                            f"Через час, в <b>{m_time}</b>, замер #{m['id']} —\n"
+                            f"Сегодня в <b>{m_time}</b>, замер #{m['id']} —\n"
                             f"клиент {m.get('client_name', '?')}, {m.get('client_phone', '?')}\n"
                             f"📍 {addr}"
                         )
-                        manager_key = f"reminder:{m['id']}:{manager_phone}"
+                        manager_key = f"{client_key}:{manager_phone}"
                         await postgres.revive_failed_outbound_by_key(pg_pool, manager_key)
                         await postgres.insert_outbound_event(
                             pg_pool,
@@ -1041,10 +1078,10 @@ async def process_manager_job(
             }
             lines = ["<b>Последние заказы:</b>", ""]
             for order in orders:
-                created = order["created_at"].strftime("%d.%m %H:%M")
+                created = order["created_at"].astimezone(ZoneInfo(settings.timezone)).strftime("%d.%m %H:%M")
                 price_obj = order.get("price") or {}
                 if isinstance(price_obj, dict) and price_obj.get("total_price"):
-                    price = f"{price_obj['total_price']} {price_obj.get('currency','')}".strip()
+                    price = price_label(price_obj)
                 else:
                     price = "—"
                 short_id = str(order["request_id"]).split("-")[0]

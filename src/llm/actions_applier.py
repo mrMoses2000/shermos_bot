@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
 from src.db import postgres
+from src.engine.business import convert_price, price_label
 from src.engine.fsm import is_valid_transition
 from src.engine.measurement_service import (
     get_active_measurement_for_chat,
@@ -16,6 +17,7 @@ from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import merge_render_params, missing_render_params
 from src.engine.render_engine import render_partition
+from src.llm.live_catalog import current_quote, price_args
 from src.models import (
     ActionsJson,
     RenderPartitionAction,
@@ -97,6 +99,10 @@ async def apply_actions(
     for key in ("_measurement_id", "_rendered_order_id", "_visit_consent"):
         patch_collected.pop(key, None)
     merged_collected = {**current_collected, **patch_collected}
+    live = bool(getattr(settings, "waha_url", ""))
+    if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
+        if pricing_cache.unavailable_fields(patch_collected):
+            raise ValueError("Такого материала нет в наличии. Давайте выберем другой вариант.")
     requested_mode = pending_state_patch.get("mode")
     has_schedule_measurement = bool(actions.actions.get("schedule_measurement"))
     current_step = (conversation_state or {}).get("step")
@@ -164,6 +170,15 @@ async def apply_actions(
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             missing = missing_render_params(normalized)
+            if live:
+                # normalize_render_params sets defaults for legacy callers. Do not select
+                # a replacement silently when a material has disappeared.
+                raw = {**merged_collected, **actions.actions["render_partition"]}
+                if not raw.get("glass_type") or not raw.get("frame_color"):
+                    raise ValueError("Для расчёта выберите стекло и цвет профиля из каталога.")
+                await pricing_cache.reload(pg_pool)
+                pricing_cache.require_quotable(normalized)
+                materials = pricing_cache.material_snapshot(normalized)
 
             is_reusable = False
             changed_keys: list[str] = []
@@ -198,6 +213,8 @@ async def apply_actions(
                     },
                 )
 
+            if live and is_reusable and not current_quote(existing_order):
+                is_reusable = False
             if is_reusable:
                 logger.info(
                     "render_reused_existing_order",
@@ -245,26 +262,19 @@ async def apply_actions(
                             status="rendering",
                             request_id=request_id,
                         )
-                    await pricing_cache.reload(pg_pool)
-                    if getattr(settings, "waha_url", ""):
-                        pricing_cache.require_available(params.glass_type, params.frame_color)
+                    if not live:
+                        await pricing_cache.reload(pg_pool)
                     render_result = await render_partition(params, request_id, settings)
-                    price = calculate_price(
-                        shape=normalized["shape"],
-                        height=float(normalized["height"]),
-                        width_a=float(normalized["width_a"]),
-                        width_b=float(normalized.get("width_b") or 0),
-                        width_c=float(normalized.get("width_c") or 0),
-                        glass_type=str(normalized.get("glass_type") or "1"),
-                        frame_color=str(normalized.get("frame_color") or "1"),
-                        rows=int(normalized.get("rows") or 1),
-                        cols=int(normalized.get("cols") or 2),
-                        add_handle=bool(normalized.get("add_handle")),
-                        partition_type=str(normalized.get("partition_type") or "sliding_2"),
-                        matting=str(normalized.get("matting") or "none"),
-                        complex_pattern=bool(normalized.get("complex_pattern")),
-                        cache=pricing_cache,
-                    )
+                    if live:
+                        # The owner may change availability or rates while the renderer is busy.
+                        await pricing_cache.reload(pg_pool)
+                        pricing_cache.require_quotable(normalized)
+                        if materials != pricing_cache.material_snapshot(normalized):
+                            raise ValueError("Оттенок изменился. Подтвердите материал для нового расчёта.")
+                    price = calculate_price(**price_args(normalized))
+                    if live:
+                        price["materials"] = materials
+                        await convert_price(pg_pool, price)
                     if merged_collected.get("object_type"):
                         normalized["object_type"] = str(merged_collected["object_type"])[:80]
                     order = await postgres.create_order(
@@ -284,7 +294,7 @@ async def apply_actions(
                         "<b>Новый расчёт «Мир Стекла»</b>\n"
                         f"Заказ: <code>{request_id}</code>\n"
                         f"Клиент chat_id: <code>{chat_id}</code>\n"
-                        f"Сумма: <b>{price['total_price']} {price['currency']}</b>"
+                        f"Сумма: <b>{price_label(price)}</b>"
                     )
                     for manager_phone in getattr(settings, "manager_whatsapp_numbers_list", []):
                         await postgres.insert_outbound_event(
@@ -313,6 +323,9 @@ async def apply_actions(
             order = await postgres.get_order(pg_pool, rid)
             if not order or order["chat_id"] != chat_id or order["status"] != "new":
                 raise ValueError("Этот расчёт уже закрыт или передан мастеру. Проверьте статус по ссылке.")
+            await pricing_cache.reload(pg_pool)
+            if not current_quote(order):
+                raise ValueError("Цена или наличие изменились. Запросите новый расчёт перед замером.")
         # Update client profile with provided contact info
         await postgres.update_client(
             pg_pool,
@@ -392,6 +405,8 @@ async def apply_actions(
             raise ValueError("Не нашёл активный замер для обновления — запишитесь сначала.")
 
         if getattr(settings, "waha_url", ""):
+            if params.address is not None:
+                raise ValueError(f"Смена адреса требует согласования. Напишите «Адрес {m_id}» и новый адрес.")
             own = await pg_pool.fetchrow(
                 "SELECT pending_reschedule_at FROM measurements WHERE id=$1 AND client_chat_id=$2 "
                 "AND status IN ('scheduled','confirmed')", m_id, chat_id,

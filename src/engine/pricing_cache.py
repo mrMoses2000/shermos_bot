@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from copy import deepcopy
 from typing import Any
@@ -233,6 +234,7 @@ class PricingCache:
     def __init__(self, ttl: int = _CACHE_TTL):
         self._ttl = ttl
         self._prices: dict[str, dict[str, Any]] = _default_prices()
+        self._published = set(self._prices)
         self._materials: dict[str, dict[str, Any]] = _default_materials()
         self._loaded_at: float = 0.0
 
@@ -249,8 +251,13 @@ class PricingCache:
         materials_rows = await postgres.get_materials(pool)
         self._prices = _default_prices()
         self._prices.update({row["id"]: row for row in prices_rows})
+        self._published = {row["id"] for row in prices_rows}
         # A missing default may have been deliberately archived in the CMS.
-        self._materials = {row["id"]: row for row in materials_rows if not row.get("pending_codegen")}
+        self._materials = {
+            row["id"]: row for row in materials_rows
+            if row.get("is_active", True) and not row.get("pending_codegen")
+            and row["id"].startswith(f"{row['kind']}_")
+        }
         self._loaded_at = time.monotonic()
         logger.info(
             "pricing_cache_reloaded",
@@ -262,20 +269,88 @@ class PricingCache:
             if key not in self._materials:
                 raise ValueError("Материал недоступен. Давайте выберем другой вариант.")
 
-    def catalog_text(self):
-        return "\n".join(
-            f"{kind}: " + ", ".join(
-                f"{key.split('_', 1)[1]} — {item['name']}" for key, item in self._materials.items()
-                if key.startswith(prefix)
-            ) for kind, prefix in [("Типы стекла", "glass_"), ("Цвета профиля", "frame_")]
-        )
+    def unavailable_fields(self, params: dict) -> list[str]:
+        return [
+            field for field, kind in (("glass_type", "glass"), ("frame_color", "frame"))
+            if params.get(field) not in (None, "") and f"{kind}_{params[field]}" not in self._materials
+        ]
+
+    def require_quotable(self, params: dict) -> None:
+        """Do not use compatibility defaults for a missing row in a live quote."""
+        self.require_available(params.get("glass_type"), params.get("frame_color"))
+        construction = params.get("partition_type")
+        matting = params.get("matting")
+        if (construction not in ("fixed", "sliding_2", "sliding_3", "sliding_4")
+                or matting not in ("none", "matting_solid", "matting_stripes", "matting_logo")):
+            raise ValueError("Выберите конструкцию и матировку из каталога.")
+        required = {self._base_id(construction, params["glass_type"]), "mod_volume_discount"}
+        if self.is_frame_nonblack(params["frame_color"]):
+            required.add("mod_frame_nonblack")
+        if matting != "none":
+            required.add(f"addon_{matting}")
+        if params.get("add_handle"):
+            required.add("addon_handle")
+        if params.get("complex_pattern"):
+            required.add("addon_complex_pattern")
+        if any(key not in self._published or self._prices[key]["currency"] != DEFAULT_PRICES[key]["currency"]
+               for key in required):
+            raise ValueError("Прайс обновляется. Для расчёта нужно уточнить ставки у мастера.")
+
+    def material_snapshot(self, params: dict) -> dict:
+        glass, frame = params["glass_type"], params["frame_color"]
+        return {
+            f"glass_{glass}": {
+                "name": self._materials[f"glass_{glass}"]["name"],
+                "color": self.get_glass_color(glass),
+                "roughness": self.get_glass_roughness(glass),
+            },
+            f"frame_{frame}": {
+                "name": self._materials[f"frame_{frame}"]["name"],
+                "color": self.get_frame_color(frame),
+            },
+        }
+
+    def catalog_text(self) -> str:
+        """Only public, available options. Do not expose notes or arbitrary CMS metadata."""
+        lines = []
+        categories = set()
+        for kind, label in (("glass", "Типы стекла"), ("frame", "Цвета профиля")):
+            choices = []
+            for key, item in self._materials.items():
+                if item["kind"] != kind:
+                    continue
+                code = key.split("_", 1)[1]
+                if kind == "glass":
+                    note = "textured" if code == "4" else "standard"
+                    categories.add(note)
+                else:
+                    note = "с наценкой" if self.is_frame_nonblack(code) else "без наценки"
+                choices.append(f"{code} — {json.dumps(item['name'], ensure_ascii=False)} ({note})")
+            lines.append(f"{label}: " + (", ".join(choices) or "нет в наличии"))
+        lines.append("Действующие ставки:")
+        for key, row in self._prices.items():
+            if key not in self._published:
+                continue
+            meta = row.get("metadata") or {}
+            if row["category"] == "base" and meta.get("glass_category") not in categories:
+                continue
+            unit = {"piece": "/шт.", "sqm": "/м²"}.get(meta.get("unit"), "")
+            note = " (отдельная услуга, мастер считает вручную)" if meta.get("manual") else ""
+            if key == "mod_volume_discount":
+                note = f" (только при площади > {self.get_volume_discount()[1]:g} м²)"
+            name = json.dumps(row["name"], ensure_ascii=False)
+            lines.append(f"{key} {name} — {row['amount']} {row['currency']}{unit}{note}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _base_id(partition_type: str, glass_type: str) -> str:
+        glass_cat = "textured" if str(glass_type) == "4" else "standard"
+        normalized_partition = (partition_type or "sliding_2").replace("_", "")
+        return f"base_{normalized_partition}_{glass_cat}"
 
     def get_base_rate(self, partition_type: str, glass_type: str) -> float:
         """Get base rate from price matrix. glass_type "4" = textured, others = standard."""
-        glass_cat = "textured" if str(glass_type) == "4" else "standard"
-        normalized_partition = (partition_type or "sliding_2").replace("_", "")
-        price_id = f"base_{normalized_partition}_{glass_cat}"
-        row = self._prices.get(price_id)
+        row = self._prices.get(self._base_id(partition_type, glass_type))
         if row:
             return float(row["amount"])
         fallback = self._prices.get("base_sliding2_standard")

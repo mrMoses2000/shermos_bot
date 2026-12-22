@@ -517,14 +517,15 @@ async def get_due_reminders(pool, *, lookahead_minutes: int = 60) -> list[dict[s
     """
     rows = await pool.fetch(
         """
-        SELECT m.id, m.client_chat_id, m.client_name, m.client_phone, m.address, m.scheduled_time
+        SELECT m.id, m.client_chat_id, m.client_name, m.client_phone, m.address, m.scheduled_time, m.reminder_version
         FROM measurements m
-        WHERE m.status = 'confirmed'
+        WHERE m.status = 'confirmed' AND m.pending_address IS NULL
           AND m.scheduled_time > now()
           AND m.scheduled_time <= now() + ($1 || ' minutes')::interval
           AND NOT EXISTS (
               SELECT 1 FROM outbound_events o
-              WHERE o.idempotency_key = 'reminder:' || m.id::text
+              WHERE o.idempotency_key = 'reminder:' || m.id::text ||
+                    CASE WHEN m.reminder_version=0 THEN '' ELSE ':v'||m.reminder_version::text END
                 AND o.status IN ('pending', 'sent')
           )
         ORDER BY m.scheduled_time
@@ -621,9 +622,9 @@ async def get_measurements_for_date(pool, date: str, timezone: str) -> list[dict
         SELECT m.*, c.name as c_name, c.phone as c_phone
         FROM measurements m
         LEFT JOIN clients c ON c.chat_id = m.client_chat_id
-        WHERE m.scheduled_time::date = $1::date
+        WHERE (m.scheduled_time AT TIME ZONE $2)::date = $1::date
         ORDER BY m.scheduled_time
         """,
-        day,
+        day.date(), timezone,
     )
     return [dict(r) for r in rows]

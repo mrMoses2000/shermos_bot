@@ -31,6 +31,11 @@ async def dispatch_once(pg_pool) -> int:
             await postgres.mark_outbound_dead(pg_pool, int(event["id"]), "telegram_decommissioned")
             outbound_events_total.labels(channel=channel, status="dead").inc()
             continue
+        if settings.waha_url:
+            from src.engine.visit_decisions import obsolete_notice
+            if await obsolete_notice(pg_pool, event.get("idempotency_key")):
+                await postgres.mark_outbound_dead(pg_pool, int(event["id"]), "visit_changed")
+                continue
         active_sender = manager_whatsapp_sender if event.get("bot_type") == "manager" else whatsapp_sender
         token = ""
         chat_id = event.get("external_chat_id") or event["chat_id"]

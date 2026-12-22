@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from src.api.deps import get_pool
 from src.config import settings
 from src.db import postgres
+from src.engine.business import price_label
 from src.utils.datetime_format import fmt_local
 
 router = APIRouter()
@@ -95,13 +96,16 @@ async def page(token: str, pool=Depends(get_pool)):
     order = await _order(token, pool)
     price, params = order["price"], order["details_json"]
     visit = await pool.fetchrow("""
-        SELECT id, scheduled_time, status, pending_reschedule_at FROM measurements
+        SELECT id, scheduled_time, status, pending_reschedule_at, pending_address FROM measurements
         WHERE order_request_id=$1 AND client_chat_id=$2 ORDER BY id DESC LIMIT 1
     """, order["request_id"], order["chat_id"])
     status = STATUS.get(visit["status"] if visit else order["status"], "В работе")
     appointment = ""
     if visit:
         appointment = f'Замер №{visit["id"]} · {fmt_local(visit["scheduled_time"], "%d.%m.%Y %H:%M")}'
+        appointment += " · Бишкек"
+        if visit.get("pending_address") and visit["status"] in ("scheduled", "confirmed"):
+            appointment += "<br>Мастер проверяет новый адрес. Дождитесь ответа в WhatsApp."
         if visit["pending_reschedule_at"] and visit["status"] in ("scheduled", "confirmed"):
             appointment += f'<br>Мастер предлагает {fmt_local(visit["pending_reschedule_at"])}. Ответьте в WhatsApp.'
     images = "".join(f'<img alt="Визуализация перегородки" src="/o/{token}/render/{escape(v)}">'
@@ -113,7 +117,7 @@ async def page(token: str, pool=Depends(get_pool)):
                      f'<figcaption>{escape(label)}</figcaption></figure>')
     kind = TYPES.get(params.get("partition_type"), "Перегородка")
     number = escape(order["request_id"][:8])
-    total = escape(f'{price.get("total_price", "—")} {price.get("currency", "")}')
+    total = escape(price_label(price))
     intro = "Реальные работы этого типа" if works else ""
     html = f"""<!doctype html><html lang="ru"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>Мир Стекла · {number}</title>
