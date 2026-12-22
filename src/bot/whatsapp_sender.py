@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import mimetypes
 import re
 import uuid
 from html import unescape
@@ -120,6 +122,35 @@ class WhatsAppSender:
                 raise RuntimeError(f"WhatsApp bridge {path} failed: {data}")
             return data
 
+    async def _waha_send(self, chat_id, text, path: Path | None = None) -> dict:
+        from src.bot.waha import audience_includes
+
+        phone = str(chat_id).split("@", 1)[0].lstrip("+")
+        if not re.fullmatch(r"[1-9][0-9]{6,14}", phone) or not audience_includes(phone):
+            raise PermanentSendError(403, "Outside WAHA pilot")
+        payload = {"session": "default", "chatId": f"{phone}@c.us"}
+        endpoint = "sendText"
+        if path:
+            endpoint = "sendImage"
+            payload["caption"] = text
+            payload["file"] = {
+                "mimetype": mimetypes.guess_type(path.name)[0] or "image/png",
+                "filename": path.name,
+                "data": base64.b64encode(path.read_bytes()).decode(),
+            }
+        else:
+            payload.update(text=text, linkPreview=False)
+        async with self._require_session().post(
+            f"{settings.waha_url}/api/{endpoint}", json=payload,
+            headers={"X-Api-Key": settings.waha_api_key},
+        ) as response:
+            if response.status >= 400:
+                raise RuntimeError(f"WAHA {endpoint} HTTP {response.status}")
+            data = await response.json()
+            if not data.get("id"):
+                raise RuntimeError("WAHA returned no message id")
+            return data
+
     async def send_message(
         self,
         token: str,
@@ -134,6 +165,9 @@ class WhatsAppSender:
             "idempotency_key": idempotency_key or str(uuid.uuid4()),
         }
         payload.update(_reply_markup_to_payload(text, reply_markup))
+        if settings.waha_url:
+            data = await self._waha_send(chat_id, payload["text"])
+            return str(data["id"])
         data = await self._post_json("/send", payload)
         message_id = data.get("message_id")
         return str(message_id) if message_id is not None else None
@@ -155,6 +189,8 @@ class WhatsAppSender:
                 "caption": _plain_text(caption),
             },
         }
+        if settings.waha_url:
+            return await self._waha_send(chat_id, _plain_text(caption), Path(photo_path))
         return await self._post_json("/send", payload)
 
     async def send_media_group(

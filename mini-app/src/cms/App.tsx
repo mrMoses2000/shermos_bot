@@ -24,8 +24,15 @@ export type Page =
 /** CMS auth token — passed as { jwt: true } to signal global-auth path in client.ts */
 const CMS_AUTH = { jwt: true } as const;
 
+function isMaster() {
+  const encoded = getAccessToken()?.split(".")[1];
+  if (!encoded) return false;
+  try { return JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/"))).role === "master"; }
+  catch { return false; }
+}
+
 export default function CmsApp() {
-  const [page, setPage] = useState<Page>("dashboard");
+  const [page, setPage] = useState<Page>(isMaster() || location.hash === "#measurements" ? "measurements" : "dashboard");
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getAccessToken()));
 
   useEffect(() => {
@@ -38,7 +45,7 @@ export default function CmsApp() {
   };
 
   if (!loggedIn) {
-    return <Login onSuccess={() => setLoggedIn(true)} />;
+    return <Login onSuccess={() => { setPage(isMaster() || location.hash === "#measurements" ? "measurements" : "dashboard"); setLoggedIn(true); }} />;
   }
 
   const content = (() => {
@@ -53,7 +60,7 @@ export default function CmsApp() {
   })();
 
   return (
-    <Layout page={page} onPageChange={(p) => setPage(p as Page)} onLogout={handleLogout} showLogout>
+    <Layout master={isMaster()} page={page} onPageChange={(p) => setPage(p as Page)} onLogout={handleLogout} showLogout>
       {content}
     </Layout>
   );

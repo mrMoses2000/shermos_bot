@@ -1074,6 +1074,8 @@ async def create_material_with_codegen(
         a `_restored` marker so the API can tell the master.
       - Otherwise INSERT with pending_codegen=true and queue a codegen_task.
     """
+    from src.config import settings
+    direct = bool(settings.waha_url and kind in {"frame", "glass"} and color and len(color) == 4)
     canonical_key = canonicalize_material_key(kind, name)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -1112,7 +1114,7 @@ async def create_material_with_codegen(
                     (id, kind, name, color, roughness, metadata, price_modifier,
                      canonical_key, is_active, pending_codegen, created_via)
                 VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7,
-                        $8, true, true, 'cms_master')
+                        $8, true, $9, 'cms_master')
             RETURNING *
                 """,
                 new_id,
@@ -1123,6 +1125,7 @@ async def create_material_with_codegen(
                 _json(metadata or {}),
                 price_modifier,
                 canonical_key,
+                not direct,
             )
             await conn.execute(
                 """
@@ -1139,22 +1142,23 @@ async def create_material_with_codegen(
                     "price_modifier": price_modifier,
                 }),
             )
-            await conn.execute(
-                """
-                INSERT INTO codegen_tasks (kind, material_id, spec, actor_phone, status)
-                VALUES ('add_material', $1, $2::jsonb, $3, 'pending')
-                """,
-                new_id,
-                _json({
-                    "material_kind": kind,
-                    "name": name,
-                    "color": color,
-                    "roughness": roughness,
-                    "price_modifier": price_modifier,
-                    "metadata": metadata or {},
-                }),
-                actor_phone,
-            )
+            if not direct:
+                await conn.execute(
+                    """
+                    INSERT INTO codegen_tasks (kind, material_id, spec, actor_phone, status)
+                    VALUES ('add_material', $1, $2::jsonb, $3, 'pending')
+                    """,
+                    new_id,
+                    _json({
+                        "material_kind": kind,
+                        "name": name,
+                        "color": color,
+                        "roughness": roughness,
+                        "price_modifier": price_modifier,
+                        "metadata": metadata or {},
+                    }),
+                    actor_phone,
+                )
             result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
             result["_restored"] = False
             return result

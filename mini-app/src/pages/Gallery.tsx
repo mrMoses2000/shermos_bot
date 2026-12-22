@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { apiGet, apiPost, apiPatch, apiDelete, apiUpload, type ApiAuth } from "../api/client";
+import { getAuthHeaders } from "../auth";
 import Spinner from "../components/Spinner";
 
 type PartitionType = "fixed" | "sliding_2" | "sliding_3" | "sliding_4";
@@ -41,7 +42,24 @@ type GalleryWork = {
 
 type Props = { initData: ApiAuth };
 
-const API_URL = import.meta.env.VITE_API_BASE || "";
+function PrivatePhoto({id, className}: {id: string; className: string}) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl = "";
+    fetch((import.meta.env.VITE_API_BASE_URL ?? "") + "/api/gallery/photos/" + id, {
+      headers: getAuthHeaders(), signal: controller.signal
+    }).then(async response => {
+      if (!response.ok) return;
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => {});
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [id]);
+  return url ? <img className={className} src={url} alt="Пример работы" /> : null;
+}
 
 export default function Gallery({ initData }: Props) {
   const [works, setWorks] = useState<GalleryWork[]>([]);
@@ -283,13 +301,13 @@ export default function Gallery({ initData }: Props) {
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Название (опц.)</label>
+                <label className="form-label">Объект и Кухня-гостиная, чёрный профиль для клиента</label>
                 <input
                   className="form-input"
                   type="text"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="краткое описание"
+                  placeholder="Кухня-гостиная, чёрный профиль"
                 />
               </div>
               <div className="form-group">
@@ -333,12 +351,7 @@ export default function Gallery({ initData }: Props) {
               <div key={work.id} className="gallery-work-card">
                 <div className="gallery-work-header" onClick={() => handleCardClick(work.id)}>
                   {work.photos && work.photos.length > 0 ? (
-                    <img
-                      className="gallery-thumb"
-                      src={`${API_URL}${work.photos[0].url}`}
-                      loading="lazy"
-                      alt=""
-                    />
+                    <PrivatePhoto className="gallery-thumb" id={work.photos[0].id} />
                   ) : (
                     <div className="gallery-thumb-placeholder" />
                   )}
@@ -393,12 +406,7 @@ export default function Gallery({ initData }: Props) {
                     <div className="gallery-photos">
                       {(work.photos || []).map((p) => (
                         <div key={p.id} className="gallery-photo-item">
-                          <img
-                            className="gallery-photo-img"
-                            src={`${API_URL}${p.url}`}
-                            loading="lazy"
-                            alt=""
-                          />
+                          <PrivatePhoto className="gallery-photo-img" id={p.id} />
                           <button
                             className="gallery-photo-del"
                             type="button"

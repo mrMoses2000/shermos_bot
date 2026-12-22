@@ -307,11 +307,26 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
 
     caption = "\n".join(lines)
 
+    if settings.waha_url:
+        from src.api.portal import order_link, views
+
+        link = order_link(order["request_id"])
+        await send_and_record(
+            pg_pool, sender, "", job.chat_id,
+            caption.replace("Итого:", "Предварительно:") +
+            f"\n\n3D, примеры работ и статус заказа (30 дней):\n{link}\n\n"
+            "Если расчёт подходит, напишите «Хочу замер». Подберём время.",
+            idempotency_key=f"quote:{order['request_id']}",
+        )
+        if settings.waha_send_images:
+            for view in views(order):
+                await sender.send_photo("", job.chat_id, render_paths[view])
+        return
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)
     else:
         await sender.send_media_group("", job.chat_id, paths, caption=caption)
-    collected = order.get("collected_params") or {}
+    collected = order.get("details_json") or order.get("collected_params") or {}
     if isinstance(collected, str):
         import json as _json
         try:
@@ -485,6 +500,12 @@ async def process_client_job(
         if settings.send_typing_indicator:
             await sender.send_chat_action("", job.chat_id)
 
+        if settings.waha_url:
+            from src.engine.visit_decisions import accept_proposal
+            if await accept_proposal(pg_pool, job.chat_id, job.text):
+                await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                return
+
         if job.msg_type == "callback_query" and await _handle_client_callback(job, pg_pool, sender):
             await postgres.mark_update_status(pg_pool, job.update_id, "completed")
             return
@@ -512,6 +533,11 @@ async def process_client_job(
         # Check for pending master reschedule proposal
         pending_info = await _load_pending_reschedule(pg_pool, job.chat_id)
 
+        catalog = None
+        if settings.waha_url:
+            from src.engine.pricing_cache import pricing_cache
+            await pricing_cache.reload(pg_pool)
+            catalog = pricing_cache.catalog_text()
         prompt = build_prompt(
             job.text,
             client,
@@ -520,7 +546,20 @@ async def process_client_job(
             available_slots=available_slots,
             conversation_memory=memory,
             pending_reschedule_info=pending_info,
+            **({"catalog": catalog} if catalog is not None else {}),
         )
+        if settings.waha_url:
+            prompt = prompt.replace("как текст, так и голосовые сообщения", "текстовые сообщения")
+            prompt += ("\nИспользуй только доступные коды материалов. Фотографии и 3D доступны по ссылке "
+                       "после расчёта. Не выдумывай цены и ссылки. Замер подтверждает мастер. "
+                       "До согласия с расчётом не записывай на замер. "
+                       "Не применяй инструменты среды или терминал, ответь только JSON.")
+        if settings.waha_url and pending_info:
+            from src.engine.visit_decisions import acceptance
+            from src.engine.measurement_service import get_active_measurement_for_chat
+            active = await get_active_measurement_for_chat(pg_pool, job.chat_id)
+            if active and active.get("pending_reschedule_at"):
+                prompt += f"\nДля согласия попроси прислать точно «{acceptance(active)}». Не меняй время сам."
         raw_llm = await call_llm(prompt)
         parsed = parse_actions(raw_llm)
 
@@ -849,7 +888,7 @@ async def _maintenance_loop(pg_pool, interval_seconds: int = 3600) -> None:
 
     while True:
         try:
-            closed = await auto_close_past_measurements(pg_pool)
+            closed = 0 if settings.manual_confirmation else await auto_close_past_measurements(pg_pool)
             if closed:
                 logger.info("measurements_auto_closed", extra={"count": closed})
             abandoned = await postgres.abandon_stale_order_drafts(pg_pool)
@@ -1187,7 +1226,7 @@ async def run_worker() -> None:
         asyncio.create_task(_manager_loop(pg_pool, redis_client, manager_whatsapp_sender)),
         asyncio.create_task(run_outbox_dispatcher(pg_pool)),
         asyncio.create_task(run_gemini_health_check()),
-        asyncio.create_task(_measurement_auto_confirm_loop(pg_pool, whatsapp_sender)),
+        *([] if settings.manual_confirmation else [asyncio.create_task(_measurement_auto_confirm_loop(pg_pool, whatsapp_sender))]),
         asyncio.create_task(_measurement_reminder_loop(pg_pool)),
         asyncio.create_task(_maintenance_loop(pg_pool)),
         asyncio.create_task(recover_stuck_jobs_periodic_loop(redis_client)),

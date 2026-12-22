@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+from pathlib import Path
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from src.api import portal
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -35,6 +38,16 @@ async def lifespan(app: FastAPI):
         await postgres.seed_default_materials(app.state.pg_pool)
     else:
         app.state.owns_pool = False
+    if settings.waha_url:
+        from src.db.redis_client import RedisClient
+
+        redis = RedisClient(settings.redis_url)
+        await redis.connect()
+        app.state.redis_client = redis
+        for phone in settings.manager_whatsapp_numbers_list:
+            await app.state.pg_pool.execute(
+                "INSERT INTO managers(phone_e164) VALUES($1) ON CONFLICT DO NOTHING", phone
+            )
     yield
     redis_client = getattr(app.state, "redis_client", None)
     if redis_client is not None:
@@ -58,6 +71,7 @@ def create_app() -> FastAPI:
             "Content-Type",
         ],
     )
+    app.include_router(portal.router)
     app.include_router(routes_auth.router)
     app.include_router(routes_orders.router)
     app.include_router(routes_clients.router)
@@ -78,6 +92,8 @@ def create_app() -> FastAPI:
         body, content_type = render_metrics()
         return Response(content=body, media_type=content_type)
 
+    if settings.waha_url and Path("mini-app/dist/index.html").is_file():
+        app.mount("/", StaticFiles(directory="mini-app/dist", html=True))
     return app
 
 

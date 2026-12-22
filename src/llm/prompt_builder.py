@@ -32,8 +32,8 @@ _PARAM_LABELS = {
     "width_a": "Ширина A основной/центральной стены (метры, 0.3–10.0)",
     "width_b": "Ширина B боковой стены; для П-образной это левая боковая (метры)",
     "width_c": "Ширина C правой боковой стены П-образной (метры)",
-    "glass_type": "Тип стекла (номер 1–4)",
-    "frame_color": "Цвет профиля (номер 1–5)",
+    "glass_type": "Тип стекла из каталога",
+    "frame_color": "Цвет профиля из каталога",
     "matting": "Матировка (нет / сплошная / полосы / рисунок)",
     "add_handle": "Нужна ли дверная ручка (true / false)",
     "rows": "Кол-во рядов (целое число)",
@@ -236,6 +236,7 @@ def build_prompt(
     available_slots: dict[str, list[str]] | None = None,
     conversation_memory: dict[str, Any] | None = None,
     pending_reschedule_info: dict[str, Any] | None = None,
+    catalog: str | None = None,
 ) -> str:
     profile_text = "Новый клиент — имя/телефон неизвестны."
     if client_profile:
@@ -303,7 +304,7 @@ state_patch обязателен в каждом ответе и должен с
 
 ═══ ДОСТУПНЫЕ МАТЕРИАЛЫ ═══
 
-{_materials_section()}
+{catalog if catalog is not None else _materials_section()}
 
 Доступные формы: Прямая, Г-образная (2 стены), П-образная (3 стены).
 Для Прямой формы: дверь в центральной секции (из 3-х) означает door_section=2, door_wall="front", handle_wall="front". Не используй параметры left/right/side.

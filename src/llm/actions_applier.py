@@ -94,6 +94,8 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
+    for key in ("_measurement_id", "_rendered_order_id"):
+        patch_collected.pop(key, None)
     merged_collected = {**current_collected, **patch_collected}
     requested_mode = pending_state_patch.get("mode")
     has_schedule_measurement = bool(actions.actions.get("schedule_measurement"))
@@ -244,6 +246,8 @@ async def apply_actions(
                             request_id=request_id,
                         )
                     await pricing_cache.reload(pg_pool)
+                    if getattr(settings, "waha_url", ""):
+                        pricing_cache.require_available(params.glass_type, params.frame_color)
                     render_result = await render_partition(params, request_id, settings)
                     price = calculate_price(
                         shape=normalized["shape"],
@@ -344,7 +348,9 @@ async def apply_actions(
             f"Адрес: {params.address or '—'}\n"
             f"Время: <b>{m_time}</b>\n"
             f"Замер: <code>#{m_id}</code>\n\n"
-            "Если не подтвердить и не отклонить за 15 минут, замер подтвердится автоматически."
+            + (f"Подтвердить или предложить другое время: {settings.mini_app_url}/#measurements"
+               if getattr(settings, "manual_confirmation", False)
+               else "Если не подтвердить и не отклонить за 15 минут, замер подтвердится автоматически.")
         )
         for manager_phone in getattr(settings, "manager_whatsapp_numbers_list", []):
             await postgres.insert_outbound_event(
@@ -376,6 +382,16 @@ async def apply_actions(
         if m_id is None:
             raise ValueError("Не нашёл активный замер для обновления — запишитесь сначала.")
 
+        if getattr(settings, "waha_url", ""):
+            own = await pg_pool.fetchrow(
+                "SELECT pending_reschedule_at FROM measurements WHERE id=$1 AND client_chat_id=$2 "
+                "AND status IN ('scheduled','confirmed')", m_id, chat_id,
+            )
+            if not own:
+                raise ValueError("Нет подходящего активного замера.")
+            if own["pending_reschedule_at"] and (params.time or params.date):
+                from src.engine.visit_decisions import acceptance
+                raise ValueError(f"Для согласия на перенос отправьте «{acceptance(dict(own, id=m_id))}».")
         # Update client profile if name/phone/address provided (mirror schedule_measurement).
         if any(x is not None for x in (params.client_name, params.phone, params.address)):
             await postgres.update_client(

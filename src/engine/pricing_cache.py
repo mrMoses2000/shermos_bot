@@ -249,12 +249,25 @@ class PricingCache:
         materials_rows = await postgres.get_materials(pool)
         self._prices = _default_prices()
         self._prices.update({row["id"]: row for row in prices_rows})
-        self._materials = _default_materials()
-        self._materials.update({row["id"]: row for row in materials_rows})
+        # A missing default may have been deliberately archived in the CMS.
+        self._materials = {row["id"]: row for row in materials_rows if not row.get("pending_codegen")}
         self._loaded_at = time.monotonic()
         logger.info(
             "pricing_cache_reloaded",
             extra={"prices": len(self._prices), "materials": len(self._materials)},
+        )
+
+    def require_available(self, glass, frame):
+        for key in (f"glass_{glass}", f"frame_{frame}"):
+            if key not in self._materials:
+                raise ValueError("Материал недоступен. Давайте выберем другой вариант.")
+
+    def catalog_text(self):
+        return "\n".join(
+            f"{kind}: " + ", ".join(
+                f"{key.split('_', 1)[1]} — {item['name']}" for key, item in self._materials.items()
+                if key.startswith(prefix)
+            ) for kind, prefix in [("Типы стекла", "glass_"), ("Цвета профиля", "frame_")]
         )
 
     def get_base_rate(self, partition_type: str, glass_type: str) -> float:

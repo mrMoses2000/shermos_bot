@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl
 
-from fastapi import Header, HTTPException, Depends
+from fastapi import Header, HTTPException, Request
 
 from src.config import settings
 
@@ -106,13 +106,29 @@ async def require_jwt_auth(
 
 
 async def require_auth(
+    request: Request = None,
     x_cms_admin_token: str = Header(default="", alias="X-CMS-Admin-Token"),
     authorization: str = Header(default="", alias="Authorization"),
 ) -> dict[str, Any]:
     # Try JWT first (new standard)
     if authorization:
         try:
-            return await require_jwt_auth(authorization)
+            user = await require_jwt_auth(authorization)
+            if settings.waha_url:
+                from src.db import postgres
+
+                phone = user["sub"]
+                if phone not in settings.manager_whatsapp_numbers_list:
+                    raise HTTPException(403, "Staff access required")
+                manager = await postgres.get_manager(request.app.state.pg_pool, phone)
+                if not manager or not manager["is_active"]:
+                    raise HTTPException(403, "Manager disabled")
+                request.state.user = {"phone": phone}
+                if phone not in settings.owner_numbers.split(",") and not request.url.path.startswith(
+                    ("/api/measurements", "/api/orders", "/api/health/")
+                ):
+                    raise HTTPException(403, "Только для владельца")
+            return user
         except HTTPException:
             if not x_cms_admin_token:
                 raise

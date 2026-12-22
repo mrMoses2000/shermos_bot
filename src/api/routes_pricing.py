@@ -1,5 +1,8 @@
 """Pricing and material API routes (incl. master-CMS lifecycle)."""
 
+from uuid import uuid4
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -14,7 +17,7 @@ router = APIRouter(prefix="/api/pricing", tags=["pricing"], dependencies=[Depend
 class PricePatch(BaseModel):
     name: str | None = None
     category: str | None = None
-    amount: float | None = None
+    amount: float | None = Field(default=None, ge=0, le=99999999, allow_inf_nan=False)
     currency: str | None = None
     metadata: dict | None = None
 
@@ -59,6 +62,24 @@ def _actor_phone(request: Request) -> str | None:
 @router.get("/prices")
 async def get_prices(pool=Depends(get_pool)):
     return {"items": await postgres.get_prices(pool)}
+
+
+class AddOn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    amount: float = Field(ge=0, le=99999999, allow_inf_nan=False)
+    unit: Literal["sqm", "piece"]
+
+
+@router.post("/prices")
+async def add_price(item: AddOn, pool=Depends(get_pool)):
+    if not item.name.strip():
+        raise HTTPException(422, "Введите название услуги")
+    return dict(await pool.fetchrow(
+        """INSERT INTO prices(id,name,category,amount,currency,metadata)
+           VALUES($1,$2,'addon',$3,'USD',$4) RETURNING *""",
+        "service_" + uuid4().hex, item.name.strip(), item.amount,
+        {"unit": item.unit, "manual": True},
+    ))
 
 
 @router.patch("/prices/{price_id}")

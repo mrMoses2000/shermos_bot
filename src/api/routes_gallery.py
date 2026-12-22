@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from src.api.auth import require_auth
+from src.api.portal import media
 from src.api.deps import get_pool
 from src.config import settings
 from src.db import postgres
@@ -211,6 +212,14 @@ async def upload_photos(
         added_photos.append(photo)
         
     return {"items": added_photos}
+
+@router.get("/photos/{photo_id}")
+async def read_photo(photo_id: str, pool=Depends(get_pool)):
+    photo = await postgres.get_gallery_photo(pool, photo_id)
+    if not photo:
+        raise HTTPException(404)
+    return media(settings.gallery_dir, Path(settings.gallery_dir) / photo["file_path"])
+
 
 @router.delete("/photos/{photo_id}")
 async def delete_photo(photo_id: str, pool=Depends(get_pool)):

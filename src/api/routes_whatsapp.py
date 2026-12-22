@@ -45,3 +45,21 @@ async def whatsapp_inbound(request: Request) -> dict:
     except Exception as exc:
         logger.exception("whatsapp_ingress_error", extra={"error": str(exc)})
         raise HTTPException(status_code=500, detail="ingress_failed") from exc
+
+
+@router.post("/internal/waha", include_in_schema=False)
+async def waha_inbound(request: Request):
+    from src.bot import waha
+
+    if not waha.valid_signature(await request.body(), request.headers.get("x-webhook-hmac", "")):
+        raise HTTPException(401, "unauthorized")
+    try:
+        payload = await waha.normalize(await request.json())
+    except ValueError as exc:
+        raise HTTPException(503, "retry later") from exc
+    if not payload:
+        return {"queued": False}
+    redis = await _get_redis_client(request)
+    async with request.app.state.pg_pool.acquire() as conn, conn.transaction():
+        # A failed Redis write must roll back dedup so WAHA can retry.
+        return await enqueue_whatsapp_inbound(conn, redis, payload)

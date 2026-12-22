@@ -234,7 +234,7 @@ function AddMaterialForm({
     setInfo("");
     try {
       const rgb = hexToRgbFloats(colorHex);
-      const result = await apiPost<{ _restored?: boolean; id: string; name: string }>(
+      const result = await apiPost<{ _restored?: boolean; pending_codegen?: boolean; id: string; name: string }>(
         "/api/pricing/materials",
         initData,
         {
@@ -251,7 +251,7 @@ function AddMaterialForm({
         );
       } else {
         setInfo(
-          `Материал создан (ID ${result.id}). Появится у клиентов после прогона codegen — см. список ниже.`
+          result.pending_codegen ? "Материал ждёт настройки визуализации." : "Материал доступен клиентам."
         );
       }
       setName("");
@@ -299,7 +299,7 @@ function AddMaterialForm({
           />
         </label>
         <label className="form-group">
-          <span className="form-label">Roughness</span>
+          <span className="form-label">Шероховатость</span>
           <input
             className="form-input"
             type="number"
@@ -310,8 +310,8 @@ function AddMaterialForm({
             onChange={(e) => setRoughness(e.target.value)}
           />
         </label>
-        <label className="form-group">
-          <span className="form-label">Множитель цены</span>
+        {kind === "frame" && <label className="form-group">
+          <span className="form-label">Коэффициент рамы (больше 1 включает наценку из прайса)</span>
           <input
             className="form-input"
             type="number"
@@ -320,7 +320,7 @@ function AddMaterialForm({
             value={priceModifier}
             onChange={(e) => setPriceModifier(e.target.value)}
           />
-        </label>
+        </label>}
       </div>
       {info ? <p className="info-banner">{info}</p> : null}
       <button className="btn btn-primary" type="submit" disabled={busy || !name.trim()}>

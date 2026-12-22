@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from src.api.auth import require_auth
 from src.api.deps import get_pool
 from src.config import settings
+from src.engine.visit_decisions import decide
 from src.db import postgres
 from src.engine.measurement_service import (
     get_available_slots,
@@ -34,7 +35,7 @@ async def list_measurements(
     items = await postgres.list_measurements(pool, upcoming_only=upcoming_only, limit=limit)
     if status:
         items = [m for m in items if m.get("status") == status]
-    return {"items": items}
+    return {"items": items, "timezone": settings.timezone}
 
 
 @router.get("/date/{date}")
@@ -69,7 +70,7 @@ async def change_measurement_status(
 ):
     """Change measurement status (confirm, reject, cancel, complete)."""
     try:
-        result = await update_measurement_status(
+        result = await _change(
             pool, measurement_id, body.status, reason=body.reason
         )
         return result
@@ -81,7 +82,7 @@ async def change_measurement_status(
 async def confirm_measurement(measurement_id: int, pool=Depends(get_pool)):
     """Shortcut to confirm a measurement."""
     try:
-        return await update_measurement_status(pool, measurement_id, "confirmed")
+        return await _change(pool, measurement_id, "confirmed")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -90,6 +91,24 @@ async def confirm_measurement(measurement_id: int, pool=Depends(get_pool)):
 async def complete_measurement(measurement_id: int, pool=Depends(get_pool)):
     """Mark measurement as completed (after the visit)."""
     try:
-        return await update_measurement_status(pool, measurement_id, "completed")
+        return await _change(pool, measurement_id, "completed")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+async def _change(pool, mid, status, reason=""):
+    if settings.waha_url:
+        return await decide(pool, mid, status, reason=reason)
+    return await update_measurement_status(pool, mid, status, reason=reason)
+
+
+class Proposal(BaseModel):
+    date: str
+    time: str
+
+
+@router.post("/{measurement_id}/proposal")
+async def proposal(measurement_id: int, body: Proposal, pool=Depends(get_pool)):
+    try:
+        return await decide(pool, measurement_id, "proposal", date=body.date, time=body.time)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { apiGet, type ApiAuth } from "../api/client";
+import { apiGet, apiPost, type ApiAuth } from "../api/client";
 import PriceTable, { type Material, type Price } from "../components/PriceTable";
 import Spinner from "../components/Spinner";
 
 export default function PricingEditor({ initData }: { initData: ApiAuth }) {
+  const [issue, setIssue] = useState("");
   const [prices, setPrices] = useState<Price[] | null>(null);
   const [materials, setMaterials] = useState<Material[] | null>(null);
 
@@ -39,6 +40,29 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
         <h2 className="section-title">Цены</h2>
         <p className="section-subtitle">Нажмите на число, чтобы изменить цену.</p>
       </div>
+      <details className="table-card" style={{padding:16}}>
+        <summary>Добавить услугу в прайс</summary>
+        <p className="section-subtitle">Дополнительные услуги согласуются отдельно. В автоматический расчёт они не входят.</p>
+        <form className="form-grid" onSubmit={async e => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const fields = new FormData(form);
+          try {
+            const item = await apiPost<Price>("/api/pricing/prices", initData, {
+              name: fields.get("name"), amount: Number(fields.get("amount")), unit: fields.get("unit")
+            });
+            setPrices(prev => [...(prev || []), item]);
+            setIssue("Услуга добавлена");
+            form.reset();
+          } catch { setIssue("Не удалось добавить услугу"); }
+        }}>
+          <input className="form-input" name="name" placeholder="Название услуги" maxLength={100} required />
+          <input className="form-input" type="number" name="amount" min="0" step="0.01" placeholder="Цена в USD" required />
+          <select className="form-select" name="unit"><option value="piece">За штуку</option><option value="sqm">За м²</option></select>
+          <button className="btn btn-primary">Добавить</button>
+        </form>
+        <p role="status">{issue}</p>
+      </details>
       <PriceTable
         initData={initData}
         materials={materials}

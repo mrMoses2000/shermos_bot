@@ -1137,3 +1137,14 @@ img {
   display: flex;
   justify-content: flex-end;
 }
+
+.visit-actions, .visit-actions form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.visit-actions summary, .table-card summary { cursor: pointer; font-weight: 600; }
+.visit-actions input { max-width: 100%; color-scheme: dark; }
+.measurement-card { overflow-wrap: anywhere; }

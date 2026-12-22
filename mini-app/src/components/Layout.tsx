@@ -10,10 +10,10 @@ const nav: Array<{ id: string; label: string }> = [
   { id: "pricing",      label: "Цены" },
   { id: "materials",    label: "Материалы" },
   { id: "settings",     label: "Настройки" },
-  { id: "status",       label: "Статус" },
 ];
 
 type Props = {
+  master?: boolean;
   page: string;
   onPageChange: (page: string) => void;
   onLogout?: () => void;
@@ -21,7 +21,7 @@ type Props = {
   children: ReactNode;
 };
 
-export default function Layout({ page, onPageChange, onLogout, showLogout = false, children }: Props) {
+export default function Layout({ master, page, onPageChange, onLogout, showLogout = false, children }: Props) {
   return (
     <div className="app-shell">
       <DotMatrixBackground />
@@ -38,7 +38,7 @@ export default function Layout({ page, onPageChange, onLogout, showLogout = fals
           ) : null}
         </div>
         <nav className="tabs" aria-label="Разделы CMS">
-          {nav.map((item) => (
+          {nav.filter(item => !master || ["orders","measurements"].includes(item.id)).map((item) => (
             <button
               key={item.id}
               className={`tab-button${item.id === page ? " is-active" : ""}`}

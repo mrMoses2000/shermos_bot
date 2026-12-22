@@ -49,6 +49,20 @@ async def health_bridges(
         "SELECT count(*) FROM outbound_events WHERE status='pending'"
     )
 
+    if settings.waha_url:
+        from src.bot import waha
+
+        try:
+            info = await waha.get("sessions/default")
+            connected = info["status"] == "WORKING" and waha.phone_of(
+                (info.get("me") or {}).get("id", "")
+            ) == settings.waha_phone
+            client = {"connected": connected, "state": info["status"], "role": "client"}
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError):
+            client = {"connected": False, "role": "client"}
+        return {"client": client, "manager": {**client, "role": "manager"},
+                "outbox": {"pending": outbox_pending}}
+
     async with aiohttp.ClientSession() as session:
         if manager_url_raw:
             manager_url = manager_url_raw.rstrip("/") + "/healthz"

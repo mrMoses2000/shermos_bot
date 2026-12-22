@@ -166,7 +166,7 @@ async def schedule_measurement(
         tz = ZoneInfo(timezone)
         conflict_time = conflict["scheduled_time"].astimezone(tz).strftime("%H:%M")
         raise ValueError(
-            f"Это время занято (замер в {conflict_time} для {conflict['client_name']}). "
+            f"Это время занято (замер в {conflict_time}). "
             f"Выберите другое время."
         )
 
@@ -265,7 +265,7 @@ async def update_measurement(
             tz = ZoneInfo(timezone)
             conflict_time = conflict["scheduled_time"].astimezone(tz).strftime("%H:%M")
             raise ValueError(
-                f"Это время занято (замер в {conflict_time} для {conflict['client_name']}). "
+                f"Это время занято (замер в {conflict_time}). "
                 f"Выберите другое время."
             )
 

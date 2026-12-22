@@ -46,6 +46,9 @@ def normalize_phone(phone: str) -> str:
 
 def _get_client_ip(request: Request) -> str:
     """Return the client IP, falling back to 'unknown' when behind a proxy without forwarded headers."""
+    # Only trusted tunnel traffic reaches this loopback deployment.
+    if settings.waha_url and request.headers.get("cf-connecting-ip"):
+        return request.headers["cf-connecting-ip"]
     host = request.client.host if request.client else None
     return host or "unknown"
 
@@ -75,7 +78,7 @@ async def send_otp(body: OtpRequest, request: Request, pool=Depends(get_pool)):
             )
 
     manager = await postgres.get_manager(pool, phone)
-    if not manager or not manager.get("is_active"):
+    if not manager or not manager.get("is_active") or (settings.waha_url and phone not in settings.manager_whatsapp_numbers_list):
         logger.info("otp_request_ignored_unknown_manager", extra={"phone": phone})
         return success_resp
 
@@ -156,10 +159,11 @@ async def verify_otp_route(body: OtpVerify, request: Request, response: Response
 
     await postgres.delete_otp(pool, phone)
     manager = await postgres.get_manager(pool, phone)
-    if not manager or not manager.get("is_active"):
+    if not manager or not manager.get("is_active") or (settings.waha_url and phone not in settings.manager_whatsapp_numbers_list):
         raise HTTPException(status_code=403, detail="Manager disabled")
 
-    user_data = {"sub": phone, "name": manager.get("name")}
+    role = "owner" if not settings.waha_url or phone in settings.owner_numbers.split(",") else "master"
+    user_data = {"sub": phone, "name": manager.get("name"), "role": role}
     access_token = create_access_token(user_data)
     refresh_token = create_refresh_token(user_data)
     csrf_token = secrets.token_urlsafe(32)
@@ -209,7 +213,7 @@ async def refresh_token_route(request: Request, response: Response):
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="Invalid token type")
 
-    user_data = {"sub": payload["sub"], "name": payload.get("name")}
+    user_data = {"sub": payload["sub"], "name": payload.get("name"), "role": payload.get("role")}
     access_token = create_access_token(user_data)
 
     # Rotate refresh token
