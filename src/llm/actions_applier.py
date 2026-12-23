@@ -381,6 +381,8 @@ async def apply_actions(
             wishes = changed_wishes(order, merged_collected, pricing_cache.materials)
             if wishes:
                 wishes = f"После 3D клиент выбрал другое: {wishes}. На картинке и в расчёте ещё прежний вариант."
+            from src.engine.visit_decisions import wish
+            wishes = " ".join(filter(None, (wishes, wish(actions.actions.get("tell_master")))))
         # Update client profile with provided contact info
         await postgres.update_client(
             pg_pool,

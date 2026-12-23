@@ -1,4 +1,5 @@
 """Atomic calendar decisions and their WhatsApp notifications."""
+import hashlib
 import re
 from datetime import datetime, UTC
 from zoneinfo import ZoneInfo
@@ -306,6 +307,33 @@ async def client_change(pool, chat_id, text):
             msg = f"Замер {fmt_day(visit['scheduled_time'])} отменил. Если понадобится другое время, напишите."
         await notify(conn, updated, msg)
         await postgres.insert_chat_message(conn, chat_id, "assistant", msg)
+    return True
+
+
+def wish(text):
+    """What the client asks the master to do, as one plain sentence without links or markup."""
+    text = " ".join(re.sub(r"https?://\S+|</?\w+>|[<>]", " ", str(text or "")).split())[:300].rstrip(" .")
+    return f"Клиент просит: {text[0].lower()}{text[1:]}." if text else ""
+
+
+async def tell_master(pool, chat_id, text):
+    """Add a wish of the client to the next visit and send it to the master. False when there is no visit."""
+    line, rows = wish(text), await _upcoming(pool, chat_id)
+    if not line or not rows:
+        return False
+    async with pool.acquire() as conn, conn.transaction():
+        visit = await _owned(conn, rows[0]["id"], chat_id)
+        if line in (visit["notes"] or ""):
+            return True
+        # updated_at stays: an address request that still waits for sending depends on it.
+        await conn.execute("UPDATE measurements SET notes=left(concat_ws(' ', nullif(notes,''), $2::text), 2000) WHERE id=$1",
+                           visit["id"], line)
+        for phone in settings.manager_whatsapp_numbers_list:
+            await postgres.insert_outbound_event(
+                conn, int(phone), f"{urgency(visit)}Замер №{visit['id']}, {fmt_local(visit['scheduled_time'])}, "
+                f"{visit['address']}. {line}", channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
+                idempotency_key=f"wish:{visit['id']}:{hashlib.sha256(line.encode()).hexdigest()[:16]}:{phone}",
+            )
     return True
 
 

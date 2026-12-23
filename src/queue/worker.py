@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 import aiohttp
@@ -598,6 +599,15 @@ async def _remember(pg_pool, job: Job, *replies: str) -> None:
         await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", reply)
 
 
+def _other_answers(parsed, job: Job) -> str:
+    """The notice about a booking is ready-made. Keep what the model answered to the rest of the message."""
+    if "?" not in without_quote(job.text) and not (parsed.actions or {}).get("tell_master"):
+        return ""
+    parts = re.split(r"(?<=[.!?])\s+", parsed.reply_text.strip())
+    parts = [part for part in parts if not re.search(r"запис|запиш|^(хорошо|отлично|договорились)[.!]?$", part.casefold())]
+    return "\n\n" + " ".join(parts) if parts else ""
+
+
 async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
     collected = state["collected_params"]
     return await postgres.upsert_conversation_state(
@@ -774,6 +784,11 @@ async def process_client_job(
                 parsed.actions = {}
             else:
                 await check_catalog_reply(pg_pool, catalog, parsed.actions)
+            if actions.get("tell_master") and not actions.get("schedule_measurement"):
+                from src.engine.visit_decisions import tell_master
+                if not await tell_master(pg_pool, job.chat_id, actions["tell_master"]):
+                    logger.warning("wish_without_visit", extra={"chat_id": job.chat_id})
+                    parsed.reply_text = "Запомнил, передам мастеру вместе с записью. На какой день вас записать?"
 
         # If LLM asked to render, kick off a watchdog task that warns the
         # user after `render_progress_notify_after_seconds` so the chat
@@ -817,7 +832,7 @@ async def process_client_job(
             else:
                 where = f", {visit['address']}" if visit.get("address") else ""
                 parsed.reply_text = (f"Записал вас на {day}{where}. Сейчас мастер проверит время, и я напишу, как только он "
-                                     "подтвердит. Если планы поменяются, просто скажите.")
+                                     "подтвердит. Если планы поменяются, просто скажите." + _other_answers(parsed, job))
         elif settings.waha_url and action_result.get("render_missing_params"):
             parsed.reply_text = ask_missing(action_result["render_missing_params"])
         if not reply_sent:

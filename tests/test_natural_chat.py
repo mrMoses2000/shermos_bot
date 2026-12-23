@@ -345,12 +345,15 @@ async def test_consent_in_other_words_books_and_tells_the_master_about_new_glass
 
     await postgres.insert_outbound_event(pool, CHAT, "Записать вас на замер?", channel="whatsapp",
                                          external_chat_id=str(CHAT))
-    chat.model.return_value = json.dumps({"reply_text": "Записываю", "actions": {**actions, "visit_agreed": True}})
-    await chat.handle(await chat.arrive("валяйте, жду"))
+    chat.model.return_value = json.dumps({"reply_text": "Записываю вас. Про образцы мастеру передал.", "actions": {
+        **actions, "visit_agreed": True, "tell_master": "Взять образцы серого стекла"}})
+    await chat.handle(await chat.arrive("валяйте, жду, и образцы пусть возьмёт"))
+    assert chat.sent[-1].endswith("просто скажите.\n\nПро образцы мастеру передал.")
     visit = await pool.fetchrow("SELECT status, notes FROM measurements")
     assert visit["status"] == "scheduled" and "стекло серое" in visit["notes"]
     told = await visits.last_said(pool, 70000000002, "manager")
     assert "Что: Раздвижная, 2 створки, 3 на 2,7 м" in told and "После 3D клиент выбрал другое: стекло серое" in told
+    assert "Клиент просит: взять образцы серого стекла." in told and "Клиент просит" in visit["notes"]
 
 
 @pytest.mark.integration
@@ -492,6 +495,27 @@ async def test_model_reads_the_whole_dialogue_and_our_notices(chat):
     prompt = chat.model.await_args.args[0]
     assert "Прошлое сообщение было" not in prompt
     assert prompt.index("Клиент: а сколько выходило в первый раз?") < prompt.index("Ты: Ответ")
+
+
+@pytest.mark.integration
+async def test_wish_of_the_client_reaches_the_master_once(chat):
+    pool, when = chat.pool, _workday(2)
+    chat.model.return_value = json.dumps({"reply_text": "Передал мастеру.", "actions": {
+        "tell_master": "Взять образцы <b>серого</b> стекла https://example.com"}})
+    await chat.handle(await chat.arrive("пусть мастер образцы возьмёт"))
+    assert await visits.last_said(pool, 70000000002, "manager") == "", "there is no visit yet"
+    assert chat.sent[-1].startswith("Запомнил, передам мастеру вместе с записью."), "it must not say that the master knows"
+
+    await pool.execute("INSERT INTO measurements(client_chat_id, scheduled_time, status, address, notes) "
+                       "VALUES ($1, $2, 'confirmed', 'Манаса 1', 'Стекло серое.')", CHAT, when)
+    for _ in range(2):
+        await chat.handle(await chat.arrive("пусть мастер образцы возьмёт"))
+    assert "tell_master" in chat.model.await_args.args[0]
+    assert await pool.fetchval("SELECT notes FROM measurements") == (
+        "Стекло серое. Клиент просит: взять образцы серого стекла.")
+    told = await pool.fetch("SELECT reply_text FROM outbound_events WHERE bot_type='manager'")
+    assert len(told) == 1 and "Манаса 1. Клиент просит: взять образцы" in told[0]["reply_text"]
+    assert chat.sent[-1] == "Передал мастеру."
 
 
 @pytest.mark.integration
