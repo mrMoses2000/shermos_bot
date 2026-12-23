@@ -53,9 +53,13 @@ def _number(value) -> str:
     return text.replace(",", " ").replace(".", ",")
 
 
-def quote_text(name: str, price: dict, link: str) -> str:
+VISIT_OFFER = "Если нравится, пришлём мастера на замер. Когда вам удобно?"
+
+
+def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER) -> str:
     """The message with a finished calculation: link, sum, what it consists of and one question."""
     details = price.get("details") or {}
+    name = name.replace("Стационарная", "Перегородка без двери")
     size = f"{name}, {_number(details['area_sq_m'])} м²." if details.get("area_sq_m") else f"{name}."
     if price.get("on_request") or price.get("total_price") is None:
         total = "Точную цену мастер назовёт после замера."
@@ -77,8 +81,7 @@ def quote_text(name: str, price: dict, link: str) -> str:
             total += f" Сюда входит: {', '.join(parts)}."
         if details.get("volume_discount"):
             total += f" Скидка за объём {_number(details['volume_discount'])} $ уже учтена."
-    return (f"Готово! Здесь 3D и похожие работы: {link}\n\n{size} {total}\n\n"
-            "Если нравится, пришлём мастера на замер. Когда вам удобно?")
+    return f"Готово! Здесь 3D и похожие работы: {link}\n\n{size} {total}\n\n{question}"
 
 
 async def due_followups(pool):

@@ -229,9 +229,11 @@ class WhatsAppSender:
             await self._waha_sign("stopTyping" if action == "paused" else "startTyping", chat_id)
         return {"ok": True}
 
-    async def mark_read(self, chat_id: int | str, message_id: str) -> None:
-        if settings.waha_url and message_id:
-            await self._waha_sign("sendSeen", chat_id, messageIds=[message_id])
+    async def mark_read(self, chat_id: int | str, *message_ids: str | None) -> None:
+        # WAHA refuses the whole request when one id has another format.
+        ids = [value for value in message_ids if value and value.startswith("false_")]
+        if settings.waha_url and ids:
+            await self._waha_sign("sendSeen", chat_id, messageIds=ids)
 
     async def _waha_sign(self, endpoint: str, chat_id: int | str, **extra) -> None:
         """These signs are a courtesy. A failure must never stop the answer."""

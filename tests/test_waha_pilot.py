@@ -132,7 +132,7 @@ async def test_waha_protocol(pilot, monkeypatch, tmp_path):
                 await sender.send_message("", 70000000008, "outside pilot")
             await sender.send_chat_action("", 70000000003)
             assert received[-1] == ("/api/startTyping", {"session": "default", "chatId": "70000000003@c.us"})
-            await sender.mark_read(70000000003, "false_7@lid_A")
+            await sender.mark_read(70000000003, "check-1", "false_7@lid_A", None)
             assert received[-1][0] == "/api/sendSeen" and received[-1][1]["messageIds"] == ["false_7@lid_A"]
             count = len(received)
             await sender.send_chat_action("", 70000000008)

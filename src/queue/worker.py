@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import aiohttp
 from typing import Any
@@ -41,7 +42,10 @@ CLIENT_DELAYED_QUEUE = "queue:delayed:incoming"
 MANAGER_QUEUE = "queue:manager"
 MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
 # Reading a client's picture comes on top of the usual answer. An unreadable answer is asked for twice.
-CLIENT_LOCK_TTL_SECONDS = max(360, 2 * settings.llm_timeout_seconds + 240) + LOOK_ATTEMPTS * LOOK_SECONDS
+# The answer is thought over again while the client keeps writing, but only during the first seconds.
+RETHINK_SECONDS = 60
+CLIENT_LOCK_TTL_SECONDS = (
+    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LOOK_ATTEMPTS * LOOK_SECONDS)
 
 
 def _lock_retry_delay(attempt: int) -> int:
@@ -259,7 +263,24 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
     return False
 
 
-async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_result: dict[str, Any]) -> str | None:
+def _quote_question(params: dict[str, Any]) -> str:
+    """The question under a finished calculation."""
+    from src.engine.business import VISIT_OFFER
+    from src.utils.datetime_format import fmt_day
+
+    if params.get("_measurement_id"):
+        return "Так подойдёт?"
+    try:
+        named = datetime.strptime(f"{params['measurement_date']} {params['measurement_time']}", "%Y-%m-%d %H:%M")
+    except (KeyError, ValueError):
+        return VISIT_OFFER
+    named = named.replace(tzinfo=ZoneInfo(settings.timezone))
+    return f"Записать вас на замер {fmt_day(named)}?" if named > datetime.now(named.tzinfo) else VISIT_OFFER
+
+
+async def _send_render_result(
+    job: Job, pg_pool, sender: WhatsAppSender, action_result: dict[str, Any], params: dict[str, Any] | None = None,
+) -> str | None:
     """Send the pictures and the price. Return the text for the dialogue history."""
     render_paths = action_result.get("render_paths")
     if not render_paths:
@@ -319,8 +340,9 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         from src.api.portal import order_link, views
 
         link = order_link(order["request_id"])
+        question = _quote_question(params or {})
         await send_and_record(
-            pg_pool, sender, "", job.chat_id, quote_text(name, price, link),
+            pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question),
             idempotency_key=f"quote:{order['request_id']}",
         )
         if settings.waha_send_images:
@@ -345,7 +367,7 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
             except Exception as exc:
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
         # The link opens the order without a login, so it does not go to the model.
-        return quote_text(name, price, "(ссылка на страницу заказа)")
+        return quote_text(name, price, "(ссылка на страницу заказа)", question)
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)
     else:
@@ -538,18 +560,17 @@ async def _handle_client_callback(job: Job, pg_pool, sender: WhatsAppSender) -> 
 
 async def _show_typing(sender: WhatsAppSender, job: Job) -> None:
     """WhatsApp hides «печатает…» after some seconds, so repeat it until the task is cancelled."""
-    await sender.mark_read(job.chat_id, job.external_message_id or "")
+    await sender.mark_read(job.chat_id, job.external_message_id)
     while True:
         await sender.send_chat_action("", job.chat_id)
         await asyncio.sleep(8)
 
 
-async def _join_following(job: Job, pg_pool) -> list[int]:
-    """Wait for the rest of the thought and add it to the message. Return the joined updates."""
+async def _join_following(job: Job, pg_pool, sender: WhatsAppSender, after: int) -> list[int]:
+    """Add what the client wrote after this update to the message. Return the joined updates."""
     if settings.message_pause_seconds <= 0 or job.msg_type not in ("text", "image"):
         return []
-    await asyncio.sleep(settings.message_pause_seconds)
-    following = await postgres.take_following_messages(pg_pool, job.chat_id, job.update_id)
+    following = await postgres.take_following_messages(pg_pool, job.chat_id, after)
     joined = []
     for message in following:
         if message["media_path"]:
@@ -558,7 +579,63 @@ async def _join_following(job: Job, pg_pool) -> list[int]:
             job.msg_type, job.media_path = "image", message["media_path"]
         job.text += "\n" + message["text"]
         joined.append(message["update_id"])
+    if joined:
+        await sender.mark_read(job.chat_id, *(message["external_message_id"] for message in following))
     return joined
+
+
+async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None):
+    """Ask the model for an answer. Return the dialogue state, the catalogue and the answer."""
+    state = await postgres.get_conversation_state(pg_pool, job.chat_id)
+    if settings.waha_url and state:
+        from src.engine.visit_decisions import last_said
+        collected = state.get("collected_params") or {}
+        quote = collected.get("_rendered_order_id")
+        if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id") and (
+                wants_visit(job.text, await last_said(pg_pool, job.chat_id))):
+            collected["_visit_consent"] = quote
+            state = await postgres.upsert_conversation_state(
+                pg_pool, job.chat_id, "scheduling", "measurement", collected
+            )
+    if picture:
+        state = await postgres.upsert_conversation_state(
+            pg_pool, job.chat_id, (state or {}).get("mode") or "collecting", (state or {}).get("step"),
+            {**((state or {}).get("collected_params") or {}), "_example": picture},
+        )
+    history = await postgres.get_chat_messages(pg_pool, job.chat_id, settings.max_context_messages)
+    memory = await _get_memory_best_effort(pg_pool, job.chat_id)
+
+    # Load available measurement slots for the next 3 days
+    available_slots = await _load_available_slots(pg_pool)
+
+    # Check for pending master reschedule proposal
+    pending_info = await _load_pending_reschedule(pg_pool, job.chat_id)
+
+    catalog = None
+    if settings.waha_url:
+        from src.llm.live_catalog import prepare_catalog
+        state, catalog = await prepare_catalog(pg_pool, job.chat_id, state)
+    if picture:
+        state = {**(state or {}), "new_example": True}
+    prompt = build_prompt(
+        job.text,
+        client,
+        state,
+        history,
+        available_slots=available_slots,
+        conversation_memory=memory,
+        pending_reschedule_info=None if settings.waha_url else pending_info,
+        **({"catalog": catalog} if catalog is not None else {}),
+    )
+    if settings.waha_url:
+        from src.engine.visit_decisions import prompt_notes
+        prompt += "\n\n" + whatsapp_rules(
+            state, job.chat_id, datetime.now(ZoneInfo(settings.timezone)), await prompt_notes(pg_pool, job.chat_id))
+    parsed = parse_actions(await call_llm(prompt))
+    if parsed is FALLBACK and settings.waha_url:
+        logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
+        parsed = parse_actions(await call_llm(prompt))
+    return state, catalog, parsed
 
 
 async def process_client_job(
@@ -592,7 +669,7 @@ async def process_client_job(
                 await sender.send_chat_action("", job.chat_id)
 
         if settings.waha_url:
-            from src.engine.visit_decisions import accept_proposal, as_command, client_change, last_said
+            from src.engine.visit_decisions import accept_proposal, as_command, client_change
             command = await as_command(pg_pool, job.chat_id, job.text)
             changed = await client_change(pg_pool, job.chat_id, command)
             if isinstance(changed, str):
@@ -602,7 +679,10 @@ async def process_client_job(
             if changed or await accept_proposal(pg_pool, job.chat_id, command):
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
-            joined = await _join_following(job, pg_pool)
+            # People split one thought into several messages. Wait a little for the rest of it.
+            if job.msg_type in ("text", "image"):
+                await asyncio.sleep(settings.message_pause_seconds)
+            joined = await _join_following(job, pg_pool, sender, job.update_id)
 
         if job.msg_type == "callback_query" and await _handle_client_callback(job, pg_pool, sender):
             await postgres.mark_update_status(pg_pool, job.update_id, "completed")
@@ -623,56 +703,20 @@ async def process_client_job(
         client = await postgres.get_client_by_chat_id(pg_pool, job.chat_id)
         if not client:
             client = await postgres.create_client(pg_pool, job.chat_id, first_name, username)
-        state = await postgres.get_conversation_state(pg_pool, job.chat_id)
-        if settings.waha_url and state:
-            collected = state.get("collected_params") or {}
-            quote = collected.get("_rendered_order_id")
-            if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id") and (
-                    wants_visit(job.text, await last_said(pg_pool, job.chat_id))):
-                collected["_visit_consent"] = quote
-                state = await postgres.upsert_conversation_state(
-                    pg_pool, job.chat_id, "scheduling", "measurement", collected
-                )
-        if picture:
-            state = await postgres.upsert_conversation_state(
-                pg_pool, job.chat_id, (state or {}).get("mode") or "collecting", (state or {}).get("step"),
-                {**((state or {}).get("collected_params") or {}), "_example": picture},
-            )
-        history = await postgres.get_chat_messages(pg_pool, job.chat_id, settings.max_context_messages)
-        memory = await _get_memory_best_effort(pg_pool, job.chat_id)
-
-        # Load available measurement slots for the next 3 days
-        available_slots = await _load_available_slots(pg_pool)
-
-        # Check for pending master reschedule proposal
-        pending_info = await _load_pending_reschedule(pg_pool, job.chat_id)
-
-        catalog = None
-        if settings.waha_url:
-            from src.llm.live_catalog import check_catalog_reply, prepare_catalog
-            state, catalog = await prepare_catalog(pg_pool, job.chat_id, state)
-        if picture:
-            state = {**(state or {}), "new_example": True}
-        prompt = build_prompt(
-            job.text,
-            client,
-            state,
-            history,
-            available_slots=available_slots,
-            conversation_memory=memory,
-            pending_reschedule_info=None if settings.waha_url else pending_info,
-            **({"catalog": catalog} if catalog is not None else {}),
-        )
-        if settings.waha_url:
-            from src.engine.visit_decisions import prompt_notes
-            prompt += "\n\n" + whatsapp_rules(
-                state, job.chat_id, datetime.now(ZoneInfo(settings.timezone)), await prompt_notes(pg_pool, job.chat_id))
-        parsed = parse_actions(await call_llm(prompt))
-        if parsed is FALLBACK and settings.waha_url:
-            logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
-            parsed = parse_actions(await call_llm(prompt))
+        thinking_since = time.monotonic()
+        while True:
+            state, catalog, parsed = await _think(job, pg_pool, client, picture)
+            if not settings.waha_url or time.monotonic() - thinking_since > RETHINK_SECONDS:
+                break
+            late = job.model_copy(update={"text": "", "msg_type": "text", "media_path": None})
+            if not (added := await _join_following(late, pg_pool, sender, joined[-1] if joined else job.update_id)):
+                break
+            joined += added
+            picture = await _read_example(late) or picture
+            job.text += "\n" + late.text.strip()
         if catalog is not None:
             from src.engine.visit_decisions import cancellation_help, request_address
+            from src.llm.live_catalog import check_catalog_reply
             actions = parsed.actions or {}
             if actions.get("cancel_order"):
                 instructions = await cancellation_help(pg_pool, job.chat_id)
@@ -737,7 +781,9 @@ async def process_client_job(
             parsed.reply_text = ask_missing(action_result["render_missing_params"])
         if not reply_sent:
             await send_and_record(pg_pool, sender, "", job.chat_id, parsed.reply_text)
-        quote_message = await _send_render_result(job, pg_pool, sender, action_result)
+        patch = (parsed.actions or {}).get("state_patch") or {}
+        known = {**((state or {}).get("collected_params") or {}), **(patch.get("collected_params") or {})}
+        quote_message = await _send_render_result(job, pg_pool, sender, action_result, known)
         await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
         await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", parsed.reply_text)
         if quote_message:

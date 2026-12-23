@@ -1199,7 +1199,9 @@ async def test_cancel_without_a_state_patch_also_clears_the_state(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_another_room_after_the_calculation_starts_with_empty_sizes(monkeypatch):
-    patch = {"place": "bathroom", "height": 2.0, "width_a": 3.0}
+    # Repeated old values go away. The client chooses them again for the new opening.
+    patch = {**{key: value for key, value in OLD_KITCHEN.items() if not key.startswith("_")},
+             "place": "bathroom", "height": 2.0}
     _mode, _step, params = await _saved_state(monkeypatch, OLD_KITCHEN, {
         "state_patch": {"mode": "collecting", "collected_params": patch}})
     assert params == {"place": "bathroom", "height": 2.0, "_rendered_order_id": "old", "_example": "photo.jpg"}

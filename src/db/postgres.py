@@ -216,7 +216,7 @@ async def take_following_messages(pool, chat_id: int, update_id: int) -> list[di
     """
     rows = await pool.fetch(
         """
-        SELECT e.telegram_update_id AS update_id, e.text, e.media_path,
+        SELECT e.telegram_update_id AS update_id, e.external_message_id, e.text, e.media_path,
                coalesce(e.raw_update->>'msg_type', 'text') AS msg_type
         FROM inbound_events e JOIN processed_updates p USING (telegram_update_id)
         WHERE e.chat_id=$1 AND p.status IN ('received', 'processing')

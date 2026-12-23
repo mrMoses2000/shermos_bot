@@ -34,9 +34,6 @@ from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 
-# Values that belong to one opening and never carry over to another one.
-_OPENING_FIELDS = ("height", "width_a", "width_b", "width_c", "door_width", "object_type")
-
 _MEASUREMENT_FIELD_MAP = {
     "measurement_date": "дату",
     "measurement_time": "время",
@@ -58,9 +55,9 @@ def _is_another_place(collected: dict, patch: dict) -> bool:
 
 
 def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = ()) -> tuple[dict, dict]:
-    """Forget the previous partition. The model often repeats old sizes in its patch, so those go too."""
+    """Forget the previous partition. The model often repeats the old values in its patch, so those go too."""
     fresh = {key: value for key, value in patch.items()
-             if key not in _OPENING_FIELDS or key not in collected or str(value) != str(collected[key])}
+             if key not in collected or str(value) != str(collected[key])}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 

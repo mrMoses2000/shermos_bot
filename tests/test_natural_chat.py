@@ -9,7 +9,7 @@ import pytest
 from src.config import settings
 from src.db import postgres
 from src.engine import visit_decisions as visits
-from src.engine.business import quote_text
+from src.engine.business import VISIT_OFFER, quote_text
 from src.engine.plain_words import ask_missing, says_no, says_yes, wants_visit
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
 from src.models import Job
@@ -27,7 +27,7 @@ def test_plain_yes_and_no(text, yes, no):
     assert (says_yes(text), says_no(text)) == (yes, no)
 
 
-OFFER = "Если нравится, пришлём мастера на замер. Когда вам удобно?"
+OFFER = VISIT_OFFER
 
 
 @pytest.mark.parametrize("text, asked, agreed", [
@@ -57,6 +57,17 @@ def test_quote_reads_like_a_message():
     assert "выходит 780 $.\n" in simple and "Сюда входит" not in simple and "сом" not in simple
     later = quote_text("Душевая", {"on_request": True, "total_price": None, "details": {"area_sq_m": 3.1}}, "")
     assert "цену мастер назовёт после замера" in later and "None" not in later
+
+
+def test_question_under_the_quote_knows_the_named_time():
+    day = datetime.now() + timedelta(days=2)
+    params = {"measurement_date": f"{day:%Y-%m-%d}", "measurement_time": "15:00"}
+    question = worker._quote_question(params)
+    assert re.fullmatch(rf"Записать вас на замер {day.day} \w+ в 15:00\?", question)
+    assert question in quote_text("Душевая", {"on_request": True}, "", question) and wants_visit("да", question)
+    for other in ({}, {**params, "measurement_date": "2020-01-01"}, {**params, "measurement_time": "после обеда"}):
+        assert worker._quote_question(other) == VISIT_OFFER
+    assert not wants_visit("да", worker._quote_question({**params, "_measurement_id": 1}))
 
 
 def test_missing_things_are_asked_one_at_a_time():
@@ -139,7 +150,8 @@ async def chat(reset_integration_db, pg_pool_integration, redis_client_integrati
         uid = next(counter)
         await postgres.mark_external_update_received(pool, "whatsapp", f"e{uid}", uid)
         await postgres.insert_inbound_event(pool, uid, CHAT, CHAT, text, {"msg_type": "text", **payload},
-                                            channel="whatsapp", media_path=payload.get("media_path"))
+                                            channel="whatsapp", external_message_id=f"e{uid}",
+                                            media_path=payload.get("media_path"))
         return Job(update_id=uid, chat_id=CHAT, user_id=CHAT, text=text, channel="whatsapp",
                    external_message_id=f"e{uid}", msg_type=payload.get("msg_type", "text"))
 
@@ -162,8 +174,26 @@ async def test_messages_sent_in_a_row_get_one_answer(chat):
     assert [await postgres.get_update_status(chat.pool, job.update_id) for job in jobs] == ["completed"] * 3
     for job in (command, late):
         assert await postgres.get_update_status(chat.pool, job.update_id) == "received"
-    chat.sender.mark_read.assert_awaited_with(CHAT, "e1")
+    assert [call.args[1:] for call in chat.sender.mark_read.await_args_list] == [("e1",), ("e2", "e3")]
     assert chat.sender.send_chat_action.await_args.kwargs == {"action": "paused"}
+
+
+@pytest.mark.integration
+async def test_message_sent_while_the_model_thinks_gets_into_the_answer(chat):
+    late = []
+
+    async def think(prompt):
+        if len(late) < 1:
+            late.append(await chat.arrive("3 на 2,7"))
+            return '{"reply_text": "Какой размер?", "actions": null}'
+        return '{"reply_text": "Подойдут две створки", "actions": null}'
+
+    chat.model.side_effect = think
+    first = await chat.arrive("нужна перегородка")
+    await chat.handle(first)
+    await chat.handle(late[0])
+    assert chat.sent == ["Подойдут две створки"] and chat.model.await_count == 2
+    assert "нужна перегородка\n3 на 2,7" in chat.model.await_args.args[0]
 
 
 @pytest.mark.integration
