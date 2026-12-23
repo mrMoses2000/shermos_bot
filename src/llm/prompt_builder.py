@@ -416,6 +416,7 @@ state_patch обязателен в каждом ответе и должен с
 
 def whatsapp_rules(
     state: dict[str, Any] | None, phone: int | str, now: datetime, visits: str = "", pause: str = "",
+    asked: str = "",
 ) -> str:
     """Rules of the live WhatsApp chat. They go last because they depend on the current moment."""
     params = ensure_json_object((state or {}).get("collected_params"))
@@ -423,6 +424,10 @@ def whatsapp_rules(
     if visits:
         visit = (visits + "\nНовый адрес передай в update_measurement: его согласует мастер. "
                  "Просьбу о другом времени тоже передай в update_measurement, дату и время вместе.")
+        if asked:
+            visit += (f"\nТы только что спросил «{asked}» Если последним сообщением клиент согласился, хоть и своими словами, "
+                      "добавь в actions \"answer_yes\": true и не задавай этот вопрос снова. Если он пишет о другом, "
+                      "просто ответь ему.")
     elif not quote:
         visit = ("Записать на замер можно только после 3D и цены, но не мучай этим клиента. Если он просит мастера раньше, сохрани "
                  "measurement_date, measurement_time, measurement_name и measurement_address, которые он назвал. Скажи, есть ли это время, "

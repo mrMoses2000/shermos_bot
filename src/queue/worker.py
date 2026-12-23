@@ -19,7 +19,7 @@ from src.bot.sender_common import send_and_record
 from src.config import settings
 from src.engine import order_stages, photo_jobs
 from src.engine.business import price_label, product_name, quote_text
-from src.engine.plain_words import ask_missing, may_agree, wants_visit
+from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
 from src.db import postgres
 from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
@@ -603,8 +603,11 @@ async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[st
         pg_pool, chat_id, "scheduling", "measurement", {**collected, "_visit_consent": collected["_rendered_order_id"]})
 
 
-async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None):
-    """Ask the model for an answer. Return the dialogue state, the catalogue and the answer."""
+async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None, asked: str = ""):
+    """Ask the model for an answer. Return the dialogue state, the catalogue and the answer.
+
+    ``asked`` is our question about a booked visit that the client answers now.
+    """
     state = await postgres.get_conversation_state(pg_pool, job.chat_id)
     if settings.waha_url and state:
         from src.engine.visit_decisions import last_said
@@ -654,7 +657,8 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
         from src.engine.visit_decisions import prompt_notes
         now = datetime.now(ZoneInfo(settings.timezone))
         prompt += "\n\n" + whatsapp_rules(
-            state, job.chat_id, now, await prompt_notes(pg_pool, job.chat_id), pause_note(history, now))
+            state, job.chat_id, now, await prompt_notes(pg_pool, job.chat_id), pause_note(history, now),
+            asked if may_mean_yes(without_quote(job.text)) else "")
     parsed = parse_actions(await call_llm(prompt))
     if parsed is FALLBACK and settings.waha_url:
         logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
@@ -679,7 +683,7 @@ async def process_client_job(
         return
 
     worker_jobs_in_flight.labels(queue="client").inc()
-    typing_task, joined = None, []
+    typing_task, joined, question = None, [], None
     try:
         existing_status = await postgres.get_update_status(pg_pool, job.update_id)
         if existing_status in ("completed", "failed"):
@@ -693,8 +697,9 @@ async def process_client_job(
                 await sender.send_chat_action("", job.chat_id)
 
         if settings.waha_url:
-            from src.engine.visit_decisions import accept_proposal, as_command, client_change
-            command = await as_command(pg_pool, job.chat_id, job.text, quoted(job.raw_update))
+            from src.engine.visit_decisions import accept_proposal, as_command, client_change, open_question
+            question = await open_question(pg_pool, job.chat_id, quoted(job.raw_update))
+            command = as_command(question, job.text)
             changed = await client_change(pg_pool, job.chat_id, command)
             if isinstance(changed, str):
                 await send_and_record(pg_pool, sender, "", job.chat_id, changed)
@@ -732,7 +737,7 @@ async def process_client_job(
             client = await postgres.create_client(pg_pool, job.chat_id, first_name, username)
         thinking_since = time.monotonic()
         while True:
-            state, catalog, parsed = await _think(job, pg_pool, client, picture)
+            state, catalog, parsed = await _think(job, pg_pool, client, picture, question["text"] if question else "")
             if not settings.waha_url or time.monotonic() - thinking_since > RETHINK_SECONDS:
                 break
             late = job.model_copy(update={"text": "", "msg_type": "text", "media_path": None})
@@ -741,6 +746,13 @@ async def process_client_job(
             joined += added
             picture = await _read_example(late) or picture
             job.text += "\n" + late.text.strip()
+        if question and (parsed.actions or {}).get("answer_yes") is True and may_mean_yes(without_quote(job.text)):
+            # The answer goes to the client as a notice, see visit_decisions.
+            if (await client_change(pg_pool, job.chat_id, question["yes"])
+                    or await accept_proposal(pg_pool, job.chat_id, question["yes"])):
+                await _remember(pg_pool, job)
+                await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                return
         if (state or {}).get("visit_offered") and (parsed.actions or {}).get("visit_agreed") is True:
             state = await _save_consent(pg_pool, job.chat_id, state)
         if catalog is not None:

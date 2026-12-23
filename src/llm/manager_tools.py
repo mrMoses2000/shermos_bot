@@ -120,7 +120,7 @@ async def confirm_measurement(pg_pool, args: dict[str, Any]) -> str:
         update_measurement_status = decide
     try:
         m = await update_measurement_status(
-            pg_pool, mid, "confirmed", reason="Подтверждён мастером",
+            pg_pool, mid, "confirmed", reason="" if settings.waha_url else "Подтверждён мастером",
         )
     except ValueError as exc:
         return f"Не удалось подтвердить замер #{mid}: {exc}"
@@ -137,7 +137,8 @@ async def cancel_measurement(pg_pool, args: dict[str, Any]) -> str:
     if settings.waha_url:
         update_measurement_status = decide
     try:
-        m = await update_measurement_status(pg_pool, mid, "cancelled", reason="Отменён мастером")
+        m = await update_measurement_status(
+            pg_pool, mid, "cancelled", reason="" if settings.waha_url else "Отменён мастером")
     except ValueError as exc:
         return f"Не удалось отменить замер #{mid}: {exc}"
     when = fmt_local(m["scheduled_time"])

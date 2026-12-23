@@ -8,7 +8,7 @@ import asyncpg
 from src.config import settings
 from src.db import postgres
 from src.engine import measurement_service as visits, visit_alerts
-from src.engine.plain_words import says_no, says_yes
+from src.engine.plain_words import agrees_to_time, says_no, says_yes
 from src.utils.datetime_format import fmt_day, fmt_local
 
 
@@ -45,27 +45,32 @@ async def last_said(pool, chat_id, role="client"):
     """, chat_id, role) or "").strip()
 
 
-async def as_command(pool, chat_id, text, quote=""):
-    """Turn a plain «да» or «нет» into the exact command for the question that the client has just read.
+async def open_question(pool, chat_id, quote=""):
+    """Our question about a booked visit that the client has just read, with the exact command for each answer.
 
     The question names the date and time. An answer to an outdated question therefore changes nothing.
     A client can answer an older message, then its text comes as the quote.
     """
-    yes, no = says_yes(text), says_no(text)
-    cancels = bool(re.fullmatch(r"(да,? )?(отмен\w+)( пожалуйста)?[.!]?", " ".join(text.casefold().split())))
-    if not (yes or no or cancels):
-        return text
     said = quote or await last_said(pool, chat_id)
     if not said.endswith("?"):
-        return text
+        return None
     for visit in await _upcoming(pool, chat_id):
-        if said.endswith(cancel_question(visit)) and (yes or cancels):
-            return cancellation(visit)
         if said.endswith(cancel_question(visit)):
-            return "нет"
-        if visit["pending_reschedule_at"] and said.endswith(move_question(visit)) and (yes or no):
-            return acceptance(visit) if yes else rejection(visit)
-    return text
+            return {"text": cancel_question(visit), "yes": cancellation(visit), "no": "нет", "time": None}
+        if visit["pending_reschedule_at"] and said.endswith(move_question(visit)):
+            return {"text": move_question(visit), "yes": acceptance(visit), "no": rejection(visit),
+                    "time": visit["pending_reschedule_at"].astimezone(ZoneInfo(settings.timezone))}
+    return None
+
+
+def as_command(question, text):
+    """Turn a plain «да» or «нет» into the exact command for the question from ``open_question``."""
+    if not question:
+        return text
+    if says_yes(text) or (agrees_to_time(text, question["time"]) if question["time"] else
+                          re.fullmatch(r"(ну )?(да,? )?(отмен\w+)( пожалуйста)?[.!]?", " ".join(text.casefold().split()))):
+        return question["yes"]
+    return question["no"] if says_no(text) else text
 
 
 async def _upcoming(pool, chat_id):
@@ -89,6 +94,12 @@ async def prompt_notes(pool, chat_id):
     return "\n".join(lines)
 
 
+def _sentence(reason):
+    """The master types the reason in a hurry: «в два не успею»."""
+    reason = reason.strip()
+    return reason[0].upper() + reason[1:] + ("" if reason[-1] in ".!?" else ".")
+
+
 async def decide(pool, mid, status, *, reason="", date=None, time=None):
     async with pool.acquire() as conn, conn.transaction():
         current = await conn.fetchrow("SELECT * FROM measurements WHERE id=$1 FOR UPDATE", mid)
@@ -103,7 +114,7 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
             )
             if visit["pending_reschedule_at"] == visit["scheduled_time"]:
                 raise ValueError("Выберите другое время.")
-            why = f" {reason.strip().rstrip('.')}." if reason.strip() else ""
+            why = f" {_sentence(reason)}" if reason.strip() else ""
             text = (f"Мастер предлагает приехать {fmt_day(visit['pending_reschedule_at'])}.{why} "
                     f"Если не подходит, пока остаётся {fmt_day(visit['scheduled_time'])}. {move_question(visit)}")
         else:
@@ -114,7 +125,7 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
             if status not in {"confirmed", "cancelled", "rejected", "completed"}:
                 raise ValueError("Недоступное действие.")
             visit = await visits.update_measurement_status(conn, mid, status, reason=reason)
-            day, why = fmt_day(visit["scheduled_time"]), f" {reason.strip()}" if reason.strip() else ""
+            day, why = fmt_day(visit["scheduled_time"]), f" {_sentence(reason)}" if reason.strip() else ""
             text = {"confirmed": f"Мастер подтвердил: приедет {day}.{why} Если что-то поменяется, просто напишите.",
                     "cancelled": f"Замер {day} отменён.{why} Если понадобится другое время, напишите.",
                     "rejected": f"К сожалению, {day} мастер приехать не сможет.{why} Подберём другое время?",

@@ -9,7 +9,7 @@ _YES = set("""да ага угу ок окей оке хорошо хорош д
 ооба макул болот жарайт жакты yes yep yeah ok okay sure fine""".split())
 _NO = set("нет неа не неудобно оставьте оставим оставь жок no nope".split())
 _FILLER = set("""все это мне нас нам время тогда вполне спасибо пожалуйста очень так и меня будет рахмат thanks
-please да""".split())
+please да ну тоже смогу сможем буду будем жду ждем""".split())
 _AFTER_NO = _FILLER | set("""надо нужно подходит могу смогу сможем удобно получится получается выйдет отменяйте
 отменяй отменить отменяем как есть было пусть прежнее старое лучше буду хочу устраивает к сожалению""".split())
 
@@ -48,6 +48,30 @@ def says_yes(text: str) -> bool:
     if not words:
         return bool(re.fullmatch(r"[\s+👍👌✅🏻-🏿!.]+", text)) and any(sign in text for sign in "+👍👌✅")
     return _short(text) and any(word in _YES for word in words) and all(word in _YES | _FILLER for word in words)
+
+
+_HOURS = ("двенадцать|двенадцати|час|два|двум|три|трем|четыре|четырем|пять|пяти|шесть|шести|семь|семи|восемь|восьми"
+          "|девять|девяти|десять|десяти|одиннадцать|одиннадцати").split("|")
+_WEEK = ("понедельник", "вторник", "сред[ау]", "четверг", "пятниц[ау]", "суббот[ау]", "воскресенье")
+
+
+def agrees_to_time(text: str, when) -> bool:
+    """«В 4 тоже нормально» after «Переносим на 26 декабря в 16:00?». Another hour or day is not a consent."""
+    hour = when.hour % 12
+    names = [str(when.hour), str(hour or 12)] + (["час"] if hour == 1 else _HOURS[:2] if not hour else _HOURS[2 * hour - 1:2 * hour + 1])
+    minutes = r"(?:[:.]00)?" if not when.minute else rf"[:.]{when.minute:02d}"
+    low = _low(text)
+    rest = re.sub(rf"\b{when.day} (?:числа|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b"
+                  rf"|\b(?:в |во )?{_WEEK[when.weekday()]}\b", " ", low)
+    rest, found = re.subn(rf"\b(?:в |к |на )?(?:{'|'.join(names)}){minutes}(?!\w|[:.]\d)(?: час(?:а|ов)?\b)?(?: дня\b| вечера\b| утра\b)?",
+                          " ", rest)
+    return says_yes(rest) or bool(found and _short(rest) and all(word in _YES | _FILLER for word in _words(rest)))
+
+
+def may_mean_yes(text: str) -> bool:
+    """Nothing here speaks against a consent, so the model may read one in any words."""
+    low = _NO_OBJECTION.sub("хорошо", _low(text))
+    return bool(low.strip()) and not re.search(r"\?|\b(не|нет|неа|жок|not|no|nope|позже|потом|подума\w+|сколько|зачем|почему)\b", low)
 
 
 def says_no(text: str) -> bool:

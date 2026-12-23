@@ -10,7 +10,7 @@ from src.config import settings
 from src.db import postgres
 from src.engine import visit_decisions as visits
 from src.engine.business import VISIT_OFFER, quote_text
-from src.engine.plain_words import ask_missing, may_agree, says_no, says_yes, wants_visit
+from src.engine.plain_words import agrees_to_time, ask_missing, may_agree, may_mean_yes, says_no, says_yes, wants_visit
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
 from src.models import Job
 from src.queue import worker
@@ -52,6 +52,31 @@ def test_consent_to_a_visit(text, asked, agreed):
 def test_model_may_read_a_consent_only_after_our_offer(text, asked, possible):
     assert not wants_visit(text, asked) or possible
     assert may_agree(text, asked) is possible
+
+
+@pytest.mark.parametrize("text, agrees", [
+    ("ну ок, в 4 тоже нормально", True), ("в 16:00 подходит", True), ("давайте в четыре", True), ("в 4", True),
+    ("да, в субботу в 16", True), ("26 декабря в 4 часа дня хорошо", True), ("к четырем норм", True),
+    ("в 4:30 подходит", False), ("давайте в 5", False), ("в 14 лучше", False), ("не в 4", False), ("в пятницу в 4", False),
+    ("27 декабря в 4", False), ("а в 4 точно?", False), ("давайте 25 в 4", False), ("завтра в 4", False),
+])
+def test_consent_that_names_the_proposed_time(text, agrees):
+    assert agrees_to_time(text, datetime(2026, 12, 26, 16, 0)) is agrees
+
+
+def test_proposed_time_with_minutes_and_around_noon():
+    assert agrees_to_time("в 12 хорошо", datetime(2026, 12, 26, 12, 0))
+    assert agrees_to_time("в час удобно", datetime(2026, 12, 26, 13, 0))
+    assert not agrees_to_time("в два удобно", datetime(2026, 12, 26, 13, 0))
+    assert agrees_to_time("в 4:30 ок", datetime(2026, 12, 26, 16, 30))
+    assert not agrees_to_time("в 4 ок", datetime(2026, 12, 26, 16, 30))
+
+
+@pytest.mark.parametrize("text, possible", [
+    ("валяйте, я как раз дома", True), ("не против", True), ("не смогу", False), ("подумаю", False), ("а почему?", False), ("", False),
+])
+def test_model_reads_a_consent_only_without_doubts(text, possible):
+    assert may_mean_yes(text) is possible
 
 
 def test_master_learns_what_changed_after_the_drawing():
@@ -129,7 +154,7 @@ async def test_yes_answers_only_the_question_on_the_screen(monkeypatch):
 
     async def answer(said, text):
         pool.fetchval.return_value = said
-        return await visits.as_command(pool, 88, text)
+        return visits.as_command(await visits.open_question(pool, 88), text)
 
     ask_cancel, ask_move = visits.cancel_question(visit), visits.move_question(visit)
     assert await answer("Жаль. " + ask_cancel, "да") == visits.cancellation(visit)
@@ -140,9 +165,8 @@ async def test_yes_answers_only_the_question_on_the_screen(monkeypatch):
     assert await answer(ask_move, "нет") == visits.rejection(visit)
     for said in ("Показать в 3D?", ask_cancel + " Напишите.", "Отменить замер 1 января в 10:00?", None):
         assert await answer(said, "да") == "да"
-    pool.fetchval.reset_mock()
-    assert await visits.as_command(pool, 88, "какая цена?") == "какая цена?"
-    pool.fetchval.assert_not_awaited()
+    assert await answer(ask_move, "какая цена?") == "какая цена?"
+    assert await answer(ask_cancel, "ну да, отменяйте") == visits.cancellation(visit)
 
 
 def test_master_prompt_knows_the_request_and_the_day():
@@ -325,6 +349,56 @@ async def test_consent_in_other_words_books_and_tells_the_master_about_new_glass
     assert visit["status"] == "scheduled" and "стекло серое" in visit["notes"]
     told = await visits.last_said(pool, 70000000002, "manager")
     assert "Что: Раздвижная, 2 створки, 3 на 2,7 м" in told and "После 3D клиент выбрал другое: стекло серое" in told
+
+
+@pytest.mark.integration
+async def test_client_reads_only_human_words_when_the_master_confirms_in_whatsapp(chat):
+    from src.llm.manager_tools import cancel_measurement, confirm_measurement
+
+    when = _workday(2)
+    mid = await chat.pool.fetchval("""
+        INSERT INTO measurements(client_chat_id, scheduled_time, status, address)
+        VALUES ($1,$2,'scheduled','Манаса 1') RETURNING id""", CHAT, when)
+    await confirm_measurement(chat.pool, {"measurement_id": mid})
+    assert await visits.last_said(chat.pool, CHAT) == (
+        f"Мастер подтвердил: приедет {visits.fmt_day(when)}. Если что-то поменяется, просто напишите.")
+    await cancel_measurement(chat.pool, {"measurement_id": mid})
+    assert await visits.last_said(chat.pool, CHAT) == (
+        f"Замер {visits.fmt_day(when)} отменён. Если понадобится другое время, напишите.")
+
+
+@pytest.mark.integration
+async def test_client_agrees_to_another_time_in_any_words(chat):
+    # 11:00 in Bishkek.
+    pool, new = chat.pool, _workday(3).replace(hour=5, minute=0, second=0, microsecond=0)
+
+    async def ask():
+        await pool.execute("TRUNCATE measurements CASCADE")
+        mid = await pool.fetchval("""
+            INSERT INTO measurements(client_chat_id, scheduled_time, status, address)
+            VALUES ($1,$2,'scheduled','Манаса 1') RETURNING id""", CHAT, new - timedelta(hours=2))
+        await visits.decide(pool, mid, "proposal", date=f"{new:%Y-%m-%d}", time="11:00", reason="в другое время не успеет")
+        assert "В другое время не успеет. Если" in await visits.last_said(pool, CHAT)
+
+    async def moved():
+        return await pool.fetchval("SELECT status='confirmed' AND scheduled_time=$1 FROM measurements", new)
+
+    await ask()
+    await chat.handle(await chat.arrive("ну ок, в 11 тоже нормально"))
+    assert await moved()
+    chat.model.assert_not_awaited()
+
+    await ask()
+    chat.model.return_value = json.dumps({"reply_text": "Переношу", "actions": {"answer_yes": True}})
+    await chat.handle(await chat.arrive("валяйте, я как раз дома"))
+    assert "Ты только что спросил «Переносим на" in chat.model.await_args.args[0]
+    assert await moved()
+    assert "Договорились, мастер приедет" in await visits.last_said(pool, CHAT)
+
+    await ask()
+    await chat.handle(await chat.arrive("подумаю пока"))
+    assert "Ты только что спросил" not in chat.model.await_args.args[0]
+    assert not await moved(), "a doubt is not a consent, whatever the model says"
 
 
 def _workday(days):
