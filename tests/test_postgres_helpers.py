@@ -79,7 +79,7 @@ async def test_conversation_and_messages_queries():
 
     state = await postgres.upsert_conversation_state(pool, 1, "idle", None, {})
     fetched = await postgres.get_conversation_state(pool, 1)
-    messages = await postgres.get_chat_messages(pool, 1, limit=1)
+    messages = await postgres.get_dialogue(pool, 1)
     await postgres.insert_chat_message(pool, 1, "user", "hi")
     await postgres.clear_chat_messages(pool, 1)
     pool.fetchrow_result = {"request_id": "draft-1", "chat_id": 1, "collected_params": '{"shape": "Прямая"}'}

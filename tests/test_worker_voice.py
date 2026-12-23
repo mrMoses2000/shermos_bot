@@ -235,7 +235,7 @@ async def test_process_client_job_transcribes_voice_then_runs_llm(monkeypatch):
     async def get_conversation_state(*_a, **_kw):
         return None
 
-    async def get_chat_messages(*_a, **_kw):
+    async def get_dialogue(*_a, **_kw):
         return []
 
     async def insert_chat_message(*_a, **_kw):
@@ -244,7 +244,7 @@ async def test_process_client_job_transcribes_voice_then_runs_llm(monkeypatch):
     monkeypatch.setattr(worker.postgres, "get_client_by_chat_id", get_client_by_chat_id)
     monkeypatch.setattr(worker.postgres, "create_client", create_client)
     monkeypatch.setattr(worker.postgres, "get_conversation_state", get_conversation_state)
-    monkeypatch.setattr(worker.postgres, "get_chat_messages", get_chat_messages)
+    monkeypatch.setattr(worker.postgres, "get_dialogue", get_dialogue)
     monkeypatch.setattr(worker.postgres, "insert_chat_message", insert_chat_message)
 
     async def load_slots(*_a, **_kw):

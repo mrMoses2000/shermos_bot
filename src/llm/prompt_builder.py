@@ -17,12 +17,10 @@ from datetime import datetime
 from typing import Any
 
 from src.engine.fsm import format_summary, get_missing_params
+from src.llm.dialogue import WEEKDAYS, transcript
 from src.llm.tools_schema import get_tools_schema
 from src.utils.config_manager import config
 from src.utils.json_tools import ensure_json_object
-
-_HISTORY_LIMIT = 10
-_HISTORY_MESSAGE_MAX_CHARS = 400
 
 # Human-readable labels for render parameters
 _PARAM_LABELS = {
@@ -45,13 +43,6 @@ _PARAM_LABELS = {
     "handle_side": "Сторона ручки (inside / outside / both — внутри / снаружи / с обеих сторон)",
     "handle_position": "Положение ручки ВНУТРИ секции (Лево / Центр / Право)",
 }
-
-
-def _compact_history_text(text: Any) -> str:
-    value = str(text or "").strip()
-    if len(value) <= _HISTORY_MESSAGE_MAX_CHARS:
-        return value
-    return value[:_HISTORY_MESSAGE_MAX_CHARS].rstrip() + "\n…"
 
 
 def _materials_section() -> str:
@@ -98,9 +89,6 @@ def _missing_params_section(state: dict[str, Any]) -> str:
         label = _PARAM_LABELS.get(key, key)
         lines.append(f"  - {label}")
     return "\n".join(lines)
-
-
-WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
 
 def _weekday(date: str) -> str:
@@ -171,55 +159,6 @@ def _measurement_section(state: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _memory_section(memory: dict[str, Any] | None) -> str:
-    if not memory:
-        return "Память диалога пока не накоплена."
-    facts = ensure_json_object(memory.get("facts_json", {}))
-    summary = str(memory.get("summary_text") or "").strip()
-    parts = []
-    if facts:
-        fact_lines = []
-        design_keys = (
-            "place",
-            "system",
-            "on_bath",
-            "corner_entry",
-            "matting_style",
-            "shape",
-            "shape_side",
-            "height",
-            "width_a",
-            "width_b",
-            "width_c",
-            "partition_type",
-            "glass_type",
-            "frame_color",
-            "matting",
-            "add_handle",
-            "handle_wall",
-            "handle_sections",
-        )
-        design = {key: facts[key] for key in design_keys if key in facts}
-        if design:
-            fact_lines.append(
-                "- параметры: "
-                + ", ".join(f"{key}={value}" for key, value in design.items())
-            )
-        if facts.get("current_order_request_id"):
-            fact_lines.append(f"- текущий заказ: {facts['current_order_request_id']}")
-        if facts.get("current_order_status"):
-            fact_lines.append(f"- статус заказа: {facts['current_order_status']}")
-        profile = ensure_json_object(facts.get("client_profile", {}))
-        if profile:
-            profile_text = ", ".join(f"{key}: {value}" for key, value in profile.items())
-            fact_lines.append(f"- профиль клиента: {profile_text}")
-        if fact_lines:
-            parts.append("Структурные факты памяти:\n" + "\n".join(fact_lines))
-    if summary:
-        parts.append("Краткая выдержка старого диалога:\n" + summary)
-    return "\n\n".join(parts) if parts else "Память диалога пока не накоплена."
-
-
 def _order_context_section(state: dict[str, Any]) -> str:
     collected = ensure_json_object(state.get("collected_params", {}))
     rendered_order_id = str(collected.get("_rendered_order_id") or "").strip()
@@ -274,6 +213,7 @@ def build_prompt(
     conversation_memory: dict[str, Any] | None = None,
     pending_reschedule_info: dict[str, Any] | None = None,
     catalog: str | None = None,
+    past: str = "",
 ) -> str:
     profile_text = "Новый клиент — имя/телефон неизвестны."
     if client_profile:
@@ -284,10 +224,10 @@ def build_prompt(
 
     state = conversation_state or {"mode": "idle", "step": None, "collected_params": {}}
     state["collected_params"] = ensure_json_object(state.get("collected_params", {}))
-    history_lines = []
-    for message in chat_messages[-_HISTORY_LIMIT:]:
-        role = "Клиент" if message.get("role") == "user" else "Ассистент"
-        history_lines.append(f"{role}: {_compact_history_text(message.get('text', ''))}")
+    earlier, latest = transcript(chat_messages)
+    summary = str((conversation_memory or {}).get("summary_text") or "").strip()
+    if summary:
+        earlier = f"Самое начало, коротко:\n{summary}\n\n{earlier}".strip()
 
     return f"""Ты отвечаешь клиентам компании «Мир Стекла» в мессенджере. Компания в Бишкеке делает стеклянные перегородки, душевые и стекло для офисов.
 Твоя задача: помочь человеку выбрать, показать его вариант в 3D с ценой и договориться о замере.
@@ -322,6 +262,21 @@ def build_prompt(
 Ты: Рисую, буквально минуту.
 Клиент: дороговато
 Ты: Понимаю. Можно убрать дверь или взять две створки вместо трёх, выйдет заметно дешевле. Посчитать?
+
+═══ КАК ТЫ ПОМНИШЬ КЛИЕНТА ═══
+
+В конце этого текста вся ваша переписка из базы, с датами, и список прошлых расчётов. Ты вёл её сам и всё помнишь, как хороший менеджер.
+- Перед ответом прочти всю переписку. Опирайся в первую очередь на последние сообщения: если клиент передумал, верно то, что он сказал позже.
+- Не спрашивай то, что он уже говорил: имя, адрес, размеры, куда ставим, что понравилось. Если это было давно и могло измениться, уточни одной фразой: «Размеры те же, 3 на 2,7?»
+- Запоминай сказанное между делом: дети, собака, ремонт, бюджет, сомнения, вкус жены, спешка. Учитывай это в совете и напомни к месту, один раз: «Вы говорили, что в квартире маленький ребёнок, поэтому…»
+- «Как в прошлый раз», «первый вариант», «та, что подешевле», «вторая на фото» ищи в переписке и в списке расчётов. Нашёл — назови одной фразой и действуй. Не нашёл или подходят два варианта — честно спроси, какой.
+- Если спрашивают, что было раньше, ответь точно: что считали, размер, сумма, дата. Сумму старого расчёта называй как прошлую: «тогда выходило…».
+- Если клиент раньше задал вопрос и не получил ответа, ответь сам и напомни, о чём речь: «Вы ещё про гарантию спрашивали…»
+- Свой вопрос, на который клиент не ответил, не вставляй в каждое сообщение. Ответь на то, что он пишет сейчас, а к вопросу вернись позже и другими словами. На «спасибо, ок» не спрашивай ничего.
+- Не пересказывай историю без просьбы, не говори «в истории вижу», «по моим данным», «в базе». Просто знай.
+- Если в переписке этого не было, не придумывай, что помнишь.
+- Строка «[Клиент отвечает на сообщение «…»]» значит, что он нажал «Ответить» на это сообщение: его слова относятся к нему.
+- Картинки, которые ты отправлял, записаны в переписке в квадратных скобках с номерами. Сам скобки в ответе не пиши.
 
 ЯЗЫК ОТВЕТА: отвечай на том же языке, на котором написано последнее сообщение клиента: русский, кыргызский или английский. Если клиент перешёл на другой язык, перейди и ты. На кыргызском и английском пиши так же просто и коротко.
 
@@ -434,28 +389,34 @@ state_patch обязателен в каждом ответе и должен с
 
 {_missing_params_section(state)}
 
-═══ ПАМЯТЬ ДИАЛОГА ═══
-
-{_memory_section(conversation_memory)}
-
 ═══ ПРОФИЛЬ КЛИЕНТА ═══
 
 {profile_text}
+
+═══ ЧТО ЭТОТ КЛИЕНТ УЖЕ СЧИТАЛ И КУДА ЗАПИСЫВАЛСЯ ═══
+
+{past or "Пока ничего."}
 
 ═══ ДОСТУПНЫЕ СЛОТЫ ДЛЯ ЗАМЕРА ═══
 
 {_slots_section(available_slots)}
 {_pending_reschedule_section(pending_reschedule_info)}
-═══ ИСТОРИЯ ДИАЛОГА (последние сообщения) ═══
+═══ РАНЬШЕ В ЭТОЙ ПЕРЕПИСКЕ ═══
 
-{chr(10).join(history_lines) if history_lines else "(Новый диалог — поприветствуй клиента!)"}
+{earlier or "Всё, что было, ниже."}
+
+═══ ПОСЛЕДНИЕ СООБЩЕНИЯ (они главнее) ═══
+
+{latest or "(Новый диалог — поприветствуй клиента!)"}
 
 ═══ СООБЩЕНИЕ КЛИЕНТА ═══
 
 {user_message}""".strip()
 
 
-def whatsapp_rules(state: dict[str, Any] | None, phone: int | str, now: datetime, visits: str = "") -> str:
+def whatsapp_rules(
+    state: dict[str, Any] | None, phone: int | str, now: datetime, visits: str = "", pause: str = "",
+) -> str:
     """Rules of the live WhatsApp chat. They go last because they depend on the current moment."""
     params = ensure_json_object((state or {}).get("collected_params"))
     quote = params.get("_rendered_order_id")
@@ -476,7 +437,7 @@ def whatsapp_rules(state: dict[str, Any] | None, phone: int | str, now: datetime
     return f"""═══ СЕЙЧАС ═══
 
 {WEEKDAYS[now.weekday()]}, {now:%Y-%m-%d %H:%M}, Бишкек. Клиент пишет в WhatsApp: текст, фото, ссылки на посты Instagram. Голосовые ты не слышишь, попроси написать словами.
-{visit}
+{pause + chr(10) if pause else ""}{visit}
 Не сообщай сам о записи, переносе, отмене или новом адресе как о сделанном: об этом клиент получает отдельное сообщение.
 Не пиши ссылок. Не выдумывай цен. Используй только доступные коды материалов.
 Не применяй инструменты среды или терминал, ответь только JSON. Ещё раз про тон: коротко, просто, один вопрос, без списков."""

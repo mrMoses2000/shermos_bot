@@ -39,7 +39,8 @@ class Settings(BaseSettings):
 
     bot_language: str = "ru"
     send_typing_indicator: bool = True
-    max_context_messages: int = 20
+    # The model reads the whole dialogue. Only what does not fit here is shortened to a summary.
+    dialogue_window_chars: int = 24000
     # People often send one thought in several messages. Wait for the rest and answer once.
     message_pause_seconds: float = 4
     render_cache_ttl_seconds: int = 3600
@@ -85,7 +86,7 @@ class Settings(BaseSettings):
     transcription_timeout_seconds: int = 180
 
     gemini_health_check_seconds: int = 1800
-    memory_summary_max_chars: int = 900
+    memory_summary_max_chars: int = 3000
 
     log_level: str = "INFO"
     log_format: str = "json"

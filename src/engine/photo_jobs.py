@@ -93,6 +93,7 @@ async def send_next(pool, sender) -> bool:
         try:
             await sender.send_photo("", order["chat_id"], order["path"], caption=CAPTION)
             status = "sent"
+            await postgres.insert_chat_message(pool, order["chat_id"], "assistant", f"[Картинка: вид в интерьере] {CAPTION}")
         except Exception as exc:
             status, error = "ready" if row["send_attempts"] < MAX_ATTEMPTS else "failed", type(exc).__name__
             logger.warning("photo_send_failed", extra={"request_id": row["request_id"], "error_type": error})

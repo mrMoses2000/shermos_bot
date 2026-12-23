@@ -51,9 +51,11 @@ async def test_refresh_conversation_memory_summarizes_old_messages(monkeypatch):
     calls = []
     memory = {"summary_text": "", "facts_json": {}, "summarized_until_message_id": 0}
     messages = [
-        {"id": idx, "role": "user" if idx % 2 else "assistant", "text": f"message {idx}"}
-        for idx in range(1, 11)
+        {"id": idx, "role": "user" if idx % 2 else "assistant", "text": f"message {idx}."}
+        for idx in range(1, 21)
     ]
+    # The dialogue has outgrown the window of 100 characters.
+    monkeypatch.setattr(conversation_memory.settings, "dialogue_window_chars", 100)
 
     async def fake_get_memory(_pool, chat_id):
         return memory
@@ -88,10 +90,20 @@ async def test_refresh_conversation_memory_summarizes_old_messages(monkeypatch):
 
     updated = await conversation_memory.refresh_conversation_memory_if_needed(object(), 123)
 
-    assert updated["summarized_until_message_id"] == 6
+    assert updated["summarized_until_message_id"] == 8
     assert calls[0][2]["shape"] == "Прямая"
-    assert "message 1" in calls[0][1]
-    assert "message 7" not in calls[0][1]
+    assert "message 1." in calls[0][1] and "message 8." in calls[0][1]
+    assert "message 9." not in calls[0][1]
+
+
+def test_dialogue_that_fits_is_never_shortened():
+    messages = [{"id": idx, "role": "user", "text": "x" * 100} for idx in range(240)]
+    assert conversation_memory._overflow(messages) == []
+    longer = messages + [{"id": 240, "role": "user", "text": "x"}]
+    assert [m["id"] for m in conversation_memory._overflow(longer)] == list(range(121))
+    # One huge message must not push out the last turns.
+    assert len(messages[-20:]) - len(conversation_memory._overflow(
+        messages[-20:-1] + [{"id": 1, "text": "x" * 30_000}])) == conversation_memory.KEEP_RECENT_MESSAGES
 
 
 # ---------------------------------------------------------------------------

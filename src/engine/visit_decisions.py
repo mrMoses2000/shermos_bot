@@ -45,16 +45,17 @@ async def last_said(pool, chat_id, role="client"):
     """, chat_id, role) or "").strip()
 
 
-async def as_command(pool, chat_id, text):
+async def as_command(pool, chat_id, text, quote=""):
     """Turn a plain «да» or «нет» into the exact command for the question that the client has just read.
 
     The question names the date and time. An answer to an outdated question therefore changes nothing.
+    A client can answer an older message, then its text comes as the quote.
     """
     yes, no = says_yes(text), says_no(text)
     cancels = bool(re.fullmatch(r"(да,? )?(отмен\w+)( пожалуйста)?[.!]?", " ".join(text.casefold().split())))
     if not (yes or no or cancels):
         return text
-    said = await last_said(pool, chat_id)
+    said = quote or await last_said(pool, chat_id)
     if not said.endswith("?"):
         return text
     for visit in await _upcoming(pool, chat_id):

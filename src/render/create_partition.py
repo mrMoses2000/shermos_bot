@@ -1058,16 +1058,20 @@ def generate_from_params(user_params, system_config=None):
     is_complex_shape = current_shape in ['Г-образная', 'П-образная', 'Пятиугольная']
 
     if is_complex_shape:
-        print(f"\n[ИНФО] Генерация 4 ракурсов для {current_shape.lower()} формы...")
+        print(f"\n[ИНФО] Генерация ракурсов для {current_shape.lower()} формы...")
         angles = [0, 90, 180, 270]
         base_angle = -45  # Базовый угол для красивого вида в 3/4
-        if os.environ.get("RENDER_PROFILE") == "catalog" and current_shape in ("Г-образная", "Пятиугольная"):
-            # View the outside corner first, so neither wall conceals the other.
-            base_angle = -45 if user_params.get("shape_side") == "left" else 45
+        if os.environ.get("RENDER_PROFILE") == "catalog":
+            # The catalogue draws a room, so the camera stays inside it. Seen through a wall, the background falls apart.
+            angles = [0, 60, 90]
+            if current_shape in ("Г-образная", "Пятиугольная"):
+                # View the outside corner first, so neither wall conceals the other.
+                base_angle = -45 if user_params.get("shape_side") == "left" else 45
+                angles = [0, 25, 335]
         output_files = []
         for i, angle_offset in enumerate(angles):
             current_angle = base_angle + angle_offset
-            print(f"[ИНФО] Рендеринг ракурса {i+1}/4 (угол: {int(current_angle)}°)...")
+            print(f"[ИНФО] Рендеринг ракурса {i+1}/{len(angles)} (угол: {int(current_angle)}°)...")
             image_data = render_scene(frame, glass, user_params, handle, y_rotation_deg=current_angle, system_config=system_config)
             filename = f"partition_render_hq_{angle_offset}deg.png"
             output_path = os.path.join(output_dir, filename)

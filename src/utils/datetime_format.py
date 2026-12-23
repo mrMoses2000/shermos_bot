@@ -18,10 +18,15 @@ from src.config import settings
 _MONTHS = ("января февраля марта апреля мая июня июля августа сентября октября ноября декабря").split()
 
 
+def fmt_date(dt: datetime, *, time: bool = False) -> str:
+    """«24 декабря» or «24 декабря в 10:00»."""
+    day, month, clock = fmt_local(dt, "%d %m %H:%M").split()
+    return f"{int(day)} {_MONTHS[int(month) - 1]}" + (f" в {clock}" if time else "")
+
+
 def fmt_day(dt: datetime) -> str:
     """The way people write it in a chat: «24 декабря в 10:00»."""
-    day, month, time = fmt_local(dt, "%d %m %H:%M").split()
-    return f"{int(day)} {_MONTHS[int(month) - 1]} в {time}"
+    return fmt_date(dt, time=True)
 
 
 def fmt_local(dt: datetime | None, fmt: str = "%d.%m %H:%M") -> str:

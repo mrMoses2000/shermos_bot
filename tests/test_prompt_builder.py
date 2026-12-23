@@ -131,19 +131,16 @@ def test_build_prompt_instructs_to_mirror_client_language():
     assert "английский" in prompt
 
 
-def test_build_prompt_compacts_long_history():
-    messages = [
-        {"role": "user", "text": f"старое {idx}"}
-        for idx in range(12)
-    ]
+def test_build_prompt_keeps_the_whole_dialogue_and_puts_the_latest_messages_last():
+    messages = [{"role": "user", "text": f"старое {idx}"} for idx in range(40)]
     messages.append({"role": "assistant", "text": "x" * 900})
 
     prompt = build_prompt("продолжи", None, None, messages)
 
-    assert "старое 0" not in prompt
-    assert "старое 9" in prompt
-    assert "x" * 401 not in prompt
-    assert "…" in prompt
+    assert "Клиент: старое 0\n" in prompt
+    earlier, latest = prompt.index("РАНЬШЕ В ЭТОЙ ПЕРЕПИСКЕ"), prompt.index("ПОСЛЕДНИЕ СООБЩЕНИЯ (они главнее)")
+    assert earlier < prompt.index("старое 28\n") < latest < prompt.index("старое 29\n") < prompt.index("x" * 700)
+    assert "x" * 701 not in prompt and "…" in prompt
 
 
 def test_build_prompt_includes_conversation_memory():
@@ -152,16 +149,12 @@ def test_build_prompt_includes_conversation_memory():
         None,
         {"mode": "collecting", "step": "materials", "collected_params": {"shape": "Г-образная"}},
         [{"role": "user", "text": "последнее"}],
-        conversation_memory={
-            "summary_text": "Клиент ранее просил начать новый расчет.",
-            "facts_json": {"glass_type": "3", "frame_color": "2"},
-        },
+        conversation_memory={"summary_text": "Клиент ранее просил начать новый расчет.", "facts_json": {}},
+        past="1. 22 декабря: Раздвижная",
     )
 
-    assert "ПАМЯТЬ ДИАЛОГА" in prompt
-    assert "Клиент ранее просил начать новый расчет" in prompt
-    assert "glass_type=3" in prompt
-    assert "последнее" in prompt
+    assert prompt.index("1. 22 декабря: Раздвижная") < prompt.index("Клиент ранее просил начать новый расчет")
+    assert prompt.index("Клиент ранее просил начать новый расчет") < prompt.index("Клиент: последнее")
 
 
 def test_build_prompt_warns_not_to_rerender_existing_order():

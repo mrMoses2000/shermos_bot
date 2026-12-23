@@ -62,6 +62,14 @@ async def picture(media: dict) -> str | None:
         return None
 
 
+def _quote(msg: dict) -> str:
+    """What the client answers with «Ответить». A picture is known by its caption."""
+    quote = msg.get("replyTo")
+    if not isinstance(quote, dict):
+        return ""
+    return str(quote.get("body") or ("картинка" if quote.get("hasMedia") else "")).strip()[:1000]
+
+
 async def normalize(event: dict) -> dict | None:
     if event.get("event") != "message" or event.get("session") != "default":
         return None
@@ -99,5 +107,6 @@ async def normalize(event: dict) -> dict | None:
     return {
         "external_id": str(msg["id"]), "text": body[:6000], "phone_e164": phone,
         "jid": jid, "bridge_role": role,
+        **({"reply_to": quote} if (quote := _quote(msg)) else {}),
         **({"msg_type": "image", "media_path": name, "media_mime": "image/jpeg"} if name else {}),
     }

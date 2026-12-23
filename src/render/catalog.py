@@ -115,10 +115,12 @@ def _shadow_mask(frame, width, depth):
     mask = Image.new("L", (1536, 1024))
     draw = ImageDraw.Draw(mask)
     x, y, z = frame.vertices.T
-    elevation = y - y.min()
+    # Soft light: the shadow stays next to the base. A long one would be cut by the walls and leave dark spots on the floor.
+    low = (y - y.min())[frame.faces].min(axis=1) < 0.4
+    elevation = np.minimum(y - y.min(), 0.4)
     points = np.column_stack(((0.5 + (x - 0.58 * elevation) / width) * mask.width,
                               (0.5 - (z - 0.34 * elevation) / depth) * mask.height))
-    for triangle in points[frame.faces]:
+    for triangle in points[frame.faces[low]]:
         draw.polygon(triangle.ravel().tolist(), fill=255)
     radius = max(1, 0.018 * mask.width / width)
     return (np.asarray(mask.filter(ImageFilter.GaussianBlur(radius)), dtype=np.float32) * 0.14

@@ -307,5 +307,102 @@ async def test_drawing_is_announced_before_the_picture(chat, monkeypatch):
     chat.model.return_value = '{"reply_text": "Рисую, минуту.", "actions": {"render_partition": {"shape": "Прямая"}}}'
     await chat.handle(await chat.arrive("показывайте"))
     assert order == ["Рисую, минуту."] and len(chat.sent) == 2 and "https://x/o/secret" in chat.sent[1]
-    history = [row["text"] for row in await postgres.get_chat_messages(chat.pool, CHAT)]
+    history = [row["text"] for row in await postgres.get_dialogue(chat.pool, CHAT)]
     assert any("780 $" in text for text in history) and not any("secret" in text for text in history)
+
+
+# --- The bot remembers the whole dialogue -------------------------------------------------
+
+
+@pytest.mark.integration
+async def test_model_reads_the_whole_dialogue_and_our_notices(chat):
+    pool, start = chat.pool, datetime.now(UTC) - timedelta(days=3)
+    await postgres.create_order(pool, request_id="q", chat_id=CHAT, render_paths={},
+                                details_json={"shape": "Прямая", "partition_type": "sliding_2", "width_a": 3, "height": 2.7},
+                                price={"total_price": 1142.1, "currency": "USD"})
+    for number in range(30):
+        role = "assistant" if number % 2 else "user"
+        await postgres.insert_chat_message(pool, CHAT, role, f"реплика {number}.", start + timedelta(minutes=number))
+    notice = await postgres.insert_outbound_event(pool, CHAT, "Мастер приедет во вторник", channel="whatsapp",
+                                                  external_chat_id=str(CHAT), idempotency_key="visit:1:x")
+    repeated = await postgres.insert_outbound_event(pool, CHAT, "реплика 29.", channel="whatsapp",
+                                                    external_chat_id=str(CHAT))
+    link = await postgres.insert_outbound_event(pool, CHAT, "https://x/o/secret", channel="whatsapp",
+                                                external_chat_id=str(CHAT), idempotency_key="quote:q")
+    await pool.execute("UPDATE outbound_events SET created_at=$1 WHERE id = ANY($2::bigint[])",
+                       start + timedelta(minutes=29, seconds=5), [notice, repeated, link])
+    staff = await postgres.insert_outbound_event(pool, CHAT, "только для мастера", bot_type="manager", channel="whatsapp",
+                                                 external_chat_id=str(CHAT))
+    assert staff
+
+    await chat.handle(await chat.arrive("а сколько выходило в первый раз?"))
+    prompt = chat.model.await_args.args[0]
+    earlier, latest = prompt.index("РАНЬШЕ В ЭТОЙ ПЕРЕПИСКЕ"), prompt.index("ПОСЛЕДНИЕ СООБЩЕНИЯ (они главнее)")
+    assert earlier < prompt.index("Клиент: реплика 0.") < latest < prompt.index("Ты: реплика 29.")
+    assert prompt.index("Ты: реплика 29.") < prompt.index("Ты: Мастер приедет во вторник")
+    assert prompt.count("реплика 29.") == 1 and "secret" not in prompt and "только для мастера" not in prompt
+    assert "Раздвижная" in prompt and "3 на 2,7 м" in prompt and "1142.1 USD" in prompt
+    assert "Прошлое сообщение было 3 дн. назад" in prompt
+
+    await chat.handle(await chat.arrive("спасибо"))
+    prompt = chat.model.await_args.args[0]
+    assert "Прошлое сообщение было" not in prompt
+    assert prompt.index("Клиент: а сколько выходило в первый раз?") < prompt.index("Ты: Ответ")
+
+
+@pytest.mark.integration
+async def test_yes_to_an_older_question_is_understood_by_its_quote(chat):
+    pool = chat.pool
+    when = _workday(2).replace(hour=4, minute=0, second=0, microsecond=0)
+    await pool.execute("INSERT INTO measurements(client_chat_id, scheduled_time, status, address) "
+                       "VALUES ($1, $2, 'confirmed', 'Манаса 1')", CHAT, when)
+    await chat.handle(await chat.arrive("хочу отменить замер"))
+    question = chat.sent[-1]
+    assert question.startswith("Отменить замер")
+    await chat.handle(await chat.arrive("а сколько ждать заказ?"))
+    assert chat.sent[-1] == "Ответ"
+
+    job = await chat.arrive("да")
+    job.raw_update = {"reply_to": question}
+    await chat.handle(job)
+    assert await pool.fetchval("SELECT status FROM measurements") == "cancelled"
+    said = [row["text"] for row in await postgres.get_dialogue(pool, CHAT)]
+    assert "да" in said and any("отменил" in text for text in said)
+
+
+@pytest.mark.integration
+async def test_quoted_message_reaches_the_model(chat):
+    first = await chat.arrive("вот эта нравится")
+    first.raw_update = {"reply_to": "Душевая с полосами\nhttps://x/o/secret"}
+    await chat.arrive("и такая", reply_to="Душевая без двери")
+    await chat.handle(first)
+    prompt = chat.model.await_args.args[0]
+    assert "[Клиент отвечает на сообщение «Душевая с полосами (ссылка на страницу заказа)»]\nвот эта нравится" in prompt
+    assert "[Клиент отвечает на сообщение «Душевая без двери»]\nи такая" in prompt
+
+
+@pytest.mark.integration
+async def test_message_that_broke_the_bot_is_not_forgotten(chat):
+    chat.model.side_effect = RuntimeError("нет связи")
+    await chat.handle(await chat.arrive("стена 3 на 2,7"))
+    assert "сломалось" in chat.sent[-1]
+    said = await postgres.get_dialogue(chat.pool, CHAT)
+    assert [row["role"] for row in said] == ["user", "assistant"] and said[0]["text"] == "стена 3 на 2,7"
+
+
+def test_transcript_and_pause():
+    from zoneinfo import ZoneInfo
+
+    from src.llm.dialogue import clean, pause_note, transcript, with_quote, without_quote
+
+    zone = ZoneInfo("Asia/Bishkek")
+    now = datetime(2026, 12, 23, 13, 0, tzinfo=zone)
+    talk = [{"role": "user", "text": "<b>привет</b>", "created_at": now - timedelta(days=1)},
+            {"role": "assistant", "text": "x < 3 https://x/o/abc?k=1", "created_at": now}]
+    assert transcript(talk) == ("", "— 22 декабря, вторник —\n13:00 Клиент: привет\n— 23 декабря, среда —\n"
+                                    "13:00 Ты: x < 3 (ссылка на страницу заказа)")
+    assert pause_note(talk, now) == pause_note([], now) == ""
+    assert "вчера" in pause_note(talk[:1], now) and "5 дн. назад" in pause_note(talk[1:], now + timedelta(days=5))
+    assert "несколько часов назад" in pause_note(talk[1:], now + timedelta(hours=9))
+    assert without_quote(with_quote("да", "Отменить «замер»?\nДа?")) == "да"
+    assert clean("а" * 2000).endswith(" …")

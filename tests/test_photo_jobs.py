@@ -69,6 +69,8 @@ async def test_picture_reaches_the_order_and_the_client_once(shop):
     assert not await photo_jobs.send_next(shop.pool, sender)
     sender.send_photo.assert_awaited_once()
     assert sender.send_photo.await_args.args[1] == CHAT
+    # The client may write «а на этой картинке…», so the bot has to know about it.
+    assert "[Картинка: вид в интерьере]" in (await postgres.get_dialogue(shop.pool, CHAT))[-1]["text"]
 
 
 async def test_late_answer_of_a_replaced_worker_is_refused(shop):

@@ -83,7 +83,7 @@ def test_glass_drawn_after_opaque_background():
 
 
 @pytest.mark.parametrize("side,angle", [("left", -45), ("right", 45)])
-def test_first_view_shows_both_sides(monkeypatch, tmp_path, side, angle):
+def test_first_view_shows_both_sides_and_the_others_stay_in_the_room(monkeypatch, tmp_path, side, angle):
     def render(*args, y_rotation_deg, **kwargs):
         angles.append(y_rotation_deg)
         return np.zeros((8, 8, 3), dtype=np.uint8)
@@ -93,7 +93,7 @@ def test_first_view_shows_both_sides(monkeypatch, tmp_path, side, angle):
     monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr("src.render.create_partition.render_scene", render)
     generate_from_params(dict(shape="Г-образная", shape_side=side, width_a=3, width_b=1, height=2))
-    assert angles == [angle + offset for offset in (0, 90, 180, 270)]
+    assert angles == [angle + offset for offset in (0, 25, 335)]
 
 
 @pytest.mark.parametrize("shape,side", [("Прямая", None), ("Г-образная", "left"), ("Г-образная", "right"), ("П-образная", None)])

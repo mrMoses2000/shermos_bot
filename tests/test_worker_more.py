@@ -308,7 +308,7 @@ async def test_process_client_job_surfaces_validation_error(monkeypatch):
     async def fake_get_state(_pool, chat_id):
         return {"mode": "scheduling", "step": "ask_time", "collected_params": {}}
 
-    async def fake_get_history(_pool, chat_id, limit):
+    async def fake_get_history(_pool, chat_id, after=0):
         return []
 
     async def fake_insert_chat_message(_pool, chat_id, role, text):
@@ -330,7 +330,7 @@ async def test_process_client_job_surfaces_validation_error(monkeypatch):
     monkeypatch.setattr(worker.postgres, "mark_update_status", fake_mark_status)
     monkeypatch.setattr(worker.postgres, "get_client_by_chat_id", fake_get_client)
     monkeypatch.setattr(worker.postgres, "get_conversation_state", fake_get_state)
-    monkeypatch.setattr(worker.postgres, "get_chat_messages", fake_get_history)
+    monkeypatch.setattr(worker.postgres, "get_dialogue", fake_get_history)
     monkeypatch.setattr(worker.postgres, "insert_chat_message", fake_insert_chat_message)
     monkeypatch.setattr(worker.postgres, "insert_outbound_event", fake_insert_outbound)
     monkeypatch.setattr(worker.postgres, "mark_outbound_sent", fake_mark_sent)
@@ -374,7 +374,7 @@ async def test_process_client_job_timeout_keeps_user_message_in_history(monkeypa
     async def fake_get_state(_pool, chat_id):
         return {"mode": "collecting", "step": "asking_materials", "collected_params": {}}
 
-    async def fake_get_history(_pool, chat_id, limit):
+    async def fake_get_history(_pool, chat_id, after=0):
         return []
 
     async def fake_insert_chat_message(_pool, chat_id, role, text):
@@ -396,7 +396,7 @@ async def test_process_client_job_timeout_keeps_user_message_in_history(monkeypa
     monkeypatch.setattr(worker.postgres, "mark_update_status", fake_mark_status)
     monkeypatch.setattr(worker.postgres, "get_client_by_chat_id", fake_get_client)
     monkeypatch.setattr(worker.postgres, "get_conversation_state", fake_get_state)
-    monkeypatch.setattr(worker.postgres, "get_chat_messages", fake_get_history)
+    monkeypatch.setattr(worker.postgres, "get_dialogue", fake_get_history)
     monkeypatch.setattr(worker.postgres, "insert_chat_message", fake_insert_chat_message)
     monkeypatch.setattr(worker.postgres, "insert_outbound_event", fake_insert_outbound)
     monkeypatch.setattr(worker.postgres, "mark_outbound_sent", fake_mark_sent)

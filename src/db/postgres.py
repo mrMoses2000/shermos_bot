@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 from uuid import uuid4
@@ -217,6 +218,7 @@ async def take_following_messages(pool, chat_id: int, update_id: int) -> list[di
     rows = await pool.fetch(
         """
         SELECT e.telegram_update_id AS update_id, e.external_message_id, e.text, e.media_path,
+               e.raw_update->>'reply_to' AS reply_to,
                coalesce(e.raw_update->>'msg_type', 'text') AS msg_type
         FROM inbound_events e JOIN processed_updates p USING (telegram_update_id)
         WHERE e.chat_id=$1 AND p.status IN ('received', 'processing')
@@ -458,7 +460,12 @@ async def upsert_conversation_state(
     return _row_to_dict(row, object_fields=("collected_params",)) or {}
 
 
-async def insert_chat_message(pool, chat_id: int, role: str, text: str) -> int:
+async def insert_chat_message(pool, chat_id: int, role: str, text: str, created_at: datetime | None = None) -> int:
+    if created_at:
+        return await pool.fetchval(
+            "INSERT INTO chat_messages (chat_id, role, text, created_at) VALUES ($1, $2, $3, least($4, now())) RETURNING id",
+            chat_id, role, text, created_at,
+        )
     return await pool.fetchval(
         "INSERT INTO chat_messages (chat_id, role, text) VALUES ($1, $2, $3) RETURNING id",
         chat_id,
@@ -467,23 +474,42 @@ async def insert_chat_message(pool, chat_id: int, role: str, text: str) -> int:
     )
 
 
-async def get_chat_messages(pool, chat_id: int, limit: int = 20) -> list[dict[str, Any]]:
+async def get_dialogue(pool, chat_id: int, after_message_id: int = 0) -> list[dict[str, Any]]:
+    """Everything that the client and the company wrote to each other after this message, oldest first.
+
+    Notices about visits and reminders are sent outside the dialogue, so they come from the sent messages.
+    """
     rows = await pool.fetch(
         """
-        SELECT *
-        FROM (
-            SELECT *
-            FROM chat_messages
-            WHERE chat_id=$1
-            ORDER BY created_at DESC
-            LIMIT $2
-        ) recent
-        ORDER BY created_at ASC
+        WITH said AS (
+            SELECT id, role, text, created_at FROM chat_messages WHERE chat_id=$1 AND id > $2
+        )
+        SELECT role, text, created_at FROM (
+            SELECT id, role, text, created_at FROM said
+            UNION ALL
+            SELECT 0, 'assistant', o.reply_text, o.created_at FROM outbound_events o
+            WHERE o.chat_id=$1 AND o.bot_type='client' AND o.status IN ('pending', 'sent')
+              AND o.created_at >= (SELECT min(created_at) FROM said)
+              -- The dialogue keeps the text of a quote without its private link.
+              AND coalesce(o.idempotency_key, '') NOT LIKE 'quote:%'
+              AND NOT EXISTS (
+                  SELECT FROM chat_messages m WHERE m.chat_id=$1 AND m.role='assistant' AND m.text=o.reply_text
+                    AND m.created_at BETWEEN o.created_at - interval '15 minutes' AND o.created_at + interval '15 minutes')
+        ) everything ORDER BY created_at, id
         """,
         chat_id,
-        limit,
+        after_message_id,
     )
     return _rows_to_dicts(rows)
+
+
+async def get_client_past(pool, chat_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The latest calculations and visits of this client, oldest first."""
+    orders = await pool.fetch(
+        "SELECT created_at, status, details_json, price FROM orders WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 8", chat_id)
+    visits = await pool.fetch(
+        "SELECT scheduled_time, status FROM measurements WHERE client_chat_id=$1 ORDER BY id DESC LIMIT 5", chat_id)
+    return _rows_to_dicts(reversed(orders), object_fields=("details_json", "price")), _rows_to_dicts(reversed(visits))
 
 
 async def clear_chat_messages(pool, chat_id: int) -> None:

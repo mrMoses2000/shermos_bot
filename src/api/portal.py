@@ -47,7 +47,10 @@ def views(order):
         return ["photo", *views({**order, "render_paths": {k: v for k, v in paths.items() if k != "photo"}})]
     if order["details_json"].get("shape") == "Прямая":
         return [v for v in ("0deg", "30deg") if v in paths] or list(paths)[:1]
-    return sorted(paths, key=lambda k: int(k[:-3]) if k[:-3].isdigit() else 0)
+    # Orders made before 23 December 2026 also have pictures taken through a wall of the room.
+    broken = {"180deg", "270deg"} | (set() if order["details_json"].get("shape") == "П-образная" else {"90deg"})
+    keys = sorted(paths, key=lambda k: int(k[:-3]) if k[:-3].isdigit() else 0)
+    return [key for key in keys if key not in broken] or keys[:1]
 
 
 def _inside(root, name) -> Path:

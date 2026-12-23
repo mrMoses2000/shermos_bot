@@ -25,6 +25,7 @@ from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
 from src.llm.actions_parser import FALLBACK, parse_actions
 from src.llm.conversation_memory import refresh_conversation_memory_if_needed
+from src.llm.dialogue import past, pause_note, quoted, with_quote, without_quote
 from src.llm.executor import call_llm
 from src.llm.health_check import run_gemini_health_check
 from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
@@ -345,11 +346,13 @@ async def _send_render_result(
             pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question),
             idempotency_key=f"quote:{order['request_id']}",
         )
+        pictures = []
         if settings.waha_send_images:
             from src.api.portal import examples
             async def send_image(path, caption):
                 try:
                     await sender.send_photo("", job.chat_id, path, caption=caption)
+                    pictures.append(f"{len(pictures) + 1}) {caption}")
                 except Exception as exc:
                     logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
 
@@ -367,7 +370,9 @@ async def _send_render_result(
             except Exception as exc:
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
         # The link opens the order without a login, so it does not go to the model.
-        return quote_text(name, price, "(ссылка на страницу заказа)", question)
+        # The captions let the client say «как на второй картинке».
+        return quote_text(name, price, "(ссылка на страницу заказа)", question) + (
+            f"\n[Следом отправлены картинки: {'; '.join(pictures)}]" if pictures else "")
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)
     else:
@@ -577,11 +582,19 @@ async def _join_following(job: Job, pg_pool, sender: WhatsAppSender, after: int)
             if job.msg_type == "image":
                 break
             job.msg_type, job.media_path = "image", message["media_path"]
-        job.text += "\n" + message["text"]
+        job.text += "\n" + with_quote(message["text"], message.get("reply_to") or "")
         joined.append(message["update_id"])
     if joined:
         await sender.mark_read(job.chat_id, *(message["external_message_id"] for message in following))
     return joined
+
+
+async def _remember(pg_pool, job: Job, *replies: str) -> None:
+    """Save the turn. The client's line keeps the time when it arrived, so notices sent meanwhile stay in order."""
+    when = {"created_at": job.received_at} if settings.waha_url else {}
+    await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text, **when)
+    for reply in replies:
+        await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", reply)
 
 
 async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None):
@@ -592,7 +605,7 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
         collected = state.get("collected_params") or {}
         quote = collected.get("_rendered_order_id")
         if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id") and (
-                wants_visit(job.text, await last_said(pg_pool, job.chat_id))):
+                wants_visit(without_quote(job.text), quoted(job.raw_update) or await last_said(pg_pool, job.chat_id))):
             collected["_visit_consent"] = quote
             state = await postgres.upsert_conversation_state(
                 pg_pool, job.chat_id, "scheduling", "measurement", collected
@@ -602,8 +615,9 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
             pg_pool, job.chat_id, (state or {}).get("mode") or "collecting", (state or {}).get("step"),
             {**((state or {}).get("collected_params") or {}), "_example": picture},
         )
-    history = await postgres.get_chat_messages(pg_pool, job.chat_id, settings.max_context_messages)
     memory = await _get_memory_best_effort(pg_pool, job.chat_id)
+    history = await postgres.get_dialogue(
+        pg_pool, job.chat_id, int((memory or {}).get("summarized_until_message_id") or 0))
 
     # Load available measurement slots for the next 3 days
     available_slots = await _load_available_slots(pg_pool)
@@ -625,12 +639,13 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
         available_slots=available_slots,
         conversation_memory=memory,
         pending_reschedule_info=None if settings.waha_url else pending_info,
-        **({"catalog": catalog} if catalog is not None else {}),
+        **({"catalog": catalog, "past": await past(pg_pool, job.chat_id)} if catalog is not None else {}),
     )
     if settings.waha_url:
         from src.engine.visit_decisions import prompt_notes
+        now = datetime.now(ZoneInfo(settings.timezone))
         prompt += "\n\n" + whatsapp_rules(
-            state, job.chat_id, datetime.now(ZoneInfo(settings.timezone)), await prompt_notes(pg_pool, job.chat_id))
+            state, job.chat_id, now, await prompt_notes(pg_pool, job.chat_id), pause_note(history, now))
     parsed = parse_actions(await call_llm(prompt))
     if parsed is FALLBACK and settings.waha_url:
         logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
@@ -670,17 +685,20 @@ async def process_client_job(
 
         if settings.waha_url:
             from src.engine.visit_decisions import accept_proposal, as_command, client_change
-            command = await as_command(pg_pool, job.chat_id, job.text)
+            command = await as_command(pg_pool, job.chat_id, job.text, quoted(job.raw_update))
             changed = await client_change(pg_pool, job.chat_id, command)
             if isinstance(changed, str):
                 await send_and_record(pg_pool, sender, "", job.chat_id, changed)
-                await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
-                await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", changed)
+                await _remember(pg_pool, job, changed)
             if changed or await accept_proposal(pg_pool, job.chat_id, command):
+                if not isinstance(changed, str):
+                    # The answer goes to the client as a notice, see visit_decisions.
+                    await _remember(pg_pool, job)
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
             # People split one thought into several messages. Wait a little for the rest of it.
             if job.msg_type in ("text", "image"):
+                job.text = with_quote(job.text, quoted(job.raw_update))
                 await asyncio.sleep(settings.message_pause_seconds)
             joined = await _join_following(job, pg_pool, sender, job.update_id)
 
@@ -760,7 +778,7 @@ async def process_client_job(
             else:
                 action_result = await apply_actions(
                     parsed, job.chat_id, client, state, pg_pool, redis_client, settings,
-                    **({"before_render": say_before_render, "said": job.text} if settings.waha_url else {}),
+                    **({"before_render": say_before_render, "said": without_quote(job.text)} if settings.waha_url else {}),
                 )
         finally:
             if progress_task is not None:
@@ -784,10 +802,7 @@ async def process_client_job(
         patch = (parsed.actions or {}).get("state_patch") or {}
         known = {**((state or {}).get("collected_params") or {}), **(patch.get("collected_params") or {})}
         quote_message = await _send_render_result(job, pg_pool, sender, action_result, known)
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", parsed.reply_text)
-        if quote_message:
-            await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", quote_message)
+        await _remember(pg_pool, job, parsed.reply_text, *([quote_message] if quote_message else []))
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except ValueError as exc:
@@ -799,8 +814,7 @@ async def process_client_job(
             job.chat_id,
             str(exc),
         )
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", str(exc))
+        await _remember(pg_pool, job, str(exc))
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except TimeoutError as exc:
@@ -808,8 +822,7 @@ async def process_client_job(
             "Простите, не успел ответить. Ваше сообщение вижу. Напишите что угодно, и продолжим с него."
         )
         await send_and_record(pg_pool, sender, "", job.chat_id, timeout_reply)
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
-        await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", timeout_reply)
+        await _remember(pg_pool, job, timeout_reply)
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "failed", str(exc))
     except Exception as exc:
@@ -822,6 +835,8 @@ async def process_client_job(
                 job.chat_id,
                 "Простите, у нас что-то сломалось. Повторите, пожалуйста, последнее сообщение через минуту.",
             )
+            if settings.waha_url:
+                await _remember(pg_pool, job)
         finally:
             await postgres.mark_update_status(pg_pool, job.update_id, "failed", str(exc))
     finally:

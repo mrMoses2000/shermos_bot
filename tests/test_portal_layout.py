@@ -314,6 +314,17 @@ async def test_small_render_is_reduced_and_only_two_widths_are_allowed(env, monk
     assert client.get(f"{base}/30deg?w=320").status_code == 404
 
 
+def test_old_pictures_taken_through_a_wall_are_hidden():
+    def shown(shape, *angles):
+        return portal.views({"details_json": {"shape": shape}, "render_paths": {f"{a}deg": "x" for a in angles}})
+
+    assert shown("Г-образная", 0, 90, 180, 270) == ["0deg"]
+    assert shown("П-образная", 0, 90, 180, 270) == ["0deg", "90deg"]
+    assert shown("Г-образная", 0, 25, 335) == ["0deg", "25deg", "335deg"]
+    assert shown("П-образная", 0, 60, 90) == ["0deg", "60deg", "90deg"]
+    assert shown("Г-образная", 180) == ["180deg"]
+
+
 async def test_works_follow_the_3d_views_in_the_same_strip(env, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from PIL import Image

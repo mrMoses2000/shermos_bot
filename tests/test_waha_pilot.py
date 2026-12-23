@@ -38,6 +38,16 @@ async def test_single_number(pilot, monkeypatch):
     assert await waha.normalize(pilot) is None
 
 
+async def test_answered_message_comes_with_the_answer(pilot):
+    assert "reply_to" not in await waha.normalize(pilot)
+    pilot["payload"]["replyTo"] = {"id": "A1", "body": " Отменить замер? ", "hasMedia": False}
+    assert (await waha.normalize(pilot))["reply_to"] == "Отменить замер?"
+    pilot["payload"]["replyTo"] = {"id": "A1", "body": None, "hasMedia": True}
+    assert (await waha.normalize(pilot))["reply_to"] == "картинка"
+    pilot["payload"]["replyTo"] = None
+    assert "reply_to" not in await waha.normalize(pilot)
+
+
 async def test_hidden_id_uses_phone_from_event(pilot, monkeypatch):
     """NOWEB without a store answers 400 to the LID lookup. The event itself carries the phone."""
     lookup = AsyncMock(side_effect=TimeoutError)
