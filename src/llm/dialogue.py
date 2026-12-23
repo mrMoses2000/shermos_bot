@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from src.config import settings
 from src.db import postgres
-from src.engine.business import _number, price_label, product_name
+from src.engine.business import describe, price_label
 from src.utils.datetime_format import fmt_date
 
 # The end of the conversation goes to the model as a separate part, next to the new message.
@@ -71,17 +71,8 @@ def pause_note(messages: list[dict], now: datetime) -> str:
 
 
 def _order_line(order: dict) -> str:
-    details, price = order["details_json"], order["price"]
-    widths = [_number(details[key]) for key in ("width_a", "width_b", "width_c") if details.get(key)]
-    parts = [product_name(details)]
-    if widths and details.get("height"):
-        size = f"{widths[0]} на {_number(details['height'])} м" if len(widths) == 1 else (
-            f"стены {' и '.join(widths)} м, высота {_number(details['height'])} м")
-        parts.append(size)
-    parts += [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
-    if details.get("matting") not in (None, "", "none"):
-        parts.append("с матировкой")
-    return f"{fmt_date(order['created_at'])}: {', '.join(parts)}. Цена: {price_label(price)}. {_STATUS.get(order['status'], order['status'])}"
+    return (f"{fmt_date(order['created_at'])}: {describe(order)}. Цена: {price_label(order['price'])}. "
+            f"{_STATUS.get(order['status'], order['status'])}")
 
 
 async def past(pool, chat_id: int) -> str:

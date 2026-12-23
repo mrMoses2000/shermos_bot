@@ -346,6 +346,10 @@ class PricingCache:
                for key in required):
             raise ValueError("На этот вариант у меня сейчас нет цены, её нужно уточнить у мастера. Посчитать пока похожий?")
 
+    @property
+    def materials(self) -> dict[str, dict[str, Any]]:
+        return self._materials
+
     def material_snapshot(self, params: dict) -> dict:
         glass, frame = params["glass_type"], params["frame_color"]
         return {

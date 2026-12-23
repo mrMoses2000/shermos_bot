@@ -19,7 +19,7 @@ from src.bot.sender_common import send_and_record
 from src.config import settings
 from src.engine import order_stages, photo_jobs
 from src.engine.business import price_label, product_name, quote_text
-from src.engine.plain_words import ask_missing, wants_visit
+from src.engine.plain_words import ask_missing, may_agree, wants_visit
 from src.db import postgres
 from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
@@ -597,6 +597,12 @@ async def _remember(pg_pool, job: Job, *replies: str) -> None:
         await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", reply)
 
 
+async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+    collected = state["collected_params"]
+    return await postgres.upsert_conversation_state(
+        pg_pool, chat_id, "scheduling", "measurement", {**collected, "_visit_consent": collected["_rendered_order_id"]})
+
+
 async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None):
     """Ask the model for an answer. Return the dialogue state, the catalogue and the answer."""
     state = await postgres.get_conversation_state(pg_pool, job.chat_id)
@@ -604,12 +610,12 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
         from src.engine.visit_decisions import last_said
         collected = state.get("collected_params") or {}
         quote = collected.get("_rendered_order_id")
-        if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id") and (
-                wants_visit(without_quote(job.text), quoted(job.raw_update) or await last_said(pg_pool, job.chat_id))):
-            collected["_visit_consent"] = quote
-            state = await postgres.upsert_conversation_state(
-                pg_pool, job.chat_id, "scheduling", "measurement", collected
-            )
+        if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id"):
+            said, words = quoted(job.raw_update) or await last_said(pg_pool, job.chat_id), without_quote(job.text)
+            if wants_visit(words, said):
+                state = await _save_consent(pg_pool, job.chat_id, state)
+            elif may_agree(words, said):
+                state = {**state, "visit_offered": True}
     if picture:
         state = await postgres.upsert_conversation_state(
             pg_pool, job.chat_id, (state or {}).get("mode") or "collecting", (state or {}).get("step"),
@@ -628,7 +634,10 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None)
     catalog = None
     if settings.waha_url:
         from src.llm.live_catalog import prepare_catalog
+        offered = (state or {}).get("visit_offered")
         state, catalog = await prepare_catalog(pg_pool, job.chat_id, state)
+        if offered and (state.get("collected_params") or {}).get("_rendered_order_id"):
+            state = {**state, "visit_offered": True}
     if picture:
         state = {**(state or {}), "new_example": True}
     prompt = build_prompt(
@@ -732,6 +741,8 @@ async def process_client_job(
             joined += added
             picture = await _read_example(late) or picture
             job.text += "\n" + late.text.strip()
+        if (state or {}).get("visit_offered") and (parsed.actions or {}).get("visit_agreed") is True:
+            state = await _save_consent(pg_pool, job.chat_id, state)
         if catalog is not None:
             from src.engine.visit_decisions import cancellation_help, request_address
             from src.llm.live_catalog import check_catalog_reply

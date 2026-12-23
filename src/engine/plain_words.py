@@ -5,7 +5,7 @@ Booking, moving and cancelling a visit depend on these rules and not on the lang
 import re
 
 _YES = set("""да ага угу ок окей оке хорошо хорош давайте давай конечно подходит согласен согласна верно
-удобно пойдет можно ладно супер отлично устраивает годится договорились нравится красиво класс
+удобно пойдет идет можно ладно супер отлично отл норм нормально го устраивает годится договорились нравится красиво класс
 ооба макул болот жарайт жакты yes yep yeah ok okay sure fine""".split())
 _NO = set("нет неа не неудобно оставьте оставим оставь жок no nope".split())
 _FILLER = set("""все это мне нас нам время тогда вполне спасибо пожалуйста очень так и меня будет рахмат thanks
@@ -19,8 +19,15 @@ _WISH = re.compile(r"\b(хо(?:чу|тим|тел\w*)|дава\w+|запи\w+|м
 _DOUBT = re.compile(r"\b(не|нет|без|позже|потом|сколько|стоит|платн\w*|бесплатн\w*|зачем|отмен\w*|жок|not|no|later|how much)\b")
 _WHEN = re.compile(r"\b(сегодня|завтра|послезавтра|понедельник\w*|вторник\w*|сред[ауы]|четверг\w*|пятниц\w*|суббот\w*"
                    r"|утр(?:а|о|ом|у)|вечер(?:а|ом|у)?|днем|обед(?:а|ом|у)?|выходн\w*|эртең|бүгүн|today|tomorrow|morning|evening"
-                   r"|\d{1,2}:\d\d|в \d{1,2}(?=\s*(?:$|[.,!?:]|час|утра|дня|вечера))"
+                   r"|\d{1,2}:\d\d|(?:в|к|на) (?:\d{1,2}|час|два|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать"
+                   r"|двум|трем|четырем|пяти|шести|семи|восьми|девяти|десяти)"
+                   r"(?=\s*(?:$|[.,!?:]|час|утра|дня|вечера|норм|ок|удобно|подойдет|подходит|пойдет|можно|давай|буду|жд))"
                    r"|\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))(?!\w)")
+
+
+# «Рисовать не надо, давайте замер» is a refusal of the picture and a consent to the visit.
+_OTHER = re.compile(r"рису|рисов|3d|3д|показыв|покаж|посчит|считат|пересч|картин|визуал|звон|draw|picture")
+_NO_OBJECTION = re.compile(r"\b(не вопрос|без проблем|не против|не возражаю)\b")
 
 
 def _low(text: str) -> str:
@@ -48,19 +55,36 @@ def says_no(text: str) -> bool:
     return _short(text) and any(word in _NO for word in words) and all(word in _NO | _AFTER_NO for word in words)
 
 
+def _about_the_visit(text: str) -> str:
+    """The message without its refusals of something else."""
+    parts = re.split(r"[;!\n]+|[.,](?!\d)|\bно\b|\bа\b", _NO_OBJECTION.sub("хорошо", _low(text)))
+    return ", ".join(part.strip() for part in parts if part.strip() and not (
+        _DOUBT.search(part) and _OTHER.search(part) and not _VISIT.search(part)))
+
+
+def _offers_visit(asked: str) -> bool:
+    question = re.split(r"[.!?\n]", _low(asked).rstrip().removesuffix("?"))[-1] if asked.rstrip().endswith("?") else ""
+    offered = re.search(r"замер|мастер|запис|время|приех|удобн|өлчө|уста|убакыт|ыңгайлуу|measur|visit", question)
+    return bool(offered and not re.search(r"3d|покаж|показ|посчит|пересчит|перенос|отмен", question))
+
+
+def may_agree(text: str, asked: str) -> bool:
+    """We have just offered a visit and the answer is not a refusal. Then the model may read a consent in any words."""
+    low = _about_the_visit(text)
+    return bool(low and "?" not in low and not _DOUBT.search(low) and _offers_visit(asked))
+
+
 def wants_visit(text: str, asked: str = "") -> bool:
     """The client agrees to a visit of the master. ``asked`` is the last message that they got from us."""
-    low = _low(text)
-    if _DOUBT.search(low):
-        return False
+    low = _about_the_visit(text)
+    if not low or _DOUBT.search(low):
+        # A thumbs up has no words.
+        return not low and says_yes(text) and _offers_visit(asked)
     if _VISIT.search(low) and _WISH.search(low):
         return True
     if re.search(r"\bзапи(?:ши|сать|саться)", low) and _WHEN.search(low):
         return True
-    question = re.split(r"[.!?\n]", _low(asked).rstrip().removesuffix("?"))[-1] if asked.rstrip().endswith("?") else ""
-    offered = re.search(r"замер|мастер|запис|время|приех|удобн|өлчө|уста|убакыт|ыңгайлуу|measur|visit", question)
-    offered = offered and not re.search(r"3d|покаж|показ|посчит|пересчит|перенос|отмен", question)
-    return bool(offered and (says_yes(text) or _WHEN.search(low)))
+    return _offers_visit(asked) and bool(says_yes(low) or _WHEN.search(low))
 
 
 _ASK = {

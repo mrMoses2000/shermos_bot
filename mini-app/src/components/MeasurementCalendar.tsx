@@ -15,6 +15,7 @@ export type Measurement = {
   pending_reschedule_at?: string | null;
   pending_address?: string | null;
   order_request_id?: string | null;
+  notes?: string | null;
   preview?: string;
 };
 
@@ -62,6 +63,7 @@ export function VisitCard({ visit, zone, busy, decide, initData, next = false, w
           <OrderStatusBadge status={visit.status} />
         </div>
         <p className="visit-who">{visit.client_name || "Клиент"} · замер №{visit.id}</p>
+        {active && visit.notes && <p className="note">{visit.notes}</p>}
         <div className="links">
           {phone && <a href={"tel:+" + phone}>Позвонить</a>}
           {phone && <a href={"https://wa.me/" + phone} target="_blank" rel="noreferrer">WhatsApp</a>}

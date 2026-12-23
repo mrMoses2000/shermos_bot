@@ -10,7 +10,7 @@ from src.config import settings
 from src.db import postgres
 from src.engine import visit_decisions as visits
 from src.engine.business import VISIT_OFFER, quote_text
-from src.engine.plain_words import ask_missing, says_no, says_yes, wants_visit
+from src.engine.plain_words import ask_missing, may_agree, says_no, says_yes, wants_visit
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
 from src.models import Job
 from src.queue import worker
@@ -36,10 +36,41 @@ OFFER = VISIT_OFFER
     ("да", OFFER, True), ("завтра после обеда", OFFER, True), ("в 15", OFFER, True), ("24 декабря", OFFER, True),
     ("да", "Показать в 3D и посчитать?", False), ("да", "Отменить замер 24 декабря в 10:00?", False),
     ("сколько стоит замер?", OFFER, False), ("замер пока не нужен", OFFER, False),
+    ("рисовать не надо, и так понятно. давайте замер в субботу после обеда, адрес тот же", "Показать в 3D?", True),
+    ("да, в два норм", OFFER, True), ("👍", OFFER, True), ("не против, к трём подойдёт", OFFER, True), ("норм", OFFER, True),
+    ("не рисуйте", OFFER, False), ("картинку не надо, замер тоже не нужен", OFFER, False), ("давайте потом", OFFER, False),
     ("а можно в 3 створки?", OFFER, False), ("высота 2.70", OFFER, False), ("размер 3 на 2,5", "", False),
 ])
 def test_consent_to_a_visit(text, asked, agreed):
     assert wants_visit(text, asked) is agreed
+
+
+@pytest.mark.parametrize("text, asked, possible", [
+    ("валяйте, жду", OFFER, True), ("тогда ближе к вечеру", OFFER, True), ("валяйте", "Показать в 3D?", False),
+    ("не, пока подумаю", OFFER, False), ("а сколько ждать заказ?", OFFER, False), ("валяйте", "Хорошо.", False),
+])
+def test_model_may_read_a_consent_only_after_our_offer(text, asked, possible):
+    assert not wants_visit(text, asked) or possible
+    assert may_agree(text, asked) is possible
+
+
+def test_master_learns_what_changed_after_the_drawing():
+    from src.engine.business import changed_wishes, describe
+
+    order = {"details_json": {"place": "bathroom", "partition_type": "sliding_2", "shape": "Г-образная", "width_a": 1.1,
+                              "width_b": 0.9, "height": 2.0, "glass_type": "1", "frame_color": "1",
+                              "matting": "matting_stripes", "matting_style": "fade"},
+             "price": {"materials": {"glass_1": {"name": "Прозрачное"}, "frame_1": {"name": "Чёрный матовый"}}}}
+    names = {"glass_1": {"name": "Прозрачное"}, "glass_2": {"name": "Серое"}, "frame_1": {"name": "Чёрный матовый"}}
+    assert describe(order) == ("Душевая раздвижная, стены 1,1 и 0,9 м, высота 2 м, прозрачное, чёрный матовый, "
+                               "матовая полоса с переходом")
+    same = {**order["details_json"], "height": "2", "glass_type": 1}
+    assert changed_wishes(order, same, names) == changed_wishes(order, {}, names) == ""
+    assert changed_wishes(order, {**same, "matting_style": None}, names) == ""
+    assert changed_wishes(order, {**same, "glass_type": "2", "height": 2.1, "matting": "none"}, names) == (
+        "стекло серое, без матировки, высота 2,1 м")
+    assert changed_wishes(order, {"partition_type": "swing", "matting": "matting_stripes", "matting_style": "band"}, names) == (
+        "широкая матовая полоса, душевая с распашной дверью")
 
 
 def test_quote_reads_like_a_message():
@@ -259,6 +290,41 @@ async def test_visit_is_booked_and_cancelled_with_ordinary_words(chat, monkeypat
     assert chat.model.await_count == calls
     text = await visits.last_said(pool, CHAT)
     assert text.startswith("Замер ") and "отменил" in text and "№" not in text
+
+
+@pytest.mark.integration
+async def test_consent_in_other_words_books_and_tells_the_master_about_new_glass(chat, monkeypatch):
+    pool = chat.pool
+    for name in ("src.llm.actions_applier.current_quote", "src.llm.live_catalog.current_quote"):
+        monkeypatch.setattr(name, lambda order: True)
+    monkeypatch.setattr("src.llm.actions_applier.pricing_cache.reload", AsyncMock())
+    monkeypatch.setattr("src.llm.actions_applier.pricing_cache.unavailable_fields", lambda params: [])
+    await postgres.create_order(pool, request_id="q", chat_id=CHAT, render_paths={},
+                                details_json={"shape": "Прямая", "partition_type": "sliding_2", "glass_type": "1",
+                                              "width_a": 3, "height": 2.7}, price={"total_price": 780, "currency": "USD"})
+    await postgres.upsert_conversation_state(pool, CHAT, "collecting", "confirm", {
+        "_rendered_order_id": "q", "glass_type": "2", "width_a": 3, "height": 2.7})
+    await postgres.insert_outbound_event(pool, CHAT, "Записать вас на замер?", channel="whatsapp",
+                                         external_chat_id=str(CHAT))
+    day = f"{_workday(2):%Y-%m-%d}"
+    params = {"measurement_date": day, "measurement_time": "14:00", "measurement_name": "Айбек",
+              "measurement_phone": f"+{CHAT}", "measurement_address": "Манаса 1"}
+    actions = {"schedule_measurement": {"date": day, "time": "14:00", "client_name": "Айбек", "phone": f"+{CHAT}",
+                                        "address": "Манаса 1"},
+               "state_patch": {"mode": "scheduling", "step": "measurement", "collected_params": params}}
+    chat.model.return_value = json.dumps({"reply_text": "Записываю", "actions": actions})
+    await chat.handle(await chat.arrive("валяйте, жду"))
+    assert "Ты только что предложил замер" in chat.model.await_args.args[0]
+    assert await pool.fetchval("SELECT count(*) FROM measurements") == 0, "the model did not say that the client agrees"
+
+    await postgres.insert_outbound_event(pool, CHAT, "Записать вас на замер?", channel="whatsapp",
+                                         external_chat_id=str(CHAT))
+    chat.model.return_value = json.dumps({"reply_text": "Записываю", "actions": {**actions, "visit_agreed": True}})
+    await chat.handle(await chat.arrive("валяйте, жду"))
+    visit = await pool.fetchrow("SELECT status, notes FROM measurements")
+    assert visit["status"] == "scheduled" and "стекло серое" in visit["notes"]
+    told = await visits.last_said(pool, 70000000002, "manager")
+    assert "Что: Раздвижная, 2 створки, 3 на 2,7 м" in told and "После 3D клиент выбрал другое: стекло серое" in told
 
 
 def _workday(days):

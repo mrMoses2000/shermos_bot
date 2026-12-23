@@ -38,6 +38,54 @@ def product_name(details: dict) -> str:
         kind, "Душевая раздвижная, вход с угла" if details.get("corner_entry") else "Душевая раздвижная")
 
 
+MATTING = {"none": "Без матировки", "matting_solid": "Сплошная матировка",
+           "matting_stripes": "Матовые полосы", "matting_logo": "Рисунок"}
+MATTING_STYLES = {"band": "Широкая матовая полоса", "lines": "Матовое с прозрачными полосами",
+                  "fade": "Матовая полоса с переходом"}
+
+
+def _matting(details: dict) -> str:
+    kind = details.get("matting") or "none"
+    style = MATTING_STYLES.get(details.get("matting_style")) if kind == "matting_stripes" else None
+    return (style or MATTING.get(kind, "Матировка")).lower()
+
+
+def describe(order: dict) -> str:
+    """«Душевая раздвижная, стены 1,1 и 0,9 м, высота 2 м, прозрачное, чёрный матовый, матовые полосы»."""
+    details, price = order["details_json"], order["price"]
+    widths = [_number(details[key]) for key in ("width_a", "width_b", "width_c") if details.get(key)]
+    parts = [product_name(details)]
+    if widths and details.get("height"):
+        parts.append(f"{widths[0]} на {_number(details['height'])} м" if len(widths) == 1 else
+                     f"стены {' и '.join(widths)} м, высота {_number(details['height'])} м")
+    parts += [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
+    if details.get("matting") not in (None, "", "none"):
+        parts.append(_matting(details))
+    return ", ".join(parts)
+
+
+def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
+    """What the client chose after the drawing. The order still shows the old choice, so the master has to be told."""
+    details, found = order["details_json"], []
+    for key, prefix, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
+        name = (materials.get(f"{prefix}_{wanted.get(key)}") or {}).get("name")
+        if name and str(wanted[key]) != str(details.get(key)):
+            found.append(f"{label} {name.lower()}")
+    if wanted.get("matting") and _matting(wanted) != _matting(details) and (
+            wanted["matting"] != details.get("matting") or wanted.get("matting_style")):
+        found.append(_matting(wanted))
+    if wanted.get("partition_type") and wanted["partition_type"] != details.get("partition_type"):
+        found.append(product_name({**details, "partition_type": wanted["partition_type"]}).lower())
+    for key, label in (("width_a", "ширина"), ("width_b", "боковая стена"), ("width_c", "вторая боковая стена"),
+                       ("height", "высота")):
+        try:
+            if wanted.get(key) and abs(float(wanted[key]) - float(details.get(key) or 0)) > 0.001:
+                found.append(f"{label} {_number(wanted[key])} м")
+        except (TypeError, ValueError):
+            continue
+    return ", ".join(found)
+
+
 def price_label(price):
     if price.get("on_request"):
         return "мастер назовёт после замера"

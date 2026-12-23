@@ -154,6 +154,7 @@ async def schedule_measurement(
     timezone: str,
     duration_minutes: int = DEFAULT_DURATION_MINUTES,
     order_request_id: str | None = None,
+    notes: str = "",
 ) -> dict[str, Any]:
     """Create a new measurement. Raises ValueError on conflict or invalid time."""
     if not address or not address.strip():
@@ -185,7 +186,7 @@ async def schedule_measurement(
                 order_request_id,
                 auto_confirm_at
             )
-        VALUES ($1, $2, $3, $4, $5, $6, '', 'scheduled', $7, now() + ($8 * interval '1 minute'))
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled', $8, now() + ($9 * interval '1 minute'))
         RETURNING *
         """,
         chat_id,
@@ -194,6 +195,7 @@ async def schedule_measurement(
         address or "",
         client_name,
         phone,
+        notes,
         order_request_id,
         MANAGER_CONFIRM_TIMEOUT_MINUTES,
     )

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
 from src.db import postgres
-from src.engine.business import convert_price, price_label, product_name
+from src.engine.business import changed_wishes, convert_price, describe, price_label, product_name
 from src.engine.fsm import is_valid_transition
 from src.engine.measurement_service import (
     get_active_measurement_for_chat,
@@ -365,6 +365,7 @@ async def apply_actions(
             raise ValueError(f"Чтобы записать вас, осталось узнать {missing_text}. Напишете?")
 
         params = ScheduleMeasurementAction(**_measurement_state_payload(merged_collected))
+        product_line = wishes = ""
 
         if getattr(settings, "waha_url", ""):
             rid = system_collected_patch.get("_rendered_order_id") or current_collected.get("_rendered_order_id")
@@ -376,6 +377,10 @@ async def apply_actions(
             await pricing_cache.reload(pg_pool)
             if not current_quote(order):
                 raise ValueError("С прошлого раза изменилась цена или наличие. Пересчитать, а потом выбрать время?")
+            product_line = f"Что: {describe(order)}\n"
+            wishes = changed_wishes(order, merged_collected, pricing_cache.materials)
+            if wishes:
+                wishes = f"После 3D клиент выбрал другое: {wishes}. На картинке и в расчёте ещё прежний вариант."
         # Update client profile with provided contact info
         await postgres.update_client(
             pg_pool,
@@ -400,6 +405,7 @@ async def apply_actions(
                 or str(merged_collected.get("_rendered_order_id") or "").strip()
                 or None
             ),
+            **({"notes": wishes} if wishes else {}),
         )
         result["measurement"] = measurement
         # Remember measurement id in state so subsequent edits go through
@@ -417,7 +423,8 @@ async def apply_actions(
             f"Время: <b>{m_time}</b>\n"
             f"Адрес: {params.address or '—'}\n"
             f"Клиент: {params.client_name}, {params.phone}\n"
-            f"{order_line}\n"
+            f"{product_line}{order_line}"
+            + (f"\n<b>{wishes}</b>\n" if wishes else "") + "\n"
             + ("Сможете? Ответьте здесь «подтверждаю» или назовите другое время, например «давай в 15:00». "
                f"Всё это есть и в кабинете: {settings.mini_app_url}/#measurements"
                if getattr(settings, "manual_confirmation", False)

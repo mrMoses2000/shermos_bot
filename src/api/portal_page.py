@@ -5,15 +5,11 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import price_label, product_name
+from src.engine.business import MATTING, MATTING_STYLES, price_label, product_name
 from src.engine.order_stages import STAGES, progress
 from src.render.photo.layout import product
 from src.utils.datetime_format import fmt_local
 
-MATTING = {"none": "Без матировки", "matting_solid": "Сплошная матировка",
-           "matting_stripes": "Матовые полосы", "matting_logo": "Рисунок"}
-MATTING_STYLES = {"band": "Широкая матовая полоса", "lines": "Матовое с прозрачными полосами",
-                  "fade": "Матовая полоса с переходом"}
 ACTIVE = ("scheduled", "confirmed")
 _MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
            "сентября", "октября", "ноября", "декабря")
