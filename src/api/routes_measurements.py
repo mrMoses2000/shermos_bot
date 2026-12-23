@@ -3,7 +3,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from src.api.auth import require_auth
@@ -71,12 +71,13 @@ class StatusUpdate(BaseModel):
 async def change_measurement_status(
     measurement_id: int,
     body: StatusUpdate,
+    request: Request,
     pool=Depends(get_pool),
 ):
     """Change measurement status (confirm, reject, cancel, complete)."""
     try:
         result = await _change(
-            pool, measurement_id, body.status, reason=body.reason
+            pool, measurement_id, body.status, reason=body.reason, by=_phone(request)
         )
         return result
     except ValueError as exc:
@@ -84,25 +85,31 @@ async def change_measurement_status(
 
 
 @router.post("/{measurement_id}/confirm")
-async def confirm_measurement(measurement_id: int, pool=Depends(get_pool)):
+async def confirm_measurement(measurement_id: int, request: Request, pool=Depends(get_pool)):
     """Shortcut to confirm a measurement."""
     try:
-        return await _change(pool, measurement_id, "confirmed")
+        return await _change(pool, measurement_id, "confirmed", by=_phone(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/{measurement_id}/complete")
-async def complete_measurement(measurement_id: int, pool=Depends(get_pool)):
+async def complete_measurement(measurement_id: int, request: Request, pool=Depends(get_pool)):
     """Mark measurement as completed (after the visit)."""
     try:
-        return await _change(pool, measurement_id, "completed")
+        return await _change(pool, measurement_id, "completed", by=_phone(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-async def _change(pool, mid, status, reason=""):
+
+def _phone(request: Request) -> str:
+    """Who works in the cabinet, see require_auth. Empty for the emergency admin token."""
+    return (getattr(request.state, "user", None) or {}).get("phone", "")
+
+
+async def _change(pool, mid, status, reason="", by=""):
     if settings.waha_url:
-        return await decide(pool, mid, status, reason=reason)
+        return await decide(pool, mid, status, reason=reason, by=by)
     return await update_measurement_status(pool, mid, status, reason=reason)
 
 
@@ -112,9 +119,9 @@ class Proposal(BaseModel):
 
 
 @router.post("/{measurement_id}/proposal")
-async def proposal(measurement_id: int, body: Proposal, pool=Depends(get_pool)):
+async def proposal(measurement_id: int, body: Proposal, request: Request, pool=Depends(get_pool)):
     try:
-        return await decide(pool, measurement_id, "proposal", date=body.date, time=body.time)
+        return await decide(pool, measurement_id, "proposal", date=body.date, time=body.time, by=_phone(request))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

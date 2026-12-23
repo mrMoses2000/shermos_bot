@@ -1,5 +1,6 @@
 """Only simulated users and queued notifications. No external sends."""
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -11,6 +12,7 @@ from src.bot import waha
 from src.config import settings
 from src.db import postgres
 from src.engine import visit_alerts, visit_decisions as visits
+from src.llm import manager_tools
 from src.models import Job
 from src.queue import worker
 from tests.helpers import FakeRedis
@@ -98,6 +100,86 @@ async def test_last_minute_change_and_cancellation(cabinet):
     latest, = await visit_alerts.outstanding(pool)
     assert latest["kind"] == "client_cancelled"
     assert await visit_alerts.escalate(pool) == 0
+
+
+async def _visit(pool):
+    await postgres.create_client(pool, 88, "Тест", "")
+    day = datetime.now(UTC) + timedelta(days=2)
+    day += timedelta(days=day.weekday() == 6)
+    # 11:00 in Bishkek.
+    when = day.replace(hour=5, minute=0, second=0, microsecond=0)
+    return when, await pool.fetchval("""
+        INSERT INTO measurements(client_chat_id,scheduled_time,address,status)
+        VALUES(88, $1, 'Манаса 1', 'scheduled') RETURNING id""", when)
+
+
+async def _told(pool, phone):
+    rows = await pool.fetch("SELECT reply_text FROM outbound_events WHERE external_chat_id=$1 ORDER BY id", phone)
+    return [row["reply_text"] for row in rows]
+
+
+@pytest.mark.integration
+async def test_colleague_learns_that_the_request_is_taken(cabinet):
+    client, pool = cabinet
+    when, mid = await _visit(pool)
+    await postgres.upsert_manager(pool, OWNER, "Анна")
+    await visits.notify(pool, {"id": mid, "status": "scheduled", "updated_at": when}, "Новая запись. Подтвердите?", staff=True)
+    asked = await visits.last_said(pool, int(MASTER), "manager")
+
+    path = f"/api/measurements/{mid}"
+    assert (await client.post(path + "/confirm", headers=auth(OWNER))).status_code == 200
+    assert len(await _told(pool, OWNER)) == 1, "the person who answered needs no news"
+    news = (await _told(pool, MASTER))[-1]
+    assert news == (f"Замер №{mid}, {when:%d.%m} 11:00, Манаса 1. Уже подтверждён, клиент знает. "
+                    "Клиенту ответил сотрудник Анна. Вам отвечать не нужно.")
+    assert await visits.last_said(pool, int(MASTER), "manager") == asked, "«да» must not be about the news"
+
+    late = await manager_tools.dispatch(pool, "confirm_measurement", {"measurement_id": mid}, by=MASTER)
+    assert late == f"Замер №{mid} уже подтверждён, клиент знает."
+    again = await client.post(path + "/confirm", headers=auth(MASTER))
+    assert again.status_code == 400 and again.json()["detail"] == late
+    assert len(await _told(pool, "88")) == 1 and len(await _told(pool, OWNER)) == 1
+
+    # The master is free to change the decision, then the owner learns it.
+    move = {"measurement_id": mid, "new_time": "15:00", "new_date": f"{when:%Y-%m-%d}", "_by": "1"}
+    assert "Предложил клиенту" in await manager_tools.dispatch(pool, "propose_reschedule", move, by=MASTER)
+    assert f"Клиенту уже предложили {when:%d.%m} 15:00, ждём его ответа. Клиенту ответил сотрудник +{MASTER}." in (
+        await _told(pool, OWNER))[-1]
+    for reply in (await manager_tools.dispatch(pool, "propose_reschedule", move, by=OWNER),
+                  await manager_tools.dispatch(pool, "confirm_measurement", move, by=OWNER)):
+        assert reply == f"Клиенту уже предложили {when:%d.%m} 15:00, ждём его ответа."
+    assert len(await _told(pool, "88")) == 2, "the client gets one offer, not two"
+
+    cancel = await client.patch(path + "/status", headers=auth(OWNER), json={"status": "cancelled", "reason": "болезнь"})
+    assert cancel.status_code == 200
+    assert "Отменён, клиент знает. Не выезжайте." in (await _told(pool, MASTER))[-1]
+    keys = [row[0] for row in await pool.fetch(
+        "SELECT idempotency_key FROM outbound_events WHERE idempotency_key LIKE 'decision:%' ORDER BY id")]
+    assert [await visits.obsolete_notice(pool, key) for key in keys] == [True, True, False], "old news must not arrive late"
+    assert await manager_tools.dispatch(pool, "confirm_measurement", move, by=MASTER) == f"Замер №{mid} уже отменён."
+
+
+@pytest.mark.integration
+async def test_two_owners_answer_at_the_same_moment(cabinet):
+    client, pool = cabinet
+    _, mid = await _visit(pool)
+    replies = await asyncio.gather(*(
+        manager_tools.dispatch(pool, "confirm_measurement", {"measurement_id": mid}, by=phone) for phone in (OWNER, MASTER)))
+    assert sorted("уже" in reply for reply in replies) == [False, True]
+    assert len(await _told(pool, "88")) == 1
+    assert len(await _told(pool, OWNER)) + len(await _told(pool, MASTER)) == 1
+
+
+@pytest.mark.integration
+async def test_worker_tells_who_answered(cabinet, monkeypatch):
+    client, pool = cabinet
+    _, mid = await _visit(pool)
+    monkeypatch.setattr("src.llm.executor.call_llm", AsyncMock(return_value='{"tool": "confirm_measurement", "args": {}}'))
+    monkeypatch.setattr(worker, "send_and_record", AsyncMock())
+    await worker.process_manager_job(
+        Job(update_id=5, user_id=int(MASTER), chat_id=int(MASTER), text="беру", bot_type="manager"), pool, FakeRedis(), None)
+    assert "подтверждён" in worker.send_and_record.await_args.args[4]
+    assert f"сотрудник +{MASTER}" in (await _told(pool, OWNER))[0] and not await _told(pool, MASTER)
 
 
 @pytest.mark.integration

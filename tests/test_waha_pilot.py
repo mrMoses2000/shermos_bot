@@ -196,14 +196,16 @@ async def test_pilot_decision_rules(pilot, monkeypatch):
     change = AsyncMock(return_value=visit)
     monkeypatch.setattr(decisions.visits, "update_measurement_status", change)
     monkeypatch.setattr(decisions.visits, "update_measurement", AsyncMock(return_value=visit))
-    assert "подтверждён" in await manager_tools.confirm_measurement(pool, {"measurement_id": 7})
-    assert "отменён" in await manager_tools.cancel_measurement(pool, {"measurement_id": 7})
+    master = "70000000002"
+    assert "подтверждён" in await manager_tools.dispatch(pool, "confirm_measurement", {"measurement_id": 7}, by=master)
+    assert "отменён" in await manager_tools.dispatch(pool, "cancel_measurement", {"measurement_id": 7}, by=master)
     assert enqueue.await_count == 2
     with pytest.raises(ValueError):
         await decisions.decide(pool, 7, "invalid")
     proposed = dict(visit, pending_reschedule_at=visit["scheduled_time"] + timedelta(hours=1))
     monkeypatch.setattr(decisions.visits, "propose_reschedule", AsyncMock(return_value=proposed))
-    assert "Предложил клиенту" in await manager_tools.propose_reschedule(pool, {"measurement_id": 7, "new_time": "10:30"})
+    assert "Предложил клиенту" in await manager_tools.dispatch(
+        pool, "propose_reschedule", {"measurement_id": 7, "new_time": "10:30"}, by=master)
     conn.fetchrow.return_value = proposed
     with pytest.raises(ValueError):
         await decisions.decide(pool, 7, "confirmed")

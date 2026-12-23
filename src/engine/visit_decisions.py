@@ -13,6 +13,35 @@ from src.engine.plain_words import agrees_to_time, says_no, says_yes
 from src.utils.datetime_format import fmt_day, fmt_local
 
 
+class Settled(ValueError):
+    """Somebody has already answered. The text is complete and needs no «не получилось» before it."""
+
+
+_CLOSED = {"cancelled": "уже отменён", "rejected": "уже отклонён", "completed": "уже проведён"}
+
+
+async def _tell_colleagues(conn, visit, status, by):
+    """Several people get every request. When one of them answers the client, the others learn it at once."""
+    news = {"confirmed": "Уже подтверждён, клиент знает.",
+            "cancelled": "Отменён, клиент знает. Не выезжайте.",
+            "rejected": "Отклонён, клиент знает. Не выезжайте."}.get(status)
+    if status == "proposal":
+        news = f"Клиенту уже предложили {fmt_local(visit['pending_reschedule_at'])}, ждём его ответа."
+    others = [phone for phone in settings.manager_whatsapp_numbers_list if phone != by]
+    if not news or not others:
+        return
+    if by:
+        name = await conn.fetchval("SELECT name FROM managers WHERE phone_e164=$1", by)
+        news += f" Клиенту ответил сотрудник {name or '+' + by}."
+    for phone in others:
+        await postgres.insert_outbound_event(
+            conn, int(phone), f"Замер №{visit['id']}, {fmt_local(visit['scheduled_time'])}, "
+            f"{visit.get('address') or 'адрес не указан'}. {news} Вам отвечать не нужно.",
+            channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
+            idempotency_key=f"decision:{visit['id']}:{visit['updated_at'].isoformat()}:{phone}",
+        )
+
+
 async def notify(conn, visit, text, *, staff=False):
     recipients = settings.manager_whatsapp_numbers_list if staff else [visit["client_chat_id"]]
     if staff and text.startswith("СРОЧНО.") and settings.mini_app_url and "/#measurements" not in text:
@@ -39,10 +68,14 @@ def move_question(visit):
 
 
 async def last_said(pool, chat_id, role="client"):
-    """The last message that this client, or master, got from us."""
+    """The last message that this client, or master, got from us.
+
+    News about a colleague's decision needs no answer, so a short «да» is about the message before it.
+    """
     return (await pool.fetchval("""
         SELECT reply_text FROM outbound_events
-        WHERE chat_id=$1 AND bot_type=$2 ORDER BY id DESC LIMIT 1
+        WHERE chat_id=$1 AND bot_type=$2 AND coalesce(idempotency_key, '') NOT LIKE 'decision:%'
+        ORDER BY id DESC LIMIT 1
     """, chat_id, role) or "").strip()
 
 
@@ -101,11 +134,14 @@ def _sentence(reason):
     return reason[0].upper() + reason[1:] + ("" if reason[-1] in ".!?" else ".")
 
 
-async def decide(pool, mid, status, *, reason="", date=None, time=None):
+async def decide(pool, mid, status, *, reason="", date=None, time=None, by=""):
+    """Save the answer of the staff member with the phone ``by``, then tell the client and the colleagues."""
     async with pool.acquire() as conn, conn.transaction():
         current = await conn.fetchrow("SELECT * FROM measurements WHERE id=$1 FOR UPDATE", mid)
-        if not current or current["status"] not in visits.ACTIVE_STATUSES:
-            raise ValueError("Замер уже закрыт или не найден.")
+        if not current:
+            raise ValueError("Такого замера нет.")
+        if current["status"] not in visits.ACTIVE_STATUSES:
+            raise Settled(f"Замер №{mid} {_CLOSED.get(current['status'], 'уже закрыт')}.")
         if current.get("pending_address") and status not in ("cancelled", "rejected"):
             raise ValueError("Сначала примите или отклоните новый адрес.")
         if status == "proposal":
@@ -114,15 +150,20 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
                 conn, mid, new_date=date, new_time=time, timezone=settings.timezone, reason=reason
             )
             if visit["pending_reschedule_at"] == visit["scheduled_time"]:
-                raise ValueError("Выберите другое время.")
+                raise Settled(f"Замер №{mid} уже стоит на {fmt_local(visit['scheduled_time'])}.")
+            if visit["pending_reschedule_at"] == current["pending_reschedule_at"]:
+                raise Settled(f"Клиенту уже предложили {fmt_local(visit['pending_reschedule_at'])}, ждём его ответа.")
             why = f" {_sentence(reason)}" if reason.strip() else ""
             text = (f"Мастер предлагает приехать {fmt_day(visit['pending_reschedule_at'])}.{why} "
                     f"Если не подходит, пока остаётся {fmt_day(visit['scheduled_time'])}. {move_question(visit)}")
         else:
-            if status == "confirmed" and (
-                current["pending_reschedule_at"] or current["scheduled_time"] <= datetime.now(UTC)
-            ):
-                raise ValueError("Нельзя подтвердить прошедший замер или незавершённый перенос.")
+            if status == "confirmed":
+                if current["pending_reschedule_at"]:
+                    raise Settled(f"Клиенту уже предложили {fmt_local(current['pending_reschedule_at'])}, ждём его ответа.")
+                if current["status"] == "confirmed":
+                    raise Settled(f"Замер №{mid} уже подтверждён, клиент знает.")
+                if current["scheduled_time"] <= datetime.now(UTC):
+                    raise ValueError("Время этого замера уже прошло.")
             if status not in {"confirmed", "cancelled", "rejected", "completed"}:
                 raise ValueError("Недоступное действие.")
             visit = await visits.update_measurement_status(conn, mid, status, reason=reason)
@@ -134,6 +175,7 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
             if status != "confirmed":
                 await _close(conn, visit)
         await notify(conn, visit, text)
+        await _tell_colleagues(conn, visit, status, by)
         return visit
 
 
@@ -355,14 +397,14 @@ async def obsolete_notice(pool, key):
     if len(parts) == 3 and parts[0] == "escalation" and parts[1].isdigit():
         return not await visit_alerts.still_open(pool, int(parts[1]))
     if len(parts) < 2 or not parts[1].isdigit() or parts[0] not in {
-        "reminder", "new_measurement", "request-change", "visit", "address-request"
+        "reminder", "new_measurement", "request-change", "visit", "decision", "address-request"
     }:
         return False
     row = await pool.fetchrow("""
         SELECT status, scheduled_time, pending_address, reminder_version, updated_at
         FROM measurements WHERE id=$1
     """, int(parts[1]))
-    if parts[0] == "visit":
+    if parts[0] in ("visit", "decision"):
         # A cancellation supersedes earlier pending instructions to drive to this address.
         if not row:
             return True

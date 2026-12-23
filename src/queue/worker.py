@@ -1402,7 +1402,7 @@ async def process_manager_job(
                         "«перенеси замер 5 на 14:00», «какие замеры завтра» или «покажи последние заказы»."
                     )
                 else:
-                    reply = await dispatch(pg_pool, tool, args)
+                    reply = await dispatch(pg_pool, tool, args, by=str(job.chat_id))
                     if reply is None:
                         reply = f"Неизвестная команда: {tool}"
             except Exception as exc:

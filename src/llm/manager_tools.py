@@ -5,12 +5,13 @@ ready to send via outbox to the manager.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 from src.db import postgres
 from src.config import settings
 from src.engine import order_stages
 from src.engine.business import price_label
-from src.engine.visit_decisions import decide
+from src.engine.visit_decisions import Settled, decide
 from src.utils.datetime_format import fmt_local
 
 
@@ -117,11 +118,13 @@ async def confirm_measurement(pg_pool, args: dict[str, Any]) -> str:
 
     from src.engine.measurement_service import update_measurement_status
     if settings.waha_url:
-        update_measurement_status = decide
+        update_measurement_status = partial(decide, by=args.get("_by", ""))
     try:
         m = await update_measurement_status(
             pg_pool, mid, "confirmed", reason="" if settings.waha_url else "Подтверждён мастером",
         )
+    except Settled as exc:
+        return str(exc)
     except ValueError as exc:
         return f"Не удалось подтвердить замер #{mid}: {exc}"
     when = fmt_local(m["scheduled_time"])
@@ -135,10 +138,12 @@ async def cancel_measurement(pg_pool, args: dict[str, Any]) -> str:
         return "Не понял номер замера."
     from src.engine.measurement_service import update_measurement_status
     if settings.waha_url:
-        update_measurement_status = decide
+        update_measurement_status = partial(decide, by=args.get("_by", ""))
     try:
         m = await update_measurement_status(
             pg_pool, mid, "cancelled", reason="" if settings.waha_url else "Отменён мастером")
+    except Settled as exc:
+        return str(exc)
     except ValueError as exc:
         return f"Не удалось отменить замер #{mid}: {exc}"
     when = fmt_local(m["scheduled_time"])
@@ -176,7 +181,7 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
 
     try:
         if settings.waha_url:
-            await decide(pg_pool, mid, "proposal", date=new_date, time=new_time, reason=reason)
+            await decide(pg_pool, mid, "proposal", date=new_date, time=new_time, reason=reason, by=args.get("_by", ""))
             return f"Предложил клиенту это время, замер №{mid}. Как только он ответит, напишу."
         m = await _propose(
             pg_pool,
@@ -186,6 +191,8 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
             timezone=settings.timezone,
             reason=reason,
         )
+    except Settled as exc:
+        return str(exc)
     except ValueError as exc:
         return f"Не получилось: {exc}"
 
@@ -230,9 +237,9 @@ TOOLS = {
 }
 
 
-async def dispatch(pg_pool, tool: str, args: dict[str, Any]) -> str | None:
-    """Returns the response text, or None if the tool is unknown."""
+async def dispatch(pg_pool, tool: str, args: dict[str, Any], by: str = "") -> str | None:
+    """Returns the response text, or None if the tool is unknown. ``by`` is the phone of the master who writes."""
     fn = TOOLS.get(tool)
     if not fn:
         return None
-    return await fn(pg_pool, args)
+    return await fn(pg_pool, {**args, "_by": by})
