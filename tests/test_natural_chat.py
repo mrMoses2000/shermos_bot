@@ -386,6 +386,8 @@ async def test_client_agrees_to_another_time_in_any_words(chat):
     await ask()
     await chat.handle(await chat.arrive("ну ок, в 11 тоже нормально"))
     assert await moved()
+    waiting = [event["reply_text"] for event in await postgres.get_pending_outbound(pool)]
+    assert any(text.startswith("Договорились") for text in waiting), "the client must not wait for this notice"
     chat.model.assert_not_awaited()
 
     await ask()

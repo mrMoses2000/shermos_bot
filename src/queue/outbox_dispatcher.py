@@ -68,7 +68,8 @@ async def dispatch_once(pg_pool) -> int:
     return sent
 
 
-async def run_outbox_dispatcher(pg_pool, interval: int = 15) -> None:
+async def run_outbox_dispatcher(pg_pool, interval: int = 2) -> None:
+    # Direct senders reserve their row first (see send_and_record), so a fresh row is always free to send.
     while True:
         if settings.waha_url:
             from src.engine.visit_alerts import escalate
