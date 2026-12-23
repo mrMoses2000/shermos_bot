@@ -620,6 +620,8 @@ async def process_client_job(
         if settings.waha_url:
             from src.llm.live_catalog import check_catalog_reply, prepare_catalog
             state, catalog = await prepare_catalog(pg_pool, job.chat_id, state)
+        if picture:
+            state = {**(state or {}), "new_example": True}
         prompt = build_prompt(
             job.text,
             client,

@@ -34,6 +34,9 @@ from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 
+# Values that belong to one opening and never carry over to another one.
+_OPENING_FIELDS = ("height", "width_a", "width_b", "width_c", "door_width", "object_type")
+
 _MEASUREMENT_FIELD_MAP = {
     "measurement_date": "дату",
     "measurement_time": "время",
@@ -41,6 +44,24 @@ _MEASUREMENT_FIELD_MAP = {
     "measurement_phone": "телефон",
     "measurement_address": "адрес",
 }
+
+
+def _is_another_place(collected: dict, patch: dict) -> bool:
+    """The client has a finished calculation and now asks about another room.
+
+    Before the calculation is ready, a new place only corrects the answer, so the sizes stay.
+    """
+    if not collected.get("_rendered_order_id") or not patch.get("place"):
+        return False
+    # Orders made before the question about the room existed have no place. All of them were for rooms.
+    return patch["place"] != (collected.get("place") or "room")
+
+
+def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = ()) -> tuple[dict, dict]:
+    """Forget the previous partition. The model often repeats old sizes in its patch, so those go too."""
+    fresh = {key: value for key, value in patch.items()
+             if key not in _OPENING_FIELDS or key not in collected or str(value) != str(collected[key])}
+    return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
 def _measurement_state_payload(collected_params: dict) -> dict[str, str]:
@@ -100,6 +121,14 @@ async def apply_actions(
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
     for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example"):
         patch_collected.pop(key, None)
+    if actions.actions.get("cancel_order"):
+        # A picture from this very message belongs to the new order.
+        current_collected, patch_collected = _start_over(
+            current_collected, patch_collected,
+            keep=("_example",) if (conversation_state or {}).get("new_example") else ())
+    elif _is_another_place(current_collected, patch_collected):
+        current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
+            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_visit_consent", "_example"))
     merged_collected = {**current_collected, **patch_collected}
     live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
@@ -138,18 +167,10 @@ async def apply_actions(
     if actions.actions.get("cancel_order"):
         await postgres.abandon_current_order_draft(pg_pool, chat_id, cancel_order=True)
         rendered_draft = None
-        for key in ("_rendered_order_id", "_example"):
-            current_collected.pop(key, None)
-            merged_collected.pop(key, None)
-        patch_collected.pop("_rendered_order_id", None)
-        system_collected_patch.pop("_rendered_order_id", None)
-        
+        system_collected_patch.clear()
         for key in _MEASUREMENT_FIELD_MAP:
-            current_collected.pop(key, None)
             patch_collected.pop(key, None)
             merged_collected.pop(key, None)
-            system_collected_patch.pop(key, None)
-            
         result["order_cancelled"] = True
 
     if actions.actions.get("update_client_profile"):
@@ -535,6 +556,8 @@ async def apply_actions(
         ):
             draft_status = "confirming" if next_mode == "confirming" else "collecting"
             await postgres.upsert_order_draft(pg_pool, chat_id, next_collected, status=draft_status)
+    elif result.get("order_cancelled"):
+        await postgres.upsert_conversation_state(pg_pool, chat_id, "idle", None, current_collected)
     elif system_collected_patch:
         await postgres.upsert_conversation_state(
             pg_pool,

@@ -1153,3 +1153,61 @@ async def test_render_partition_routes_outbox_per_channel(monkeypatch):
     assert wa_row["bot_type"] == "manager"
     assert wa_row["external_chat_id"] == "77001234567@s.whatsapp.net"
     assert wa_row["idempotency_key"] == "new_order:request-1:77001234567"
+
+
+OLD_KITCHEN = {"shape": "Прямая", "height": 2.6, "width_a": 3.0, "object_type": "Кухня", "glass_type": "1",
+               "partition_type": "sliding_2", "_rendered_order_id": "old", "_example": "photo.jpg"}
+
+
+async def _saved_state(monkeypatch, collected, actions, **state):
+    saved = []
+
+    async def upsert_state(_pool, _chat, mode, step, params):
+        saved.append((mode, step, params))
+
+    async def ignore(*_args, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(actions_applier.postgres, "upsert_conversation_state", upsert_state)
+    monkeypatch.setattr(actions_applier.postgres, "upsert_order_draft", ignore)
+    monkeypatch.setattr(actions_applier.postgres, "abandon_current_order_draft", ignore)
+    await actions_applier.apply_actions(
+        ActionsJson(reply_text="ok", actions=actions), 10, None,
+        {"mode": "idle", "step": "rendering", "collected_params": dict(collected), **state},
+        object(), object(), SimpleNamespace())
+    assert len(saved) == 1
+    return saved[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_photo", [True, False])
+async def test_new_order_forgets_the_previous_partition(monkeypatch, new_photo):
+    # The model repeats the old sizes and the old room next to the new answers.
+    patch = {"place": "bathroom", "shape": "Пятиугольная", "partition_type": "swing",
+             "height": 2.6, "width_a": 3.0, "object_type": "Кухня"}
+    _mode, _step, params = await _saved_state(monkeypatch, OLD_KITCHEN, {
+        "cancel_order": True, "state_patch": {"mode": "collecting", "collected_params": patch},
+    }, new_example=new_photo)
+    expected = {"place": "bathroom", "shape": "Пятиугольная", "partition_type": "swing"}
+    assert params == (expected | {"_example": "photo.jpg"} if new_photo else expected)
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_a_state_patch_also_clears_the_state(monkeypatch):
+    assert await _saved_state(monkeypatch, OLD_KITCHEN, {"cancel_order": True}) == ("idle", None, {})
+
+
+@pytest.mark.asyncio
+async def test_another_room_after_the_calculation_starts_with_empty_sizes(monkeypatch):
+    patch = {"place": "bathroom", "height": 2.0, "width_a": 3.0}
+    _mode, _step, params = await _saved_state(monkeypatch, OLD_KITCHEN, {
+        "state_patch": {"mode": "collecting", "collected_params": patch}})
+    assert params == {"place": "bathroom", "height": 2.0, "_rendered_order_id": "old", "_example": "photo.jpg"}
+
+
+@pytest.mark.asyncio
+async def test_corrected_room_before_the_calculation_keeps_the_sizes(monkeypatch):
+    before = {"place": "room", "height": 2.6, "width_a": 3.0}
+    _mode, _step, params = await _saved_state(monkeypatch, before, {
+        "state_patch": {"mode": "collecting", "collected_params": {"place": "office"}}}, mode="collecting")
+    assert params == before | {"place": "office"}
