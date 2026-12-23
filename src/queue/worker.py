@@ -25,6 +25,7 @@ from src.llm.actions_parser import parse_actions
 from src.llm.conversation_memory import refresh_conversation_memory_if_needed
 from src.llm.executor import call_llm
 from src.llm.health_check import run_gemini_health_check
+from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
 from src.llm.prompt_builder import build_prompt
 from src.models import Job
 from src.queue.outbox_dispatcher import run_outbox_dispatcher
@@ -38,7 +39,8 @@ CLIENT_PROCESSING_QUEUE = "queue:processing:client"
 CLIENT_DELAYED_QUEUE = "queue:delayed:incoming"
 MANAGER_QUEUE = "queue:manager"
 MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
-CLIENT_LOCK_TTL_SECONDS = max(360, settings.llm_timeout_seconds + 240)
+# Reading a client's picture comes on top of the usual answer.
+CLIENT_LOCK_TTL_SECONDS = max(360, settings.llm_timeout_seconds + 240) + LOOK_ATTEMPTS * LOOK_SECONDS
 
 
 def _lock_retry_delay(attempt: int) -> int:
@@ -543,6 +545,8 @@ async def process_client_job(
 ) -> None:
     if job.channel == "whatsapp":
         sender = whatsapp_sender
+    # Voice and pictures change the text. The queue finds a finished job by its original content.
+    job = job.model_copy()
 
     locked = await redis_client.acquire_user_lock(job.chat_id, ttl=CLIENT_LOCK_TTL_SECONDS)
     if not locked:

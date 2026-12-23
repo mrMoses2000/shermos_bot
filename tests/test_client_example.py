@@ -214,3 +214,22 @@ def test_private_look_endpoint_validates_input(monkeypatch):
     assert client.post("/look", json={"image": "QUJD" * 40}).status_code == 502
     sidecar.look = AsyncMock(return_value=look.parse(ANSWER))
     assert client.post("/look", json={"image": "QUJD" * 40}).json()["matting"] == "band"
+
+
+async def test_worker_does_not_change_the_job_that_the_queue_removes(monkeypatch):
+    """The queue removes a finished job by its exact content."""
+    heard = []
+
+    async def transcribe(inner, *_):
+        inner.text += "расшифровка"
+        heard.append(inner.text)
+        return False
+
+    monkeypatch.setattr(settings, "waha_url", "")
+    monkeypatch.setattr(worker, "_resolve_voice_text", transcribe)
+    monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value=None))
+    monkeypatch.setattr(worker.postgres, "mark_update_status", AsyncMock())
+    voice = Job(update_id=1, chat_id=5, user_id=5, msg_type="voice")
+    before = voice.model_dump_json()
+    await worker.process_client_job(voice, AsyncMock(), AsyncMock(), AsyncMock())
+    assert heard == ["расшифровка"] and voice.model_dump_json() == before
