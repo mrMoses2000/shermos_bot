@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
@@ -16,7 +17,7 @@ from src.engine.measurement_service import (
 from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import merge_render_params, missing_render_params
-from src.engine import photo_jobs
+from src.engine import example, photo_jobs
 from src.engine.render_engine import render_partition
 from src.llm.live_catalog import current_quote, price_args
 from src.models import (
@@ -97,7 +98,7 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent"):
+    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example"):
         patch_collected.pop(key, None)
     merged_collected = {**current_collected, **patch_collected}
     live = bool(getattr(settings, "waha_url", ""))
@@ -137,9 +138,10 @@ async def apply_actions(
     if actions.actions.get("cancel_order"):
         await postgres.abandon_current_order_draft(pg_pool, chat_id, cancel_order=True)
         rendered_draft = None
-        current_collected.pop("_rendered_order_id", None)
+        for key in ("_rendered_order_id", "_example"):
+            current_collected.pop(key, None)
+            merged_collected.pop(key, None)
         patch_collected.pop("_rendered_order_id", None)
-        merged_collected.pop("_rendered_order_id", None)
         system_collected_patch.pop("_rendered_order_id", None)
         
         for key in _MEASUREMENT_FIELD_MAP:
@@ -279,6 +281,8 @@ async def apply_actions(
                         await convert_price(pg_pool, price)
                     if merged_collected.get("object_type"):
                         normalized["object_type"] = str(merged_collected["object_type"])[:80]
+                    if live and await asyncio.to_thread(example.attach, current_collected.get("_example"), request_id):
+                        normalized["client_example"] = True
                     order = await postgres.create_order(
                         pg_pool,
                         request_id=request_id,
@@ -299,6 +303,7 @@ async def apply_actions(
                         f"Заказ: <code>{request_id}</code>\n"
                         f"Клиент chat_id: <code>{chat_id}</code>\n"
                         f"{product_name(normalized)}. Цена: <b>{price_label(price)}</b>"
+                        + ("\nКлиент прислал фото, как он хочет. Оно в заказе." if normalized.get("client_example") else "")
                     )
                     for manager_phone in getattr(settings, "manager_whatsapp_numbers_list", []):
                         await postgres.insert_outbound_event(

@@ -3,6 +3,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from src.api.auth import require_auth
@@ -10,6 +11,7 @@ from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
 from src.api.portal import order_link
+from src.engine import example
 from src.engine.business import product_name
 from src.engine.order_stages import progress
 
@@ -46,6 +48,15 @@ async def get_order(request_id: str, pool=Depends(get_pool)):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     return order
+
+
+@router.get("/{request_id}/example")
+async def client_example(request_id: str):
+    """The picture that the client sent as an example. Only staff can open it."""
+    path = example.order_path(request_id)
+    if not path or not path.is_file():
+        raise HTTPException(status_code=404, detail="Фото не найдено.")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.patch("/{request_id}/status")

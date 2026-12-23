@@ -452,6 +452,27 @@ img {
   background-size: 18px 18px;
 }
 
+/* Small panes that show how each kind of glass looks. */
+.glass-look {
+  width: 34px;
+  height: 44px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background-color: #dfeaec;
+  --matte: #fbfdfd;
+}
+.glass-look-gray { background-color: #59636a; }
+.glass-look-bronze { background-color: #a9774b; }
+.glass-look-fluted { background-image: repeating-linear-gradient(90deg, #f7fbfb 0 2px, #a9bdc1 2px 4px); }
+.glass-look-solid { background-color: var(--matte); }
+.glass-look-band { background-image: linear-gradient(transparent 25%, var(--matte) 25% 75%, transparent 75%); }
+.glass-look-fade { background-image: linear-gradient(transparent 12%, var(--matte) 12% 14%, transparent 14% 19%, var(--matte) 19% 23%, transparent 23% 28%, var(--matte) 28% 72%, transparent 72% 77%, var(--matte) 77% 81%, transparent 81% 86%, var(--matte) 86% 88%, transparent 88%); }
+.glass-look-lines { background-image: linear-gradient(var(--matte) 30%, transparent 30% 36%, var(--matte) 36% 47%, transparent 47% 53%, var(--matte) 53% 64%, transparent 64% 70%, var(--matte) 70%); }
+.glass-look-pattern { background-image: conic-gradient(from 45deg at 50% 50%, var(--matte) 0 25%, transparent 0 50%, var(--matte) 0 75%, transparent 0); background-size: 17px 22px; }
+.price-edit-table .inline-edit-button > span:first-child { white-space: nowrap; }
+.glass-included { font-family: var(--font-family); font-size: var(--text-xs); white-space: normal; }
+
 /* ─── Spinner ────────────────────────────────────────────────────────── */
 
 .spinner-wrap {

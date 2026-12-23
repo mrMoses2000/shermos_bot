@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.engine.pricing_cache import PricingCache, pricing_cache
+from src.engine.pricing_cache import PricingCache, matting_addon, pricing_cache
 from src.render.photo.layout import PENTAGON, glass_width
 
 
@@ -36,6 +36,7 @@ def calculate_price(
     system: str | None = None,
     shape_side: str | None = None,
     door_width: float | None = None,
+    matting_style: str | None = None,
 ) -> dict[str, Any]:
     pc = cache or pricing_cache
     params = {"place": place, "system": system, "shape": shape, "partition_type": partition_type,
@@ -51,9 +52,11 @@ def calculate_price(
     base_rate = pc.get_family_rate(family) if family else pc.get_base_rate(partition_type, glass_type)
     base_price = area * base_rate
 
+    glass_price = area * pc.glass_surcharge(glass_type) if family else 0.0
+
     matting_price = 0.0
     if matting != "none":
-        matting_price = area * pc.get_addon_price(matting)
+        matting_price = area * pc.get_addon_price(matting_addon(matting, matting_style))
 
     pattern_price = 0.0
     if complex_pattern:
@@ -62,7 +65,7 @@ def calculate_price(
     # The extra rates are named "with hardware", so their handle is already paid for.
     handle_price = pc.get_addon_price("handle") if add_handle and not family else 0.0
 
-    subtotal = base_price + matting_price + pattern_price
+    subtotal = base_price + glass_price + matting_price + pattern_price
 
     frame_surcharge = 0.0
     if pc.is_frame_nonblack(frame_color):
@@ -81,6 +84,7 @@ def calculate_price(
             "partition_type": partition_type,
             "base_rate_per_sqm": base_rate,
             "base_price": round(base_price, 2),
+            "glass_price": round(glass_price, 2),
             "matting": matting,
             "matting_price": round(matting_price, 2),
             "complex_pattern_price": round(pattern_price, 2),

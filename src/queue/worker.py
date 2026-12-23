@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+
+import aiohttp
 from typing import Any
 
 from datetime import datetime, timedelta
@@ -275,6 +277,9 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         lines.append(f"Базовая ставка: {details.get('base_rate_per_sqm', '—')} $/м²")
         lines.append(f"Базовая стоимость: {details.get('base_price', '—')} $")
 
+    if details.get("glass_price"):
+        lines.append(f"Цвет и фактура стекла: +{details['glass_price']} $")
+
     matting_price = details.get("matting_price", 0)
     if matting_price:
         matting_names = {
@@ -358,6 +363,38 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
         "Показать 3 реальные работы такого же типа? Это поможет представить результат.",
         reply_markup=gallery_offer_keyboard(order.get("request_id", ""), details.get("partition_type", "sliding_2"), shape),
     )
+
+
+async def _read_example(job: Job) -> str | None:
+    """Turn a picture or an Instagram link into facts in the message. Return the stored picture if it is useful."""
+    from src.engine import example
+    from src.llm.look import describe, look
+
+    name = job.media_path if job.msg_type == "image" else None
+    try:
+        if not name:
+            if not example.has_link(job.text):
+                return None
+            url = example.post_url(job.text)
+            if not url:
+                raise ValueError("Not a link to a post")
+            name = await example.store(await example.from_instagram(url))
+        path = example.path_of(name)
+        if not path:
+            raise ValueError("The picture is gone")
+        seen = await look(await asyncio.to_thread(path.read_bytes))
+    except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError, OSError) as exc:
+        logger.warning("client_example_not_read", extra={
+            "chat_id": job.chat_id, "kind": job.msg_type, "error_type": type(exc).__name__})
+        # The master can still look at a stored picture, even if the model could not.
+        job.text += ("\n[Картинка клиента получена, но рассмотреть её не удалось. Мастер её увидит.]" if name
+                     else "\n[Ссылку клиента открыть не удалось. Нужен снимок экрана.]")
+        return name if example.path_of(name) else None
+    job.text += "\n" + describe(seen)
+    if seen.subject == "other":
+        example.remove(name)
+        return None
+    return name
 
 
 async def _resolve_voice_text(
@@ -544,6 +581,8 @@ async def process_client_job(
             if not ok:
                 return
 
+        picture = await _read_example(job) if settings.waha_url else None
+
         first_name, username = _telegram_user(job)
         client = await postgres.get_client_by_chat_id(pg_pool, job.chat_id)
         if not client:
@@ -559,6 +598,11 @@ async def process_client_job(
                 state = await postgres.upsert_conversation_state(
                     pg_pool, job.chat_id, "scheduling", "measurement", collected
                 )
+        if picture:
+            state = await postgres.upsert_conversation_state(
+                pg_pool, job.chat_id, (state or {}).get("mode") or "collecting", (state or {}).get("step"),
+                {**((state or {}).get("collected_params") or {}), "_example": picture},
+            )
         history = await postgres.get_chat_messages(pg_pool, job.chat_id, settings.max_context_messages)
         memory = await _get_memory_best_effort(pg_pool, job.chat_id)
 
@@ -583,7 +627,7 @@ async def process_client_job(
             **({"catalog": catalog} if catalog is not None else {}),
         )
         if settings.waha_url:
-            prompt = prompt.replace("как текст, так и голосовые сообщения", "текстовые сообщения")
+            prompt = prompt.replace("как текст, так и голосовые сообщения", "текстовые сообщения, фото и ссылки на посты Instagram")
             prompt += ("\nИспользуй только доступные коды материалов. Фотографии и 3D доступны по ссылке "
                        "после расчёта. Не выдумывай цены и ссылки. Замер подтверждает мастер. "
                        "Для записи нужен расчёт и ответ «Хочу замер». Если нет _visit_consent, "

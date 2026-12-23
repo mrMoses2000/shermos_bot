@@ -94,7 +94,7 @@ async def test_page_shows_stage_views_price_without_scripts_or_outside_files(env
     # Real specs rendered, no fake gallery when empty
     for text in ("Ширина 2.4 м · Высота 2.6 м", "Прозрачное 8 мм", "Чёрный мат", "Матовые полосы", "1 × 2", "Лофт · Право", "39 352.50 KGS"):
         assert text in html
-    assert 'class="works"' not in html
+    assert "Пример работы" not in html
 
 
 async def test_inquiry_link_asks_only_and_protects_token(env, monkeypatch):
@@ -214,9 +214,9 @@ async def test_escapes_dynamic_fields_and_gallery(env, monkeypatch):
     assert "/internal/gallery/file.jpg" not in html
     assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in html
     assert "&quot;&gt;&lt;scrip" in html
-    assert 'class="works"' in html
+    assert html.count('class="mark">Пример работы') == 1
     assert "рисунок" in html.lower()
-    assert html.count("<img") == 5
+    assert html.count("<img") == 6
     assert "p1%22%20onclick%3D%22alert%282%29" in html
     with pytest.raises(portal.HTTPException):
         await portal.page("invalid-" + token, pool)
@@ -312,3 +312,39 @@ async def test_small_render_is_reduced_and_only_two_widths_are_allowed(env, monk
     assert Image.open(BytesIO(small.content)).size == (320, 256)
     assert client.get(f"{base}/0deg?w=5000").status_code == 422
     assert client.get(f"{base}/30deg?w=320").status_code == 404
+
+
+async def test_works_follow_the_3d_views_in_the_same_strip(env, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    from src.api.app import create_app
+    from src.api.deps import get_pool
+
+    (tmp_path / "w1").mkdir()
+    Image.new("RGB", (900, 1200), "white").save(tmp_path / "w1" / "a.jpg")
+    monkeypatch.setattr(settings, "gallery_dir", str(tmp_path))
+    order = _order()
+    monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
+    pool = AsyncMock()
+    pool.fetchrow.return_value = None
+    pool.fetchval.return_value = "w1/a.jpg"
+    pool.fetch.return_value = [{"title": "Офис на Чуй", "object_type": "Офис", "shape": "Прямая", "glass_type": "",
+                                "matting": "", "photo_id": "p1", "file_path": "w1/a.jpg"}]
+    token = portal.order_link(order["request_id"]).split("/")[-1]
+    html = (await portal.page(token, pool)).body.decode()
+    strip = html[html.index('class="views"'):html.index("</section>", html.index('class="views"'))]
+    # Two views of the order and then the real work: one set of switches, one viewer.
+    assert strip.count('type="radio"') == strip.count('class="shot') == strip.count('class="thumb"') == 3
+    assert strip.index("render/30deg?w=960") < strip.index("photo/p1?w=960")
+    assert strip.index("render/30deg?w=320") < strip.index("photo/p1?w=320")
+    assert strip.count('class="mark">Пример работы') == 1 and "<figcaption>Офис на Чуй</figcaption>" in strip
+    # Arrows never point outside the strip.
+    assert 'for="v3"' not in strip and 'for="v-1"' not in strip
+    assert "похожие работы" not in html.lower()
+
+    app = create_app()
+    app.dependency_overrides[get_pool] = lambda: pool
+    client = TestClient(app)
+    assert client.get(f"/o/{token}/photo/p1?w=320").headers["content-type"] == "image/webp"
+    assert client.get(f"/o/{token}/photo/p1").headers["content-type"] == "image/jpeg"

@@ -133,16 +133,23 @@ def _tint(brightness, rgb):
     return result
 
 
-def _floor_texture(frame, width, depth):
+def _floor_texture(frame, width, depth, tiled=False):
     u, v = _grid(1536, 1024)
     x, z = (u - 0.5) * float(width), (v - 0.5) * float(depth)
+    shade = 19 * u - 10 * v - _shadow_mask(frame, width, depth)
+    if tiled:
+        return _tint(shade - 20 * _seams(x, z, 0.6, 0.6, width / 1536), (190, 187, 181))
     # Staggered oak boards.
     boards = (x + 0.38 * z) / 0.21
     grain = np.sin(boards * 49 + np.sin(z * 3 + boards) * 2)
     seam = (np.mod(boards, 1) < 0.023) | (np.mod(z + np.floor(boards) * 0.81, 1.9) < 0.008)
-    values = (9 * np.sin(np.floor(boards) * 23.4) + 3 * grain - seam * 16
-              + 19 * u - 10 * v - _shadow_mask(frame, width, depth))
-    return _tint(values, (178, 158, 135))
+    return _tint(9 * np.sin(np.floor(boards) * 23.4) + 3 * grain - seam * 16 + shade, (178, 158, 135))
+
+
+def _seams(x, y, tile_x, tile_y, pixel):
+    """Grout lines, at least one pixel wide."""
+    line = max(0.004, 1.3 * pixel)
+    return ((np.mod(x, tile_x) < line) | (np.mod(y, tile_y) < line)).astype(np.float32)
 
 
 def _wall_texture():
@@ -154,29 +161,145 @@ def _wall_texture():
     return _tint(tone, (184, 178, 169))
 
 
-def add_room(scene, frame, yaw, half_width, half_height, tilt):
-    """Build a camera-facing set around the model without affecting its bounds."""
+def _tile_wall(width, height, dark=False):
+    """Large porcelain tiles, 0.6 by 1.2 m."""
+    u, v = _grid(1536, 1024)
+    x, y = u * float(width), v * float(height)
+    number = np.floor(x / 0.6) * 7.3 + np.floor(y / 1.2) * 3.1
+    tone = 3 * np.sin(number) + 9 * u - 5 * v - (16 if dark else 22) * _seams(x, y, 0.6, 1.2, width / 1536)
+    return _tint(tone, (118, 113, 107) if dark else (204, 200, 193))
+
+
+def _plain(rgb):
+    return np.full((8, 8, 3), rgb, dtype=np.uint8)
+
+
+def framed_plan(bounds, params, thickness):
+    """Room description for the older framed walls, whose glass runs along the edges of the model."""
+    (x0, low, z0), (x1, _, z1) = bounds
+    half, shape, left = thickness / 2, params.get("shape", "Прямая"), params.get("shape_side") == "left"
+    x0, x1, z0, z1 = x0 + half, x1 - half, z0 + half, z1 - half
+    if shape == "П-образная":
+        path = [(x0, z0), (x0, z1), (x1, z1), (x1, z0)]
+    elif shape == "Г-образная":
+        path = [(x0, z0), (x0, z1), (x1, z1)] if left else [(x0, z1), (x1, z1), (x1, z0)]
+    else:
+        path = [(x0 - half, (z0 + z1) / 2), (x1 + half, (z0 + z1) / 2)]
+    return {"place": params.get("place") or "room", "shape": shape, "side": "left" if left else "right",
+            "path": path, "floor": float(low), "base": 0.0, "on_bath": False, "free_end": False,
+            "top": float(bounds[1][1] - low), "depth": float(z1 - z0)}
+
+
+def _room_walls(plan, reach):
+    """(centre, size, axes, inward normal, dark) of the walls that hold the glass. X right, Y up, Z to the viewer."""
+    path, floor, bath = plan["path"], plan["floor"], plan["place"] == "bathroom"
+    (x0, z0), (x1, z1) = path[0], path[-1]
+    height, thick = plan["top"] + reach, 0.14
+    middle = floor + height / 2
+    walls = []
+
+    def across(a, b, z, dark=False, low=floor, toward=1):
+        """Wall along X whose visible face is at z."""
+        walls.append((((a + b) / 2, (low + floor + height) / 2, z - toward * thick / 2),
+                      (abs(b - a), floor + height - low, thick), (0, 1), (0, 0, toward), dark))
+
+    def along(x, a, b, inward, dark=False):
+        """Wall along Z whose visible face is at x."""
+        walls.append(((x - inward * thick / 2, middle, (a + b) / 2), (thick, height, abs(b - a)), (2, 1),
+                      (inward, 0, 0), dark))
+
+    if plan["shape"] == "Прямая":
+        inside = z0 - (plan["depth"] or 0.95) if bath else z0 - 2.6
+        # The glass fills an opening. Its reveal ends just in front of the glass, so the profile stays visible.
+        face = z0 + 0.024
+        if plan["free_end"]:
+            across(x0 - reach, x0, face)
+            along(x0, inside, face - thick, 1)
+            across(x0, x0 + reach * 2, inside, True)
+            return walls
+        across(x0 - reach, x0, face)
+        across(x1, x1 + reach, face)
+        if bath:
+            along(x0, inside, face - thick, 1)
+            along(x1, inside, face - thick, -1)
+        else:
+            across(x0, x1, face, low=floor + plan["top"])
+        across(x0 - (0 if bath else reach), x1 + (0 if bath else reach), inside, bath)
+        return walls
+    if plan["shape"] == "П-образная":
+        across(x0 - reach, x1 + reach, z0)
+        return walls
+    left = plan["side"] == "left"
+    side_x, back, front = (x1, z0, z1) if left else (x0, z1, z0)
+    toward = -1 if left else 1
+    along(side_x, back, front + reach, toward)
+    across(side_x, side_x + toward * reach * 2, back)
+    return walls
+
+
+def _bases(plan):
+    """Shower tray or bath under the glass, as (centre, size, colour)."""
+    floor, base = plan["floor"], plan["base"]
+    if not base:
+        return []
+    xs, zs = zip(*plan["path"])
+    x0, x1, front, back = min(xs), max(xs), max(zs), max(zs) - plan["depth"]
+    if plan["free_end"]:
+        x1 = max(x1, x0 + 1.7)
+    edge = 0.04
+    x0, x1, front = x0 - edge, x1 + edge, front + edge
+    white, stone = (206, 206, 203), (160, 156, 149)
+    if not plan["on_bath"]:
+        return [(((x0 + x1) / 2, floor + base / 2, (front + back) / 2), (x1 - x0, base, front - back), stone)]
+    rim, low = 0.09, base - 0.30
+    pieces = [((x0, x1), (floor, floor + low), (back, front))]
+    pieces += [((x0, x1), (floor + low, floor + base), z) for z in ((front - rim, front), (back, back + rim))]
+    pieces += [(x, (floor + low, floor + base), (back + rim, front - rim)) for x in ((x0, x0 + rim), (x1 - rim, x1))]
+    return [(tuple((a + b) / 2 for a, b in piece), tuple(b - a for a, b in piece), white) for piece in pieces]
+
+
+def add_room(scene, frame, yaw, half_width, half_height, tilt, plan=None):
+    """Build the room around the product. Walls between the camera and the glass are left out."""
     model = frame.copy()
     model.apply_transform(yaw.T)
-    base = model.bounds[0, 1]
-    width = 2.2 * half_width
-    depth = model.extents[2] + 2.1 * half_height / np.sin(abs(tilt))
-    wall_z = model.bounds[0, 2] - half_height * 0.86
-    height = 2.5 * half_height
+    tiled = bool(plan) and plan["place"] == "bathroom"
+    base = plan["floor"] if plan else model.bounds[0, 1]
+    width = 2.6 * half_width
+    height = 3 * half_height
 
-    def surface(size, center, axes, pixels):
+    def surface(size, center, axes, pixels, turn=None):
         mesh = trimesh.creation.box(extents=size)
         uv = mesh.vertices[:, axes] / np.array(size)[list(axes)] + 0.5
         mesh.apply_translation(center)
-        mesh.apply_transform(yaw)
-        scene.add(_textured_mesh(mesh, 0.998 * uv + 0.001, pixels, roughnessFactor=0.96))
+        if turn is not None:
+            mesh.apply_transform(turn)
+        # Half of the light is built in, so walls that face away from the lamps do not turn dark.
+        scene.add(_textured_mesh(mesh, 0.998 * uv + 0.001, pixels, roughnessFactor=0.96, baseColorFactor=[0.5] * 3 + [1.0],
+                                 emissiveTexture=Image.fromarray(pixels), emissiveFactor=[0.56] * 3))
 
-    surface((width, 0.04, depth), [0, base - 0.02, 0], (0, 2), _floor_texture(model, width, depth))
-    surface((width, height, 0.04), [0, base + height / 2, wall_z], (0, 1), _wall_texture())
-    trim = trimesh.creation.box(extents=(width, 0.085, 0.025))
-    trim.apply_translation([0, base + 0.0425, wall_z + 0.0325])
-    trim.apply_transform(yaw)
-    material = pyrender.MetallicRoughnessMaterial(
-        baseColorFactor=[0.53, 0.50, 0.46, 1.0], metallicFactor=0, roughnessFactor=0.94
-    )
-    scene.add(pyrender.Mesh.from_trimesh(trim, material=material, smooth=False))
+    hidden = not plan
+    if plan:
+        reach = 1.6 * max(half_width, half_height) + 0.6
+        camera = yaw[:3, :3] @ np.array([0.0, 0.0, 1.0])
+        for center, size, axes, normal, dark in _room_walls(plan, reach):
+            if np.dot(normal, camera) < 0.05:
+                hidden = True
+                continue
+            wide, high = size[axes[0]], size[1]
+            surface(size, center, axes, _tile_wall(wide, high, dark) if tiled else _wall_texture())
+            if not tiled and center[1] - high / 2 <= base + 0.01:
+                skirting = [wide, 0.085, wide]
+                skirting[0 if axes[0] == 2 else 2] = size[0 if axes[0] == 2 else 2] + 0.03
+                surface(skirting, (center[0], base + 0.0425, center[2]), axes, _plain((150, 142, 131)))
+        for center, size, colour in _bases(plan):
+            surface(size, center, (0, 1), _plain(colour))
+        hidden = hidden and plan["shape"] != "Прямая"
+    depth = model.extents[2] + 3.2 * half_height / np.sin(abs(tilt))
+    surface((width, 0.04, depth), [0, base - 0.02, 0], (0, 2), _floor_texture(model, width, depth, tiled), yaw)
+    if hidden:
+        # The view from inside: the far side of the room closes the picture.
+        wall_z = model.bounds[0, 2] - half_height * 0.86
+        surface((width, height, 0.04), [0, base + height / 2, wall_z], (0, 1),
+                _tile_wall(width, height) if tiled else _wall_texture(), yaw)
+        if not tiled:
+            surface((width, 0.085, 0.025), [0, base + 0.0425, wall_z + 0.0325], (0, 1), _plain((150, 142, 131)), yaw)

@@ -511,10 +511,11 @@ def kitchen(x0, x1, back):
     rod((x, back - 1.75, 0.72), (x, back - 1.75, 0.75), 0.50, WOOD, 72)
     rod((x, back - 1.75, 0), (x, back - 1.75, 0.72), 0.04, BLACK)
     for s in (-1, 1):
-        chair(x + s * 0.68, back - 1.75, -90 * s)
+        chair(x + s * 0.68, back - 1.75, 90 * s)
 
 
 def chair(x, y, yaw=0):
+    """Yaw 0 looks along +y, the back stands behind the sitter."""
     a = radians(yaw)
 
     def at(u, v, z):

@@ -94,3 +94,24 @@ def test_first_view_shows_both_sides(monkeypatch, tmp_path, side, angle):
     monkeypatch.setattr("src.render.create_partition.render_scene", render)
     generate_from_params(dict(shape="Г-образная", shape_side=side, width_a=3, width_b=1, height=2))
     assert angles == [angle + offset for offset in (0, 90, 180, 270)]
+
+
+@pytest.mark.parametrize("shape,side", [("Прямая", None), ("Г-образная", "left"), ("Г-образная", "right"), ("П-образная", None)])
+@pytest.mark.parametrize("place", ["room", "bathroom"])
+def test_room_walls_hold_the_glass_and_never_cover_it(shape, side, place):
+    """The partition stands inside the room: its ends touch walls and no wall is between it and the viewer."""
+    from src.render.catalog import _room_walls, framed_plan
+
+    frame, _, _ = create_partition_mesh(dict(
+        shape=shape, shape_side=side, width_a=3.0, height=2.4, width_b=1.5, width_c=1.5))
+    plan = framed_plan(frame.bounds, {"shape": shape, "shape_side": side, "place": place}, 0.04)
+    walls = [(np.array(c) - np.array(s) / 2, np.array(c) + np.array(s) / 2) for c, s, *_ in _room_walls(plan, 1.5)]
+    floor = plan["floor"]
+    for x, z in (plan["path"][0], plan["path"][-1]):
+        near = [low for low, high in walls if low[0] - 0.05 <= x <= high[0] + 0.05 and low[2] - 0.05 <= z <= high[2] + 0.05
+                and low[1] <= floor + 0.01]
+        assert near, f"free end at {x:.2f}, {z:.2f}"
+    middle = np.mean([np.array(p) for p in plan["path"]], axis=0)
+    for low, high in walls:
+        in_front = low[2] > max(z for _, z in plan["path"]) + 0.05 and low[0] < middle[0] < high[0]
+        assert not (in_front and low[1] < floor + 1), "a wall hides the partition"

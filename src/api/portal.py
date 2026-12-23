@@ -77,7 +77,10 @@ async def render(token: str, view: str, w: Literal["320", "960"] | None = None, 
     order = await _order(token, pool)
     if view not in views(order):
         raise HTTPException(404)
-    path = _inside(settings.renders_dir, order["render_paths"][view])
+    return await _picture(_inside(settings.renders_dir, order["render_paths"][view]), w)
+
+
+async def _picture(path: Path, w: str | None):
     if w is None:
         return FileResponse(path, headers=PRIVATE)
     body = await asyncio.to_thread(_smaller, str(path), path.stat().st_mtime_ns, int(w))
@@ -85,13 +88,13 @@ async def render(token: str, view: str, w: Literal["320", "960"] | None = None, 
 
 
 @router.get("/o/{token}/photo/{photo_id}")
-async def photo(token: str, photo_id: str, pool=Depends(get_pool)):
+async def photo(token: str, photo_id: str, w: Literal["320", "960"] | None = None, pool=Depends(get_pool)):
     order = await _order(token, pool)
     works = await examples(pool, order["details_json"])
     path = next((w["file_path"] for w in works if w["photo_id"] == photo_id), None)
     if not path:
         raise HTTPException(404)
-    return media(settings.gallery_dir, Path(settings.gallery_dir) / path)
+    return await _picture(_inside(settings.gallery_dir, Path(settings.gallery_dir) / path), w)
 
 
 async def examples(pool, params):
@@ -100,6 +103,9 @@ async def examples(pool, params):
             CASE w.matting WHEN 'none' THEN 'Без матировки'
               WHEN 'matting_solid' THEN 'Сплошная матировка'
               WHEN 'matting_stripes' THEN 'Матовые полосы'
+              WHEN 'matting_fade' THEN 'Матовая полоса с переходом'
+              WHEN 'matting_band' THEN 'Широкая матовая полоса'
+              WHEN 'matting_lines' THEN 'Матовое с прозрачными полосами'
               WHEN 'matting_logo' THEN 'Рисунок' ELSE w.matting END AS matting,
             p.id AS photo_id, p.file_path
         FROM gallery_works w JOIN LATERAL (
@@ -110,9 +116,10 @@ async def examples(pool, params):
         ORDER BY (w.partition_type=$1) DESC, (w.shape=$2) DESC NULLS LAST,
                  (lower(w.object_type)=lower(nullif($5,''))) DESC NULLS LAST,
                  (lower(NULLIF(w.glass_type,'')) IN (lower($3),(SELECT lower(name) FROM materials WHERE id='glass_'||$3))) DESC NULLS LAST,
-                 (w.matting=$4) DESC NULLS LAST, w.updated_at DESC, w.id LIMIT 3
+                 (w.matting=$7) DESC NULLS LAST, (w.matting=$4) DESC NULLS LAST, w.updated_at DESC, w.id LIMIT 3
     """, params.get("partition_type"), params.get("shape"), str(params.get("glass_type") or ""),
-        params.get("matting"), params.get("object_type") or "", params.get("place") == "bathroom")
+        params.get("matting"), params.get("object_type") or "", params.get("place") == "bathroom",
+        f"matting_{params.get('matting_style') or 'fade'}" if params.get("matting") == "matting_stripes" else params.get("matting"))
 
 
 @router.get("/o/{token}", response_class=HTMLResponse)

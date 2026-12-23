@@ -90,6 +90,17 @@ describe("ConfirmButton", () => {
 });
 
 describe("Orders", () => {
+  it("shows staff the picture that the client sent, and only when there is one", async () => {
+    const withPhoto = { ...order, details_json: { ...order.details_json, client_example: true } };
+    const send = server({ "/example": { any: "picture" }, "/api/orders": { items: [withPhoto, { ...order, request_id: "b0000000-demo" }] } });
+    await act(async () => root.render(<Orders initData={auth} />));
+    for (const top of container.querySelectorAll<HTMLButtonElement>(".order-top")) await act(async () => top.click());
+    expect(container.querySelectorAll(".client-example")).toHaveLength(1);
+    const asked = send.mock.calls.filter(([url]) => url.includes("/example"));
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toContain("/api/orders/a41f7c20-demo/example");
+  });
+
   it("opens an order in place, moves it to the next stage and reloads the list", async () => {
     let status = "new";
     const send = server({ "/api/orders": () => ({ items: [{ ...order, status, progress: status === "new" ? 0.5 : 2 }] }) });

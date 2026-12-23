@@ -97,12 +97,16 @@ def _pull(wall, u, z0, z1, n, radius=0.009, stand=0.045):
 
 
 def _towel_handle(wall, u, side, z, n):
-    """Vertical grip that turns into a towel bar, the most common handle on hinged shower doors."""
-    out, across = n + 0.05, u + side * 0.38
-    wall.rod("metal", (u, out, z), (u, out, z + 0.22), 0.009)
-    wall.rod("metal", (u, out, z), (across, out, z), 0.009)
-    for a, b in ((u, z + 0.21), (across, z)):
-        wall.rod("metal", (a, n, b), (a, out, b), 0.008)
+    """The usual shower handle: a vertical grip inside, a towel bar outside. The lower bolt holds both."""
+    inside, outside, across, upper = n - 0.05, n + 0.05, u + side * 0.38, z + 0.22
+    wall.rod("metal", (u, inside, z - 0.009), (u, inside, upper + 0.009), 0.009)
+    wall.rod("metal", (u - side * 0.009, outside, z), (across + side * 0.009, outside, z), 0.009)
+    wall.rod("metal", (u, inside, z), (u, outside, z), 0.008)
+    wall.rod("metal", (u, inside, upper), (u, n, upper), 0.008)
+    wall.rod("metal", (across, n, z), (across, outside, z), 0.008)
+    # A bolt that carries a bar on one side ends in a small cap on the other side of the glass.
+    wall.rod("metal", (u, n, upper), (u, n + 0.010, upper), 0.013)
+    wall.rod("metal", (across, n - 0.010, z), (across, n, z), 0.013)
 
 
 def _clamps(wall, u, z0, z1, side):

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { ApiError, apiPatch, type ApiAuth } from "../api/client";
+import GlassPrices, { isGlassPrice } from "./GlassPrices";
 
 export type Price = {
   id: string;
@@ -69,27 +70,30 @@ function EditableNumber({
   onSave,
   status,
   suffix,
+  unset = false,
   value,
 }: {
   label: string;
   onSave: (value: number) => Promise<boolean>;
   status: SaveStatus;
   suffix?: string;
+  /** The owner has not named this price yet. */
+  unset?: boolean;
   value: number;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(String(value));
+  const [draft, setDraft] = useState(unset ? "" : String(value));
   const [localError, setLocalError] = useState("");
   const committingRef = useRef(false);
 
   const maxVal = suffix === "%" ? 100 : 99999999;
   const trimmed = draft.trim().replace(",", ".");
   const parsed = Number(trimmed);
-  const isDirty = trimmed === "" || !Number.isFinite(parsed) || parsed !== value;
+  const isDirty = trimmed === "" || !Number.isFinite(parsed) || parsed !== value || unset;
 
   const cancel = () => {
     if (committingRef.current || status === "saving") return;
-    setDraft(String(value));
+    setDraft(unset ? "" : String(value));
     setLocalError("");
     setEditing(false);
   };
@@ -104,7 +108,7 @@ function EditableNumber({
       );
       return;
     }
-    if (parsed === value) {
+    if (parsed === value && !unset) {
       setLocalError("");
       setEditing(false);
       return;
@@ -172,20 +176,20 @@ function EditableNumber({
     );
   }
 
-  const ariaLabel = suffix ? `${label} ${value} ${suffix}` : `${label} ${value}`;
+  const ariaLabel = unset ? `${label}: указать цену` : suffix ? `${label} ${value} ${suffix}` : `${label} ${value}`;
   return (
     <button
       className="inline-edit-button mono"
       aria-label={ariaLabel}
       disabled={status === "saving"}
       onClick={() => {
-        setDraft(String(value));
+        setDraft(unset ? "" : String(value));
         setLocalError("");
         setEditing(true);
       }}
       type="button"
     >
-      <span>{value}{suffix ? <span className="text-muted"> {suffix}</span> : null}</span>
+      <span>{unset ? "Указать цену" : value}{suffix && !unset ? <span className="text-muted"> {suffix}</span> : null}</span>
       <span className="edit-pencil" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" /></svg></span>
       <span className={`save-status save-status-${status}`}>{statusIcon(status)}</span>
     </button>
@@ -224,7 +228,7 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
     [prices],
   );
   const extraRates = prices.filter((p) => p.category === "base" && metadataOf(p).family);
-  const addons = prices.filter((p) => p.category === "addon");
+  const addons = prices.filter((p) => p.category === "addon" && !isGlassPrice(p));
   const modifiers = prices.filter((p) => p.category === "modifier" || p.category === "discount");
   const frameMaterials = materials.filter((m) => m.kind === "frame");
 
@@ -269,10 +273,17 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
     }
   };
 
+  const edit = (p: Price, unset = false) => (
+    <EditableNumber label={p.name} value={p.amount} suffix="$/м²" unset={unset}
+      status={priceStatus[p.id] || "idle"} onSave={(v) => savePrice(p, v)} />
+  );
+
   return (
     <div className="pricing-stack">
       {[...Object.values(priceStatus), ...Object.values(materialStatus)].includes("error") &&
         <div className="error-banner" role="alert">{conflict || "Не удалось сохранить значение. Повторите изменение в строке со знаком ✗."}</div>}
+
+      <GlassPrices prices={prices} edit={(p) => edit(p, Boolean(metadataOf(p).unset))} />
 
       {/* ===== BASE RATES — one section per partition type ===== */}
       {PARTITION_TYPES.map((pt) => {
@@ -330,7 +341,7 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
         <section className="pricing-section">
           <h3 className="pricing-section-title">Душевые, цельное стекло и распашные двери</h3>
           <p className="pricing-section-hint">
-            Пока стоит 0, бот не называет цену и говорит, что мастер назовёт её после замера. Впишите ставку с фурнитурой, и бот начнёт считать сам. Рифлёное стекло всегда после замера.
+            Пока цены нет, бот говорит, что мастер назовёт её после замера. Впишите ставку с фурнитурой, и бот начнёт считать сам. Для серого, бронзы и рифлёного нужна ещё доплата в разделе «Стекло».
           </p>
           <div className="table-card">
             <table className="data-table price-edit-table">
@@ -343,7 +354,7 @@ export default function PriceTable({ initData, materials, onMaterialSaved, onPri
               <tbody>
                 {extraRates.map((p) => (
                   <PriceRow key={p.id} label={p.name} editProps={{
-                    label: p.name, value: p.amount, suffix: "$/м²",
+                    label: p.name, value: p.amount, suffix: "$/м²", unset: !p.amount,
                     status: priceStatus[p.id] || "idle", onSave: (v) => savePrice(p, v),
                   }} />
                 ))}

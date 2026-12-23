@@ -29,6 +29,7 @@ def price_args(details: dict) -> dict:
         "system": details.get("system"),
         "shape_side": details.get("shape_side"),
         "door_width": details.get("door_width"),
+        "matting_style": details.get("matting_style"),
     }
 
 

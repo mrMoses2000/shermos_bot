@@ -3,6 +3,7 @@ import { amount, clock, dayInText } from "../format";
 import ConfirmButton from "./ConfirmButton";
 import OrderStatusBadge from "./OrderStatusBadge";
 import OrderTape from "./OrderTape";
+import PrivateImage from "./PrivateImage";
 
 export type Order = {
   request_id: string;
@@ -97,6 +98,12 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
               <a href={order.preview} target="_blank" rel="noreferrer">Страница клиента</a>
               <a href={"https://wa.me/" + order.chat_id} target="_blank" rel="noreferrer">WhatsApp</a>
             </div>
+          )}
+          {Boolean(order.details_json?.client_example) && (
+            <figure className="client-example">
+              <PrivateImage path={`/api/orders/${encodeURIComponent(order.request_id)}/example`} alt="Фото, которое прислал клиент" />
+              <figcaption>Клиент прислал это фото и хочет похожую перегородку.</figcaption>
+            </figure>
           )}
           <div className="acts">
             {next && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onStatus(order, next[0])}>{next[1]}</button>}

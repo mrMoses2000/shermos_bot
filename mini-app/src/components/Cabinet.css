@@ -162,6 +162,9 @@
 .order-arrow { color: var(--ink-2); transition: transform var(--transition); }
 .is-open .order-arrow { transform: rotate(180deg); }
 .order-more { display: grid; gap: 14px; padding: 6px 18px 20px; }
+.client-example { display: grid; gap: 8px; margin: 0; }
+.client-example img { width: 100%; max-width: 280px; min-height: 160px; max-height: 340px; object-fit: contain; justify-self: start; border-radius: 10px; background: var(--color-bg-tertiary); }
+.client-example figcaption { font-size: 14px; color: var(--color-text-secondary); }
 
 @media (max-width: 560px) {
   .order-top { grid-template-columns: 72px minmax(0, 1fr) 18px; gap: 2px 12px; padding: 14px; }

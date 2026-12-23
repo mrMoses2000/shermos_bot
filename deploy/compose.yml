@@ -37,7 +37,9 @@ services:
       WAHA_API_KEY: ${WAHA_API_KEY:?}
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
-      WHATSAPP_DOWNLOAD_MEDIA: "false"
+      WAHA_EVENTS_DOWNLOAD_MEDIA: "true"
+      WAHA_EVENTS_DOWNLOAD_MEDIA_MIMETYPES: image
+      WAHA_API_DOWNLOAD_MEDIA: "false"
       WHATSAPP_RESTART_ALL_SESSIONS: "true"
     volumes: ["sessions:/app/.sessions"]
     mem_limit: 512m

@@ -111,6 +111,13 @@ MATTING_ALIASES = {
     "matting_logo": "matting_logo",
 }
 
+GLASS_ALIASES = {
+    "прозрачное": "1", "clear": "1",
+    "серое": "2", "графит": "2", "графитовое": "2", "тонированное": "2", "чёрное": "2", "черное": "2", "gray": "2",
+    "бронза": "3", "бронзовое": "3", "коричневое": "3", "bronze": "3",
+    "рифлёное": "4", "рифленое": "4", "fluted": "4",
+}
+
 WALL_ALIASES = {
     "front": "front",
     "main": "front",
@@ -204,7 +211,8 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
         normalized["handle_wall"] = normalize_wall(normalized.get("handle_wall"))
     if "door_wall" in normalized:
         normalized["door_wall"] = normalize_wall(normalized.get("door_wall"))
-    normalized["glass_type"] = str(normalized.get("glass_type") or "1")
+    glass = str(normalized.get("glass_type") or "1")
+    normalized["glass_type"] = GLASS_ALIASES.get(glass.strip().lower(), glass)
     normalized["frame_color"] = str(normalized.get("frame_color") or "1")
     if normalized.get("width_b") in ("", 0):
         normalized["width_b"] = None

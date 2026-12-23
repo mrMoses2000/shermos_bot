@@ -13,6 +13,7 @@ from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
 from src.engine.pricing_cache import pricing_cache
+from src.utils.json_tools import ensure_json_object
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"], dependencies=[Depends(require_auth)])
 
@@ -112,11 +113,16 @@ async def _change_price(conn, price_id, fields, request, version=None):
         fields["amount"] = Decimal(str(fields["amount"]))
         if fields["amount"] != fields["amount"].quantize(Decimal("0.01")):
             raise HTTPException(422, "Укажите не более двух знаков после запятой.")
-    if all(current[key] == value for key, value in fields.items()):
+    meta = ensure_json_object(current["metadata"])
+    was_unset = bool(meta.pop("unset", False)) and "amount" in fields
+    if was_unset:
+        fields["metadata"] = meta
+    elif all(current[key] == value for key, value in fields.items()):
         return dict(current)
     price = await postgres.update_price(conn, price_id, **fields)
-    if current["amount"] != price["amount"]:
-        await _record(conn, price, current["amount"], request)
+    if was_unset or current["amount"] != price["amount"]:
+        # "Not set" is not a price, so the history offers no way back to it.
+        await _record(conn, price, None if was_unset else current["amount"], request)
     return price
 
 

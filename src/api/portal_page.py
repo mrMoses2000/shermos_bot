@@ -47,7 +47,7 @@ repeating-linear-gradient(90deg,rgba(20,24,28,.4) 0 1px,transparent 1px 2.5%) 0 
 .tape li:first-child{justify-content:flex-start}.tape li:last-child{justify-content:flex-end}
 .tape .now{color:var(--ink);font-weight:600}
 .panel{background:var(--panel);border-radius:14px;padding:18px}
-.panel h2,.works h2{font-size:17px;line-height:1.3;font-weight:600}
+.panel h2{font-size:17px;line-height:1.3;font-weight:600}
 .visit{display:grid;gap:12px}
 .visit-time{font-size:15px;color:var(--ink-2);margin-top:2px}
 .warn{padding:12px 14px;border-radius:10px;background:#fff4c7}
@@ -61,11 +61,19 @@ font-weight:600;text-align:center;text-decoration:none;color:var(--ink);backgrou
 .views-note{padding:0 18px 14px}
 .views{background:var(--panel);border-radius:14px;overflow:hidden;position:relative}
 .views input{position:absolute;opacity:0;pointer-events:none}
-.shot{display:none}.shot img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;background:var(--sunk)}
+.shot{display:none;position:relative}
+.shot img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;background:var(--sunk)}
+.work img{object-fit:contain}
+.mark{position:absolute;top:12px;left:12px;padding:5px 10px;border-radius:6px;background:var(--tape);font-size:14px;font-weight:600}
+.shot figcaption{padding:12px 18px 2px;font-size:15px}
+.step{position:absolute;top:calc(40% - 40px);width:60px;height:80px;display:flex;align-items:center;cursor:pointer}
+.step span{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.88);font-size:22px;line-height:1}
+.step:hover span{background:#fff}.prev{left:0;padding-left:8px}.next{right:0;justify-content:flex-end;padding-right:8px}
 .thumbs{display:grid;grid-template-columns:repeat(auto-fit,minmax(56px,1fr));gap:8px;padding:10px}
 .thumb{display:contents}
 .thumb label{display:block;max-width:92px;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent}
 .thumb label img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;border-radius:5px}
+.thumb small{display:block;font-size:11.5px;line-height:1.5;text-align:center;color:var(--ink-2)}
 .price{font-size:32px;line-height:1.15;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;white-space:nowrap;word-spacing:.09em}
 .kgs{font-size:17px;margin-top:4px;font-variant-numeric:tabular-nums}
 .rate{font-size:14px;color:var(--ink-2)}
@@ -76,11 +84,6 @@ dl div{display:grid;grid-template-columns:minmax(92px,36%) 1fr;gap:12px;padding:
 dl div:first-child{border-top:0}
 dt{color:var(--ink-2)}dd{overflow-wrap:anywhere}
 .sum dl div{grid-template-columns:1fr auto;font-variant-numeric:tabular-nums}
-.works{margin-top:28px}
-.cards{display:grid;gap:12px;margin-top:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr))}
-@media(max-width:699px){.cards{display:flex;overflow-x:auto;scroll-snap-type:x proximity;margin-inline:-16px;padding-inline:16px;scroll-padding:16px}.card{flex:0 0 68%;scroll-snap-align:start}}
-.card img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;background:var(--sunk)}
-.card figcaption{padding-top:8px;font-size:14px;color:var(--ink-2)}
 .foot{margin-top:32px;font-size:13px;color:var(--ink-2)}
 @media(min-width:860px){
 .wrap{padding:0 32px 56px}.top{height:72px}
@@ -196,29 +199,50 @@ def _visit_panel(order_number: str, order_status, visit) -> str:
     return f'<section class="panel visit"><div class="acts">{button}</div><p class="hint">{hint}</p></section>'
 
 
-def _views_html(token: str, keys: list[str], straight: bool) -> str:
-    if not keys:
-        return ""
+def _work_title(work) -> str:
+    return work["title"] or " · ".join(
+        str(work[k]) for k in ("object_type", "shape", "glass_type", "matting") if work[k]) or "Похожая перегородка"
+
+
+def _views_html(token: str, keys: list[str], straight: bool, works=()) -> str:
+    """One strip: pictures of the ordered partition first, then photos of real works with a mark."""
     names = {"0deg": "Вид спереди", "30deg": "Вид под углом"} if straight else {}
     names["photo"] = "Вид в интерьере"
+    items = [(names.get(key, f"Вид {index + 1}"), f"/o/{token}/render/{quote(str(key), safe='')}", False)
+             for index, key in enumerate(keys)]
+    items += [(_work_title(work), f"/o/{token}/photo/{quote(str(work['photo_id']), safe='')}", True) for work in works]
+    if not items:
+        return ""
     rules, inputs, shots, thumbs = [], [], [], []
-    for index, key in enumerate(keys):
-        name = e(names.get(key, f"Вид {index + 1}"))
-        src = f"/o/{token}/render/{e(quote(str(key), safe=''))}"
+    last = len(items) - 1
+    for index, (name, src, real) in enumerate(items):
+        name, src = e(name), e(src)
         load = 'fetchpriority="high"' if index == 0 else 'loading="lazy"'
-        shots.append(f'<figure class="shot s{index}"><img {load} decoding="async" alt="Ваша перегородка. {name}" src="{src}?w=960"></figure>')
-        if len(keys) > 1:
+        about = f"Пример работы. {name}" if real else f"Ваша перегородка. {name}"
+        steps = "".join(
+            f'<label class="step {cls}" for="v{target}" aria-hidden="true"><span>{sign}</span></label>'
+            for cls, target, sign in (("prev", index - 1, "‹"), ("next", index + 1, "›")) if 0 <= target <= last)
+        mark = '<span class="mark">Пример работы</span>' if real else ""
+        caption = f"<figcaption>{name}</figcaption>" if real else ""
+        shots.append(f'<figure class="shot s{index}{" work" if real else ""}"><img {load} decoding="async" alt="{about}" '
+                     f'src="{src}?w=960">{mark}{steps}{caption}</figure>')
+        if last:
             rules.append(f"#v{index}:checked~.s{index}{{display:block}}"
                          f"#v{index}:checked~.thumbs label[for=v{index}]{{border-color:var(--ink)}}"
                          f"#v{index}:focus-visible~.thumbs label[for=v{index}]{{outline:3px solid var(--ink);outline-offset:2px}}")
-            inputs.append(f'<input type="radio" name="view" id="v{index}" aria-label="{name}"{" checked" if index == 0 else ""}>')
-            thumbs.append(f'<div class="thumb"><label for="v{index}"><img loading="lazy" decoding="async" alt="{name}" src="{src}?w=320"></label></div>')
+            inputs.append(f'<input type="radio" name="view" id="v{index}" aria-label="{about}"{" checked" if index == 0 else ""}>')
+            note = "<small>Пример</small>" if real else ""
+            thumbs.append(f'<div class="thumb"><label for="v{index}"><img loading="lazy" decoding="async" alt="{about}" '
+                          f'src="{src}?w=320">{note}</label></div>')
         else:
             rules.append(".s0{display:block}")
     strip = f'<div class="thumbs">{"".join(thumbs)}</div>' if thumbs else ""
-    if "photo" in keys:
-        strip += '<p class="hint views-note">На виде в интерьере обстановка условная. Размеры и вид стекла из вашего заказа.</p>'
-    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="3D-визуализация">'
+    notes = ["На виде в интерьере обстановка условная, размеры и стекло из вашего заказа."] if "photo" in keys else []
+    if works:
+        notes.append("Фото с пометкой «Пример работы» — наши готовые перегородки похожего типа.")
+    if notes:
+        strip += f'<p class="hint views-note">{" ".join(notes)}</p>'
+    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="3D и примеры работ">'
             f'{"".join(inputs)}{"".join(shots)}{strip}</section>')
 
 
@@ -261,7 +285,7 @@ def _breakdown(price: dict) -> str:
         if details.get("area_sq_m") and details.get("base_rate_per_sqm") and details.get("base_price"):
             lines.append((f"{_amount(details['area_sq_m'])} м² × {_amount(details['base_rate_per_sqm'])} {currency}",
                           _amount(details["base_price"])))
-        for key, label, sign in (("matting_price", "Матировка", ""), ("complex_pattern_price", "Сложный рисунок", ""),
+        for key, label, sign in (("glass_price", "Цвет и фактура стекла", ""), ("matting_price", "Матировка", ""), ("complex_pattern_price", "Сложный рисунок", ""),
                                  ("frame_surcharge", "Цвет профиля", ""), ("handle_price", "Ручка", ""),
                                  ("volume_discount", "Скидка за площадь", "−")):
             if details.get(key):
@@ -288,16 +312,6 @@ def _price(price: dict) -> str:
             f"{second}{third}{_breakdown(price)}</section>")
 
 
-def _works(token: str, works) -> str:
-    cards = []
-    for work in works:
-        label = work["title"] or " · ".join(
-            str(work[k]) for k in ("object_type", "shape", "glass_type", "matting") if work[k])
-        cards.append(f'<figure class="card"><img loading="lazy" decoding="async" alt="Пример работы" '
-                     f'src="/o/{token}/photo/{e(quote(str(work["photo_id"]), safe=""))}"><figcaption>{e(label)}</figcaption></figure>')
-    return f'<section class="works"><h2>Наши похожие работы</h2><div class="cards">{"".join(cards)}</div></section>' if cards else ""
-
-
 _MARK = ('<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">'
          '<path d="M3 3h18v18H3zM12 3v18M3 9h18" stroke="#14181c" stroke-width="2.2"/></svg>')
 
@@ -316,9 +330,9 @@ def render_page(token: str, order: dict, visit, works, view_keys: list[str]) -> 
         f'<main><div class="layout"><section class="status"><h1>{e(title)}</h1><p class="lead">{e(lead)}</p>'
         f'{tape(progress(status, visit["status"] if visit else None))}</section>'
         f"{_visit_panel(number, status, visit)}"
-        f'{_views_html(safe, view_keys, params.get("shape") == "Прямая")}'
+        f'{_views_html(safe, view_keys, params.get("shape") == "Прямая", works)}'
         f"{_price(price)}"
         f"{_specs(params, price)}"
-        f"</div>{_works(safe, works)}</main>"
+        f"</div></main>"
         '<footer class="foot">Ссылка действует 30 дней. Не передавайте её другим людям.</footer></div></body></html>'
     )

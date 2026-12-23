@@ -825,6 +825,9 @@ def create_partition_mesh(params):
     full_glass_mesh.apply_transform(center_offset)
     if full_handle_mesh:
         full_handle_mesh.apply_transform(center_offset)
+    if studio:
+        from src.render.catalog import framed_plan
+        params["room_plan"] = framed_plan(full_frame_mesh.bounds, params, FT)
 
     return full_frame_mesh, full_glass_mesh, full_handle_mesh
 
@@ -939,7 +942,7 @@ def render_scene(frame_mesh, glass_mesh, params, handle_mesh=None, y_rotation_de
     if studio:
         from src.render.catalog import add_glass, add_room
 
-        add_room(scene, frame_mesh, cam_rotation_y, view_half_width, view_half_height, x_rot_angle)
+        add_room(scene, frame_mesh, cam_rotation_y, view_half_width, view_half_height, x_rot_angle, params.get("room_plan"))
         add_glass(scene, glass_mesh, params, y_rot_angle)
 
     camera = pyrender.OrthographicCamera(

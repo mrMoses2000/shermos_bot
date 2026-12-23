@@ -85,6 +85,54 @@ describe("PricingEditor — smoke", () => {
     expect(container.innerHTML).toContain("Цены");
   });
 
+  it("lists every kind of glass, asks for missing prices and saves zero as a price", async () => {
+    const row = (id: string, name: string, category: string, amount: number, metadata = {}) =>
+      ({ id, name, category, amount, currency: "USD", updated_at: "2026-12-23T00:00:00Z", metadata: { unit: "sqm", ...metadata } });
+    const gray = row("glass_gray", "Серое (графит)", "glass", 0, { glass_type: "2", unset: true });
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "PATCH") {
+        sent.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ ...gray, metadata: { glass_type: "2", unit: "sqm" } }), { status: 200 });
+      }
+      if (!url.includes("/prices")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      return new Response(JSON.stringify({ items: [
+        gray,
+        row("glass_bronze", "Бронза", "glass", 9, { glass_type: "3" }),
+        row("addon_matting_band", "Широкая матовая полоса", "addon", 12),
+        row("addon_handle", "Дверная ручка", "addon", 80, { unit: "piece" }),
+      ] }), { status: 200 });
+    }));
+    await act(async () => {
+      root.render(<PricingEditor initData={{ jwt: true }} />);
+      await flushAsync();
+    });
+
+    const looks = [...container.querySelectorAll(".glass-look")].map((look) => look.closest("tr")?.textContent ?? "");
+    expect(looks).toHaveLength(4);
+    expect(looks[0]).toContain("Прозрачное");
+    expect(looks[1]).toContain("Серое (графит)Указать цену");
+    expect(looks[2]).toContain("Бронза9 $/м²");
+    // Matting is not repeated among the other extras.
+    expect(container.textContent?.split("Широкая матовая полоса")).toHaveLength(2);
+
+    await act(async () => { container.querySelector<HTMLElement>('[aria-label="Серое (графит): указать цену"]')?.click(); });
+    const field = container.querySelector<HTMLInputElement>(".inline-price input")!;
+    expect(field.value).toBe("");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "0");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      field.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushAsync();
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain("/api/pricing/prices/glass_gray");
+    expect(sent[0].body).toMatchObject({ amount: 0 });
+  });
+
   it("does not crash when API returns 404 for both endpoints", async () => {
     vi.stubGlobal(
       "fetch",

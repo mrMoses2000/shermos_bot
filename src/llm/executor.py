@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 
 import aiohttp
+import json
 import os
 import re
 import shlex
 import signal
+import tempfile
 import time
 from pathlib import Path
 
@@ -88,39 +90,55 @@ async def call_llm(prompt: str) -> str:
             async with session.post(settings.inference_url, json={"prompt": prompt}) as response:
                 response.raise_for_status()
                 return (await response.json())["text"]
+    flags = shlex.split(settings.llm_cli_flags) if settings.llm_cli_flags.strip() else []
+    # Two modes: if flags contain -p, append prompt as CLI arg.
+    # Otherwise, pipe prompt via stdin (no size limit, safer).
+    use_stdin = "-p" not in flags and "--prompt" not in flags
+    command = [settings.llm_cli_command, *flags] if use_stdin else [settings.llm_cli_command, *flags, prompt]
+    return await _run_cli(command, prompt.encode("utf-8") if use_stdin else None,
+                          str(Path(__file__).resolve().parents[2]), settings.llm_timeout_seconds)
+
+
+# The model may only read the picture that lies in its own empty folder.
+_LOOK_SETTINGS = json.dumps({"permissions": {"deny": [
+    "command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]}})
+
+
+async def look_at_file(prompt: str, name: str, content: bytes, timeout_s: float) -> str:
+    """Ask the model about one file. It runs in a temporary folder that holds nothing else."""
+    flags = shlex.split(settings.llm_cli_flags)
+    if flags[-1:] != ["-p"]:
+        raise RuntimeError("Looking at files needs CLI flags that end with -p")
+    with tempfile.TemporaryDirectory(prefix="look-") as folder:
+        await asyncio.to_thread((Path(folder) / name).write_bytes, content)
+        command = [settings.llm_cli_command, *flags[:-1], "--settings", _LOOK_SETTINGS, "-p", prompt]
+        return await _run_cli(command, None, folder, timeout_s)
+
+
+async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, timeout_s: float) -> str:
     semaphore = _get_semaphore()
     wait_start = time.perf_counter()
     async with semaphore:
         waited = time.perf_counter() - wait_start
         exec_start = time.perf_counter()
-        flags = shlex.split(settings.llm_cli_flags) if settings.llm_cli_flags.strip() else []
-        # Two modes: if flags contain -p, append prompt as CLI arg.
-        # Otherwise, pipe prompt via stdin (no size limit, safer).
-        use_stdin = "-p" not in flags and "--prompt" not in flags
-        if use_stdin:
-            command = [settings.llm_cli_command, *flags]
-        else:
-            command = [settings.llm_cli_command, *flags, prompt]
         env = os.environ.copy()
         # Gemini CLI reads these env vars; pydantic-settings loads .env
         # into Python objects but NOT into os.environ, so propagate manually.
         _dotenv = _read_dotenv_gemini_vars()
         env.update(_dotenv)
-        project_root = Path(__file__).resolve().parents[2]
         process = await asyncio.create_subprocess_exec(
             *command,
-            cwd=str(project_root),
-            stdin=asyncio.subprocess.PIPE if use_stdin else None,
+            cwd=cwd,
+            stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
             env=env,
         )
         try:
-            stdin_bytes = prompt.encode("utf-8") if use_stdin else None
             stdout, stderr = await asyncio.wait_for(
                 process.communicate(input=stdin_bytes),
-                timeout=settings.llm_timeout_seconds,
+                timeout=timeout_s,
             )
         except asyncio.TimeoutError as exc:
             if process.returncode is None:
@@ -138,7 +156,6 @@ async def call_llm(prompt: str) -> str:
         # before clients hit the actual ceiling. Threshold = 70% of the
         # configured timeout — chosen to give us roughly a 30% headroom
         # alarm window.
-        timeout_s = settings.llm_timeout_seconds
         log_level = logger.warning if duration >= timeout_s * 0.7 else logger.info
         log_level(
             "llm_call_finished",

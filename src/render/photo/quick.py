@@ -24,9 +24,12 @@ def meshes(params):
             mesh.apply_translation(part["c"])
         mesh.apply_transform(_UPRIGHT)
         (glass if part["m"] == "glass" else frame).append(mesh)
+    params["room_plan"] = plan
     params["frost_zones"] = matte_zones(details.get("matting"), details.get("matting_style"), 0.0, 1.0)
     metal, panes = trimesh.util.concatenate(frame), trimesh.util.concatenate(glass)
     centre = -trimesh.util.concatenate([metal, panes]).bounds.mean(axis=0)
     metal.apply_translation(centre)
     panes.apply_translation(centre)
+    plan["path"] = [(x + centre[0], centre[2] - y) for x, y in plan["points"]]
+    plan["floor"] = float(centre[1])
     return metal, panes, None

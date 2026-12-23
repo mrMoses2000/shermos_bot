@@ -2,11 +2,17 @@
 import hashlib
 import hmac
 import re
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from src.config import settings
+from src.utils.logger import setup_logger
 
+logger = setup_logger(__name__)
+
+UNREADABLE = "[Вложение недоступно. Попроси клиента описать его текстом.]"
+_FILE = re.compile(r"/api/files/[A-Za-z0-9._/@=-]{1,300}")
 _PHONE = re.compile(r"([1-9][0-9]{6,14})(?::[0-9]{1,5})?@(c\.us|s\.whatsapp\.net)")
 
 
@@ -38,6 +44,24 @@ async def get(path: str) -> dict:
             return await resp.json()
 
 
+async def picture(media: dict) -> str | None:
+    """Take a client's picture from WAHA. The address in the event only gives the file name."""
+    from src.engine import example
+
+    path = urlsplit(str(media.get("url") or "")).path
+    if not _FILE.fullmatch(path) or ".." in path:
+        return None
+    headers = {"X-Api-Key": settings.waha_api_key}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(settings.waha_url + path, headers=headers, allow_redirects=False) as resp:
+                resp.raise_for_status()
+                return await example.store(await example.read_limited(resp))
+    except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        logger.warning("client_picture_not_loaded", extra={"error_type": type(exc).__name__})
+        return None
+
+
 async def normalize(event: dict) -> dict | None:
     if event.get("event") != "message" or event.get("session") != "default":
         return None
@@ -60,12 +84,20 @@ async def normalize(event: dict) -> dict | None:
     phone = phone_of(jid)
     if not audience_includes(phone) or phone == me:
         return None
+    role = "manager" if phone in settings.manager_whatsapp_numbers_list else "client"
     body = (msg.get("body") or "").strip()
-    if not body:
-        if not msg.get("hasMedia"):
-            return None
-        body = "[Вложение недоступно. Попроси клиента описать его текстом.]"
+    media = msg.get("media") or {}
+    name = None
+    if msg.get("hasMedia"):
+        kind = str(media.get("mimetype") or "")
+        if role == "client" and kind.startswith("image/"):
+            name = await picture(media)
+        if name is None:
+            body = f"{body}\n{UNREADABLE}".strip()
+    if not body and not name:
+        return None
     return {
         "external_id": str(msg["id"]), "text": body[:6000], "phone_e164": phone,
-        "jid": jid, "bridge_role": "manager" if phone in settings.manager_whatsapp_numbers_list else "client",
+        "jid": jid, "bridge_role": role,
+        **({"msg_type": "image", "media_path": name, "media_mime": "image/jpeg"} if name else {}),
     }

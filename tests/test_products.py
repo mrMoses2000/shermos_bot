@@ -115,7 +115,7 @@ def test_owner_rate_turns_the_calculation_on():
     cache._prices["rate_shower_sliding"]["amount"] = 100
     order = {**details(shape="Прямая", partition_type="sliding_2"), "matting": "matting_solid"}
     assert calculate_price(**{**price_args(order), "cache": cache})["total_price"] == round(2.4 * 107, 2)
-    # Fluted glass costs more, and the rate says nothing about it.
+    # Fluted glass costs more. The master names the price until the owner sets the surcharge for it.
     assert calculate_price(**{**price_args({**order, "glass_type": "4"}), "cache": cache})["on_request"]
 
 
@@ -177,3 +177,20 @@ def test_sliding_office_glass_has_a_door():
     order = details("office", shape="Прямая", partition_type="sliding_2", system="frameless", width_a=3, height=2.6)
     glass = [p for p in build(order)["parts"] if p["m"] == "glass"]
     assert len({round(p["c"][1], 3) for p in glass}) == 2
+
+
+def test_shower_grip_is_inside_and_towel_bar_is_outside():
+    """People take the door by the vertical grip from inside; the towel hangs on the bar outside."""
+    parts = build(details(**SHOWERS["swing"]))["parts"]
+    leaf = min((p["c"] for p in parts if p["m"] == "glass"), key=lambda c: c[1])  # The open door leans to the viewer.
+    rods = [(p["a"], p["b"]) for p in parts if p["k"] == "rod" and p["m"] == "metal"]
+    (grip,) = [a for a, b in rods if 0.2 < b[2] - a[2] < 0.3]
+    ((start, end),) = [(a, b) for a, b in rods if abs(a[2] - b[2]) < 0.001 and abs(a[0] - b[0]) > 0.3]
+    along = (start[0] - end[0], start[1] - end[1])
+    length = (along[0] ** 2 + along[1] ** 2) ** 0.5
+    # Distance from the leaf. The viewer stands outside at negative y, so inside is positive.
+    into = (-along[1] / length, along[0] / length)
+    distance = lambda point: (point[0] - leaf[0]) * into[0] + (point[1] - leaf[1]) * into[1]  # noqa: E731
+    assert into[1] > 0
+    assert distance(grip) == pytest.approx(0.05, abs=0.01)
+    assert distance(start) == pytest.approx(-0.05, abs=0.01)
