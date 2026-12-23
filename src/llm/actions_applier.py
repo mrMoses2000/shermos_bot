@@ -457,7 +457,7 @@ async def apply_actions(
             if params.address is not None:
                 raise ValueError("Напишите новый адрес отдельным сообщением, я передам его мастеру.")
             own = await pg_pool.fetchrow(
-                "SELECT pending_reschedule_at FROM measurements WHERE id=$1 AND client_chat_id=$2 "
+                "SELECT scheduled_time, pending_reschedule_at FROM measurements WHERE id=$1 AND client_chat_id=$2 "
                 "AND status IN ('scheduled','confirmed')", m_id, chat_id,
             )
             if not own:

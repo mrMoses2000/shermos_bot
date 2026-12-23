@@ -261,6 +261,36 @@ async def test_visit_is_booked_and_cancelled_with_ordinary_words(chat, monkeypat
     assert text.startswith("Замер ") and "отменил" in text and "№" not in text
 
 
+def _workday(days):
+    day = datetime.now(UTC) + timedelta(days=days, hours=6)
+    return day + timedelta(days=day.weekday() == 6)
+
+
+@pytest.mark.integration
+async def test_client_asks_for_another_time_and_the_master_agrees(chat, monkeypatch):
+    pool = chat.pool
+    old = _workday(2).replace(hour=5, minute=0, second=0, microsecond=0)
+    mid = await pool.fetchval(
+        "INSERT INTO measurements (client_chat_id, scheduled_time, client_name, address, status) "
+        "VALUES ($1, $2, 'Айбек', 'Манаса 1', 'confirmed') RETURNING id", CHAT, old)
+    await postgres.upsert_conversation_state(
+        pool, CHAT, "scheduling", "measurement_scheduled", {"_measurement_id": mid, "_rendered_order_id": "q"})
+    new = _workday(4)
+    chat.model.return_value = json.dumps({"reply_text": "Спрошу", "actions": {
+        "update_measurement": {"date": f"{new:%Y-%m-%d}", "time": "12:00"}}})
+    await chat.handle(await chat.arrive("а можно в другой день в 12?"))
+    assert chat.sent[-1].startswith("Спрошу мастера, сможет ли он") and "12:00" in chat.sent[-1]
+    asked = await visits.last_said(pool, 70000000002, "manager")
+    assert f"№{mid} с {old.day} " in asked and "в 12:00" in asked and "Сможете?" in asked
+
+    await visits.decide(pool, mid, "proposal", date=f"{new:%Y-%m-%d}", time="12:00")
+    calls = chat.model.await_count
+    await chat.handle(await chat.arrive("да, подходит"))
+    row = await pool.fetchrow("SELECT status, scheduled_time FROM measurements WHERE id=$1", mid)
+    assert row["status"] == "confirmed" and row["scheduled_time"].hour == 6 and row["scheduled_time"].day == new.day
+    assert chat.model.await_count == calls
+
+
 @pytest.mark.integration
 async def test_drawing_is_announced_before_the_picture(chat, monkeypatch):
     order = []
