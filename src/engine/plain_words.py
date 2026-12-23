@@ -13,6 +13,8 @@ please да ну тоже смогу сможем буду будем жду ж�
 _AFTER_NO = _FILLER | set("""надо нужно подходит могу смогу сможем удобно получится получается выйдет отменяйте
 отменяй отменить отменяем как есть было пусть прежнее старое лучше буду хочу устраивает к сожалению""".split())
 
+# «Свободно? Если да, запишите» asks and agrees at the same time.
+_BOOK = re.compile(r"\bзапи(?:ши|шите|сывай|сывайте)\b")
 _VISIT = re.compile(r"\b(замер\w*|мастер\w*|приех\w+|приезжа\w+|өлчө\w+|уста\w*|measur\w+|visit\w*)")
 _WISH = re.compile(r"\b(хо(?:чу|тим|тел\w*)|дава\w+|запи\w+|можно|нуж\w+|соглас\w+|надо|готов\w*|приезжа\w+|приех\w+"
                    r"|пусть|жд\w+|когда|удобно|керек|кел\w+|жаз\w+|want|need|book|please|when)\b")
@@ -22,6 +24,8 @@ _WHEN = re.compile(r"\b(сегодня|завтра|послезавтра|по�
                    r"|\d{1,2}:\d\d|(?:в|к|на) (?:\d{1,2}|час|два|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать"
                    r"|двум|трем|четырем|пяти|шести|семи|восьми|девяти|десяти)"
                    r"(?=\s*(?:$|[.,!?:]|час|утра|дня|вечера|норм|ок|удобно|подойдет|подходит|пойдет|можно|давай|буду|жд))"
+                   r"|(?:в )?пол(?:овин[еу] )? ?(?:перв|втор|четверт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат)ого"
+                   r"|(?:в )?пол(?:овин[еу] )? ?третьего"
                    r"|\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))(?!\w)")
 
 
@@ -95,7 +99,8 @@ def _offers_visit(asked: str) -> bool:
 def may_agree(text: str, asked: str) -> bool:
     """We have just offered a visit and the answer is not a refusal. Then the model may read a consent in any words."""
     low = _about_the_visit(text)
-    return bool(low and "?" not in low and not _DOUBT.search(low) and _offers_visit(asked))
+    asks_only = "?" in low and not re.search(r"\b(давай\w*|приезжай\w*|жд[уе]\w*)\b", low)
+    return bool(low and not asks_only and not _DOUBT.search(low) and _offers_visit(asked))
 
 
 def wants_visit(text: str, asked: str = "") -> bool:
@@ -108,7 +113,7 @@ def wants_visit(text: str, asked: str = "") -> bool:
         return True
     if re.search(r"\bзапи(?:ши|сать|саться)", low) and _WHEN.search(low):
         return True
-    return _offers_visit(asked) and bool(says_yes(low) or _WHEN.search(low))
+    return _offers_visit(asked) and bool(says_yes(low) or _WHEN.search(low) or _BOOK.search(low))
 
 
 _ASK = {

@@ -37,6 +37,8 @@ OFFER = VISIT_OFFER
     ("да", "Показать в 3D и посчитать?", False), ("да", "Отменить замер 24 декабря в 10:00?", False),
     ("сколько стоит замер?", OFFER, False), ("замер пока не нужен", OFFER, False),
     ("рисовать не надо, и так понятно. давайте замер в субботу после обеда, адрес тот же", "Показать в 3D?", True),
+    ("а пораньше, в полдесятого, свободно? если да, запишите", OFFER, True), ("запишите", OFFER, True),
+    ("в половине третьего", OFFER, True), ("запишите в полдесятого", "Хорошо.", True), ("запишите мой номер", "Хорошо.", False),
     ("да, в два норм", OFFER, True), ("👍", OFFER, True), ("не против, к трём подойдёт", OFFER, True), ("норм", OFFER, True),
     ("не рисуйте", OFFER, False), ("картинку не надо, замер тоже не нужен", OFFER, False), ("давайте потом", OFFER, False),
     ("а можно в 3 створки?", OFFER, False), ("высота 2.70", OFFER, False), ("размер 3 на 2,5", "", False),
@@ -47,7 +49,7 @@ def test_consent_to_a_visit(text, asked, agreed):
 
 @pytest.mark.parametrize("text, asked, possible", [
     ("валяйте, жду", OFFER, True), ("тогда ближе к вечеру", OFFER, True), ("валяйте", "Показать в 3D?", False),
-    ("не, пока подумаю", OFFER, False), ("а сколько ждать заказ?", OFFER, False), ("валяйте", "Хорошо.", False),
+    ("свободно у вас? давайте тогда", OFFER, True), ("не, пока подумаю", OFFER, False), ("а сколько ждать заказ?", OFFER, False), ("валяйте", "Хорошо.", False),
 ])
 def test_model_may_read_a_consent_only_after_our_offer(text, asked, possible):
     assert not wants_visit(text, asked) or possible
