@@ -172,6 +172,16 @@ describe("Visit card", () => {
     expect(container.querySelector('input[type="datetime-local"]')).not.toBeNull();
   });
 
+  it("shows the master what the client asked for, but not after the visit is closed", () => {
+    const notes = "Клиент просит: взять образцы серого стекла.";
+    const draw = (status: string) => act(() => root.render(
+      <MeasurementCalendar items={[{ ...visit, status, notes }]} zone="Asia/Bishkek" busy={false} decide={vi.fn()} />));
+    draw("confirmed");
+    expect(text()).toContain(notes);
+    draw("cancelled");
+    expect(text()).not.toContain(notes);
+  });
+
   it("needs a reason before it cancels", async () => {
     const decide = vi.fn();
     act(() => root.render(<MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={decide} />));
