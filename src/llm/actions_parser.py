@@ -17,7 +17,7 @@ from src.models import (
 )
 from src.utils.json_tools import ensure_json_object
 
-FALLBACK = ActionsJson(reply_text="Ошибка, попробуйте снова", actions=None)
+FALLBACK = ActionsJson(reply_text="Не получилось ответить с первого раза. Напишите, пожалуйста, ещё раз.", actions=None)
 
 
 def _extract_fenced_json(raw_output: str) -> str | None:

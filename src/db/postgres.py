@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 from uuid import uuid4
@@ -204,6 +205,55 @@ async def insert_inbound_event(
         media_path,
         media_mime,
         _json(raw_update),
+    )
+
+
+async def take_following_messages(pool, chat_id: int, update_id: int) -> list[dict[str, Any]]:
+    """What the client sent right after this message, before anyone began to answer.
+
+    Stops at a message that needs its own handling: a command, an answer about a visit, a second picture.
+    The caller must hold the lock of this client.
+    """
+    rows = await pool.fetch(
+        """
+        SELECT e.telegram_update_id AS update_id, e.text, e.media_path,
+               coalesce(e.raw_update->>'msg_type', 'text') AS msg_type
+        FROM inbound_events e JOIN processed_updates p USING (telegram_update_id)
+        WHERE e.chat_id=$1 AND p.status IN ('received', 'processing')
+          AND e.id > (SELECT max(id) FROM inbound_events WHERE telegram_update_id=$2)
+          AND e.created_at > now() - interval '10 minutes'
+        ORDER BY e.id LIMIT 10
+        """,
+        chat_id,
+        update_id,
+    )
+    taken = []
+    for row in rows:
+        picture = row["msg_type"] == "image" and row["media_path"]
+        if (not picture and row["msg_type"] != "text") or (picture and any(t["media_path"] for t in taken)):
+            break
+        if re.match(r"\s*(/|отмен|отклоня|соглас|адрес)", row["text"], re.I):
+            break
+        taken.append(dict(row))
+    if taken:
+        await pool.execute(
+            "UPDATE processed_updates SET status='processing' WHERE telegram_update_id = ANY($1::bigint[])",
+            [row["update_id"] for row in taken],
+        )
+    return taken
+
+
+async def close_following_messages(pool, update_id: int, taken: list[int]) -> None:
+    """They end the way the answered message ended. An interrupted answer leaves them in the queue."""
+    await pool.execute(
+        """
+        UPDATE processed_updates p SET status=m.status, completed_at=now()
+        FROM processed_updates m
+        WHERE m.telegram_update_id=$1 AND m.status IN ('completed', 'failed')
+          AND p.telegram_update_id = ANY($2::bigint[])
+        """,
+        update_id,
+        taken,
     )
 
 

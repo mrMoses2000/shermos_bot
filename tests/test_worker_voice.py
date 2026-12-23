@@ -83,7 +83,7 @@ async def test_resolve_voice_text_rejects_when_no_file_id(monkeypatch):
 
     ok = await worker._resolve_voice_text(job, object(), sender)
     assert ok is False
-    assert "Отправьте, пожалуйста, текстом" in sender.messages[0]["text"]
+    assert "Напишите, пожалуйста, словами" in sender.messages[0]["text"]
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_resolve_voice_text_rejects_when_key_missing(monkeypatch):
 
     ok = await worker._resolve_voice_text(job, object(), sender)
     assert ok is False
-    assert "пока недоступно" in sender.messages[0]["text"]
+    assert "не слышу" in sender.messages[0]["text"]
 
 
 @pytest.mark.asyncio
@@ -204,7 +204,7 @@ async def test_resolve_voice_text_rejects_empty_transcript(monkeypatch):
     job = _voice_job()
     ok = await worker._resolve_voice_text(job, object(), sender)
     assert ok is False
-    assert any("не распознано" in m["text"].lower() for m in sender.messages)
+    assert any("ничего не слышно" in m["text"].lower() for m in sender.messages)
 
 
 @pytest.mark.asyncio

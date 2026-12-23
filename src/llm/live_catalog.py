@@ -67,7 +67,7 @@ async def check_catalog_reply(pool, context: str, actions: dict | None) -> None:
     # describes the customer's existing selection and is not part of the comparison.
     original = context.partition("\n\n")[0]
     if original != await _catalog_text(pool):
-        raise ValueError("Каталог изменился. Напишите «Продолжить», чтобы проверить новые условия.")
+        raise ValueError("Пока мы переписывались, у нас обновились цены. Продолжим по новым?")
 
 
 async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict | None, str]:

@@ -69,7 +69,7 @@ async def test_watchdog_sends_interim_message_after_delay(monkeypatch):
     assert task is not None
     await asyncio.sleep(0.15)  # let the sleep+send fire
     assert sent, "watchdog must have sent an interim message"
-    assert "3D" in sent[0]
+    assert "Ещё рисую" in sent[0]
     # And the task must finish on its own
     await task
 

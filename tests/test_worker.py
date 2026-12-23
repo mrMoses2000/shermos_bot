@@ -49,7 +49,7 @@ async def test_handle_clear_command(monkeypatch):
     assert handled is True
     assert ("clear", 100) in calls
     assert ("abandon", 100, True) in calls
-    assert sender.messages[0][2] == "История диалога очищена."
+    assert sender.messages[0][2] == "Готово, переписку забыл. Что хотите сделать?"
 
 
 @pytest.mark.asyncio

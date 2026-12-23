@@ -94,12 +94,12 @@ async def test_no_implicit_material_or_fallback_rate(shop):
     del prices["base_fixed_standard"]
     await cache.reload(None)
     assert not live_catalog.current_quote(ORDER)
-    with pytest.raises(ValueError, match="Прайс"):
+    with pytest.raises(ValueError, match="нет цены"):
         cache.require_quotable(PARAMS)
-    with pytest.raises(ValueError, match="конструкцию"):
+    with pytest.raises(ValueError, match="как открывается"):
         cache.require_quotable(dict(PARAMS, partition_type="unknown"))
     unselected = dict(PARAMS, frame_color=None)
-    with pytest.raises(ValueError, match="выберите стекло"):
+    with pytest.raises(ValueError, match="Какое взять стекло"):
         await actions_applier.apply_actions(
             ActionsJson(reply_text="ok", actions={"render_partition": unselected}),
             7, None, None, None, None, PILOT,
@@ -115,7 +115,7 @@ async def test_withdrawn_before_visit(shop):
     actions = ActionsJson(reply_text="ok", actions={
         "schedule_measurement": {"address": "X"}, "state_patch": {"collected_params": fields},
     })
-    with pytest.raises(ValueError, match="новый расчёт"):
+    with pytest.raises(ValueError, match="Пересчитать"):
         await actions_applier.apply_actions(actions, 7, None, STATE, None, None, PILOT)
     postgres.upsert_conversation_state.assert_not_called()
 
@@ -138,7 +138,7 @@ async def test_render_rechecks_catalog(shop, monkeypatch, change):
     actions = ActionsJson(reply_text="ok", actions={"render_partition": PARAMS})
     operation = actions_applier.apply_actions(actions, 7, None, None, None, None, PILOT)
     if change in ("removed", "color"):
-        with pytest.raises(ValueError, match="недоступен|Оттенок"):
+        with pytest.raises(ValueError, match="нет в наличии|оттенок"):
             await operation
         postgres.create_order.assert_not_called()
     else:
@@ -162,7 +162,7 @@ async def test_changes_during_llm_do_not_override_visit_updates(shop, monkeypatc
     _, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
     await live_catalog.check_catalog_reply(None, catalog, None)
     prices["base_fixed_standard"]["amount"] = 182
-    with pytest.raises(ValueError, match="Каталог изменился"):
+    with pytest.raises(ValueError, match="обновились цены"):
         await live_catalog.check_catalog_reply(None, catalog, {})
     await live_catalog.check_catalog_reply(None, catalog, {"update_measurement": {"address": "X"}})
 
@@ -179,9 +179,9 @@ async def test_catalog_contains_only_applicable_tariffs(shop, monkeypatch):
     del prices["addon_handle"]
     del materials["glass_1"]
     await cache.reload(None)
-    with pytest.raises(ValueError, match="недоступен"):
+    with pytest.raises(ValueError, match="нет в наличии"):
         cache.require_available("1", "2")
-    with pytest.raises(ValueError, match="Прайс"):
+    with pytest.raises(ValueError, match="нет цены"):
         cache.require_quotable(dict(variant, glass_type="2"))
     cache.require_quotable(dict(PARAMS, glass_type="2"))
     assert "Дверная ручка" not in cache.catalog_text()

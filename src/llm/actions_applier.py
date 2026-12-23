@@ -109,6 +109,7 @@ async def apply_actions(
     pg_pool,
     redis_client,
     settings,
+    before_render=None,
 ) -> dict:
     result = {"render_paths": None, "price": None, "measurement": None, "order": None}
     if not actions.actions:
@@ -133,7 +134,7 @@ async def apply_actions(
     live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
         if pricing_cache.unavailable_fields(patch_collected):
-            raise ValueError("Такого материала нет в наличии. Давайте выберем другой вариант.")
+            raise ValueError("Этого стекла или цвета сейчас нет в наличии. Подобрать похожее?")
     requested_mode = pending_state_patch.get("mode")
     has_schedule_measurement = bool(actions.actions.get("schedule_measurement"))
     current_step = (conversation_state or {}).get("step")
@@ -199,7 +200,7 @@ async def apply_actions(
                 # a replacement silently when a material has disappeared.
                 raw = {**merged_collected, **actions.actions["render_partition"]}
                 if not raw.get("glass_type") or not raw.get("frame_color"):
-                    raise ValueError("Для расчёта выберите стекло и цвет профиля из каталога.")
+                    raise ValueError("Какое взять стекло и какого цвета профиль?")
                 await pricing_cache.reload(pg_pool)
                 pricing_cache.require_quotable(normalized)
                 materials = pricing_cache.material_snapshot(normalized)
@@ -289,13 +290,15 @@ async def apply_actions(
                         )
                     if not live:
                         await pricing_cache.reload(pg_pool)
+                    if before_render:
+                        await before_render()
                     render_result = await render_partition(params, request_id, settings)
                     if live:
                         # The owner may change availability or rates while the renderer is busy.
                         await pricing_cache.reload(pg_pool)
                         pricing_cache.require_quotable(normalized)
                         if materials != pricing_cache.material_snapshot(normalized):
-                            raise ValueError("Оттенок изменился. Подтвердите материал для нового расчёта.")
+                            raise ValueError("Пока я рисовал, у нас изменился выбранный оттенок. Посчитать с новым?")
                     price = calculate_price(**price_args(normalized))
                     if live:
                         price["materials"] = materials
@@ -341,21 +344,22 @@ async def apply_actions(
     if actions.actions.get("schedule_measurement"):
         missing_measurement_fields = _missing_measurement_fields(merged_collected)
         if missing_measurement_fields:
-            missing_text = ", ".join(missing_measurement_fields)
-            raise ValueError(f"Чтобы записать на замер, мне нужно уточнить: {missing_text}.")
+            *others, last = missing_measurement_fields
+            missing_text = f"{', '.join(others)} и {last}" if others else last
+            raise ValueError(f"Чтобы записать вас, осталось узнать {missing_text}. Напишете?")
 
         params = ScheduleMeasurementAction(**_measurement_state_payload(merged_collected))
 
         if getattr(settings, "waha_url", ""):
             rid = system_collected_patch.get("_rendered_order_id") or current_collected.get("_rendered_order_id")
             if not rid or current_collected.get("_visit_consent") != rid:
-                raise ValueError("После согласования расчёта напишите «Хочу замер».")
+                raise ValueError("Записать вас на замер по этому расчёту?")
             order = await postgres.get_order(pg_pool, rid)
             if not order or order["chat_id"] != chat_id or order["status"] != "new":
-                raise ValueError("Этот расчёт уже закрыт или передан мастеру. Проверьте статус по ссылке.")
+                raise ValueError("Этот заказ уже закрыт или в работе у мастера. Хотите сделать новый расчёт?")
             await pricing_cache.reload(pg_pool)
             if not current_quote(order):
-                raise ValueError("Цена или наличие изменились. Запросите новый расчёт перед замером.")
+                raise ValueError("С прошлого раза изменилась цена или наличие. Пересчитать, а потом выбрать время?")
         # Update client profile with provided contact info
         await postgres.update_client(
             pg_pool,
@@ -432,25 +436,29 @@ async def apply_actions(
             if active:
                 m_id = int(active["id"])
         if m_id is None:
-            raise ValueError("Не нашёл активный замер для обновления — запишитесь сначала.")
+            raise ValueError("Не вижу у вас записи на замер. Записать?")
 
         if getattr(settings, "waha_url", ""):
             if params.address is not None:
-                raise ValueError(f"Смена адреса требует согласования. Напишите «Адрес {m_id}» и новый адрес.")
+                raise ValueError("Напишите новый адрес отдельным сообщением, я передам его мастеру.")
             own = await pg_pool.fetchrow(
                 "SELECT pending_reschedule_at FROM measurements WHERE id=$1 AND client_chat_id=$2 "
                 "AND status IN ('scheduled','confirmed')", m_id, chat_id,
             )
             if not own:
-                raise ValueError("Нет подходящего активного замера.")
-            if (params.time or params.date) and not own["pending_reschedule_at"]:
+                raise ValueError("Не вижу у вас записи на замер. Записать?")
+            if params.time or params.date:
                 from src.engine.measurement_service import validate_time, check_conflict
-                from src.utils.datetime_format import fmt_local
+                from src.engine.visit_decisions import move_question
+                from src.utils.datetime_format import fmt_day, fmt_local
                 if not (params.date and params.time):
-                    raise ValueError("Напишите желаемую дату и время переноса.")
+                    raise ValueError("На какой день и время перенести?")
                 start = validate_time(params.date, params.time, settings.timezone)
+                if own["pending_reschedule_at"] == start:
+                    # The master has already offered this very time, so only the client's «да» is needed.
+                    raise ValueError(move_question(own))
                 if await check_conflict(pg_pool, start, exclude_id=m_id):
-                    raise ValueError("В это время уже есть замер. Выберите другое время.")
+                    raise ValueError("Это время уже занято. Какое другое подойдёт?")
                 for phone in settings.manager_whatsapp_numbers_list:
                     await postgres.insert_outbound_event(
                         pg_pool, int(phone),
@@ -459,11 +467,9 @@ async def apply_actions(
                         channel="whatsapp", bot_type="manager", external_chat_id=phone,
                         idempotency_key=f"request-change:{m_id}:{int(start.timestamp())}:{phone}",
                     )
-                actions.reply_text = "Запросил перенос у мастера. До согласования остаётся прежнее время."
+                actions.reply_text = (f"Спрошу мастера, сможет ли он {fmt_day(start)}, и напишу вам. "
+                                      "Пока остаётся прежнее время.")
                 return result
-            if own["pending_reschedule_at"] and (params.time or params.date):
-                from src.engine.visit_decisions import acceptance
-                raise ValueError(f"Для согласия на перенос отправьте «{acceptance(dict(own, id=m_id))}».")
         # Update client profile if name/phone/address provided (mirror schedule_measurement).
         if any(x is not None for x in (params.client_name, params.phone, params.address)):
             await postgres.update_client(

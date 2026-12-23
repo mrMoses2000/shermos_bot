@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     bot_language: str = "ru"
     send_typing_indicator: bool = True
     max_context_messages: int = 20
+    # People often send one thought in several messages. Wait for the rest and answer once.
+    message_pause_seconds: float = 4
     render_cache_ttl_seconds: int = 3600
     # Hard ceiling for the 3D-render subprocess. Default 300s covers the
     # heaviest П-shape niche (3 walls × multi-section) on cold-start;

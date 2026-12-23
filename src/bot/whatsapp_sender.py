@@ -15,6 +15,9 @@ import aiohttp
 
 from src.bot.errors import PermanentSendError
 from src.config import settings
+from src.utils.logger import setup_logger
+
+logger = setup_logger(__name__)
 
 # 4xx codes that are transient (will eventually resolve).
 _TRANSIENT_4XX = {408, 429}
@@ -221,7 +224,32 @@ class WhatsAppSender:
         return result
 
     async def send_chat_action(self, token: str, chat_id: int | str, action: str = "typing") -> dict[str, Any]:
+        """Show «печатает…» to the client, or remove it with action="paused"."""
+        if settings.waha_url:
+            await self._waha_sign("stopTyping" if action == "paused" else "startTyping", chat_id)
         return {"ok": True}
+
+    async def mark_read(self, chat_id: int | str, message_id: str) -> None:
+        if settings.waha_url and message_id:
+            await self._waha_sign("sendSeen", chat_id, messageIds=[message_id])
+
+    async def _waha_sign(self, endpoint: str, chat_id: int | str, **extra) -> None:
+        """These signs are a courtesy. A failure must never stop the answer."""
+        from src.bot.waha import audience_includes
+
+        phone = str(chat_id).split("@", 1)[0].lstrip("+")
+        if not audience_includes(phone):
+            return
+        try:
+            async with self._require_session().post(
+                f"{settings.waha_url}/api/{endpoint}",
+                json={"session": "default", "chatId": f"{phone}@c.us", **extra},
+                headers={"X-Api-Key": settings.waha_api_key}, timeout=aiohttp.ClientTimeout(total=5),
+            ) as response:
+                if response.status >= 400:
+                    logger.info("whatsapp_sign_failed", extra={"endpoint": endpoint, "status": response.status})
+        except (aiohttp.ClientError, TimeoutError, RuntimeError) as exc:
+            logger.info("whatsapp_sign_failed", extra={"endpoint": endpoint, "error_type": type(exc).__name__})
 
 
 whatsapp_sender = WhatsAppSender()

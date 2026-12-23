@@ -781,7 +781,7 @@ async def test_apply_actions_blocks_measurement_without_explicit_schedule_state(
         },
     )
 
-    with pytest.raises(ValueError, match="нужно уточнить"):
+    with pytest.raises(ValueError, match="осталось узнать дату, время"):
         await actions_applier.apply_actions(
             actions,
             10,

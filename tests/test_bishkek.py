@@ -57,8 +57,8 @@ async def test_late_cancellation_requires_current_time(visit):
     assert await visits.client_change(pool, 88, "Сколько стоит?") is None
     hint = await visits.client_change(pool, 88, "Можно отменить замер?")
     command = visits.cancellation(row)
-    assert command in hint
-    with pytest.raises(ValueError, match="Время изменилось"):
+    assert hint == visits.cancel_question(row)
+    with pytest.raises(ValueError, match="уже изменилось"):
         await visits.client_change(pool, 88, "Отмена 3 01.01.2000 12:00")
     calendar.update_measurement_status.assert_not_called()
     assert await visits.client_change(pool, 88, command)
@@ -66,7 +66,7 @@ async def test_late_cancellation_requires_current_time(visit):
     manager, customer = postgres.insert_outbound_event.await_args_list
     assert "СРОЧНО" in manager.args[2] and customer.args[1] == 88
     conn.fetchrow.return_value = None
-    with pytest.raises(ValueError, match="Нет такой"):
+    with pytest.raises(ValueError, match="Не вижу у вас"):
         await visits.client_change(pool, 89, command)
 
 
@@ -89,7 +89,7 @@ async def test_late_address_requires_master_and_matching_address(visit, accept):
     with pytest.raises(ValueError):
         await visits.request_address(pool, 3, 88, row["address"])
     address = "Бишкек, улица 2"
-    assert "подтверждения" in await visits.client_change(pool, 88, "Адрес 3 " + address)
+    assert "Передал мастеру" in await visits.client_change(pool, 88, "Адрес 3 " + address)
     assert "СРОЧНО" in postgres.insert_outbound_event.await_args.args[2]
     row["pending_address"] = address
     assert "уже" in await visits.request_address(pool, 3, 88, address)

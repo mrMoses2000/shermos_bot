@@ -438,7 +438,7 @@ async def test_C09_schedule_measurement_conflict(
     )
 
     # Try to book 15 minutes later — within 45-min conflict window
-    with pytest.raises(ValueError, match="занято"):
+    with pytest.raises(ValueError, match="уже есть замер"):
         await schedule_measurement(
             pg_pool_integration, 110009, date_str, "11:15",
             "Client B", "79000000002", "Ул. Вторая 2", settings.timezone,
@@ -1080,7 +1080,7 @@ async def test_C27_reset_command_clears_state(
     rows = await pg_pool_integration.fetch(
         "SELECT reply_text FROM outbound_events WHERE chat_id=$1", CHAT_ID
     )
-    assert any("сброшено" in (r["reply_text"] or "").lower() for r in rows), (
+    assert any("начнём сначала" in (r["reply_text"] or "").lower() for r in rows), (
         "Expected reset confirmation message in outbound events"
     )
 

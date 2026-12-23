@@ -15,6 +15,15 @@ from zoneinfo import ZoneInfo
 from src.config import settings
 
 
+_MONTHS = ("января февраля марта апреля мая июня июля августа сентября октября ноября декабря").split()
+
+
+def fmt_day(dt: datetime) -> str:
+    """The way people write it in a chat: «24 декабря в 10:00»."""
+    day, month, time = fmt_local(dt, "%d %m %H:%M").split()
+    return f"{int(day)} {_MONTHS[int(month) - 1]} в {time}"
+
+
 def fmt_local(dt: datetime | None, fmt: str = "%d.%m %H:%M") -> str:
     """Format a datetime in the configured local timezone.
 

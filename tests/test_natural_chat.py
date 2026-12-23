@@ -1,0 +1,242 @@
+"""The bot talks like a person: plain answers work and messages stay short."""
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.config import settings
+from src.db import postgres
+from src.engine import visit_decisions as visits
+from src.engine.business import quote_text
+from src.engine.plain_words import ask_missing, says_no, says_yes, wants_visit
+from src.llm.prompt_builder import build_prompt, whatsapp_rules
+from src.models import Job
+from src.queue import worker
+
+
+@pytest.mark.parametrize("text, yes, no", [
+    ("да", True, False), ("Да, спасибо!", True, False), ("👍🏻", True, False), ("+", True, False),
+    ("ооба", True, False), ("Ok", True, False), ("нет", False, True), ("нет, не надо", False, True),
+    ("да нет", False, True), ("не отменяйте", False, True), ("да, но в 11", False, False),
+    ("можно?", False, False), ("Да, и поменяйте стекло на серое", False, False), ("Здравствуйте", False, False),
+    ("", False, False),
+])
+def test_plain_yes_and_no(text, yes, no):
+    assert (says_yes(text), says_no(text)) == (yes, no)
+
+
+OFFER = "Если нравится, пришлём мастера на замер. Когда вам удобно?"
+
+
+@pytest.mark.parametrize("text, asked, agreed", [
+    ("хочу замер", "", True), ("Когда мастер может приехать?", "", True), ("запишите меня на завтра", "", True),
+    ("өлчөө керек", "", True), ("I want to book a visit", "", True),
+    ("да", OFFER, True), ("завтра после обеда", OFFER, True), ("в 15", OFFER, True), ("24 декабря", OFFER, True),
+    ("да", "Показать в 3D и посчитать?", False), ("да", "Отменить замер 24 декабря в 10:00?", False),
+    ("сколько стоит замер?", OFFER, False), ("замер пока не нужен", OFFER, False),
+    ("а можно в 3 створки?", OFFER, False), ("высота 2.70", OFFER, False), ("размер 3 на 2,5", "", False),
+])
+def test_consent_to_a_visit(text, asked, agreed):
+    assert wants_visit(text, asked) is agreed
+
+
+def test_quote_reads_like_a_message():
+    price = {"total_price": 1215.5, "currency": "USD", "usd_kgs": 87.45, "total_kgs": 106295.48, "details": {
+        "area_sq_m": 8.1, "base_rate_per_sqm": 150, "base_price": 1215, "matting": "matting_stripes",
+        "matting_price": 97.2, "handle_price": 80, "volume_discount": 73.0}}
+    text = quote_text("Раздвижная, 2 створки", price, "https://x/o/1")
+    assert "https://x/o/1" in text
+    assert "Раздвижная, 2 створки, 8,1 м². Предварительно выходит 1 215,5 $, это 106 295 сом." in text
+    assert "Сюда входит: 8,1 м² по 150 $, матовые полосы 97,2 $, ручка 80 $. Скидка за объём 73 $ уже учтена." in text
+    # A «да» to this very message starts the booking.
+    assert wants_visit("да", text)
+    simple = quote_text("Раздвижная, 2 створки", {"total_price": 780, "details": {
+        "area_sq_m": 6, "base_rate_per_sqm": 130}}, "")
+    assert "выходит 780 $.\n" in simple and "Сюда входит" not in simple and "сом" not in simple
+    later = quote_text("Душевая", {"on_request": True, "total_price": None, "details": {"area_sq_m": 3.1}}, "")
+    assert "цену мастер назовёт после замера" in later and "None" not in later
+
+
+def test_missing_things_are_asked_one_at_a_time():
+    assert ask_missing(["height", "glass_type"]) == "Какая нужна высота?"
+    assert "перемычками" in ask_missing(["rows", "cols"])
+
+
+def test_prompt_asks_for_short_speech_and_knows_the_moment():
+    prompt = build_prompt("привет", None, None, [])
+    assert "Рендерить?" not in prompt.replace("рендерить?", "") and "до 35 слов" in prompt
+    now = datetime(2026, 12, 23, 14, 5)
+    assert "среда, 2026-12-23 14:05" in whatsapp_rules(None, 996, now)
+    assert "после 3D и цены" in whatsapp_rules({"collected_params": {}}, 996, now)
+    params = {"_rendered_order_id": "a"}
+    assert "«Записать вас на замер?»" in whatsapp_rules({"collected_params": params}, 996, now)
+    agreed = whatsapp_rules({"collected_params": {**params, "_visit_consent": "a"}}, 996, now)
+    assert "measurement_phone = +996" in agreed
+    booked = whatsapp_rules({"collected_params": params}, 996, now, "У клиента записан замер")
+    assert "У клиента записан замер" in booked and "Записать вас" not in booked
+
+
+async def test_yes_answers_only_the_question_on_the_screen(monkeypatch):
+    now = datetime.now(UTC)
+    visit = {"id": 3, "status": "confirmed", "scheduled_time": now + timedelta(days=1),
+             "pending_reschedule_at": now + timedelta(days=2)}
+    pool = AsyncMock()
+    pool.fetch.return_value = [visit]
+
+    async def answer(said, text):
+        pool.fetchval.return_value = said
+        return await visits.as_command(pool, 88, text)
+
+    ask_cancel, ask_move = visits.cancel_question(visit), visits.move_question(visit)
+    assert await answer("Жаль. " + ask_cancel, "да") == visits.cancellation(visit)
+    assert await answer(ask_cancel, "Да, отмените") == visits.cancellation(visit)
+    # «не отменяйте» must not look like a request to cancel.
+    assert await visits.client_change(pool, 88, await answer(ask_cancel, "нет, не отменяйте")) is None
+    assert await answer("Мастер предлагает. " + ask_move, "подходит") == visits.acceptance(visit)
+    assert await answer(ask_move, "нет") == visits.rejection(visit)
+    for said in ("Показать в 3D?", ask_cancel + " Напишите.", "Отменить замер 1 января в 10:00?", None):
+        assert await answer(said, "да") == "да"
+    pool.fetchval.reset_mock()
+    assert await visits.as_command(pool, 88, "какая цена?") == "какая цена?"
+    pool.fetchval.assert_not_awaited()
+
+
+async def test_long_message_with_a_word_about_refusal_goes_to_the_model():
+    pool = AsyncMock()
+    assert await visits.client_change(
+        pool, 88, "Я не смогу сейчас сказать точную ширину, замерю вечером и напишу") is None
+    pool.fetch.assert_not_awaited()
+
+
+# --- Whole dialogue with a real database -------------------------------------------------
+
+CHAT = 70000000003
+
+
+@pytest.fixture
+async def chat(reset_integration_db, pg_pool_integration, redis_client_integration, monkeypatch):
+    from src.bot import waha
+    from src.llm import live_catalog
+
+    for key, value in {"waha_url": "http://waha:3000", "waha_api_key": "x", "manager_whatsapp_numbers": "70000000002",
+                       "timezone": "Asia/Bishkek", "message_pause_seconds": 0.01, "manual_confirmation": True}.items():
+        monkeypatch.setattr(settings, key, value)
+    monkeypatch.setattr(waha, "audience_includes", lambda phone: True)
+    monkeypatch.setattr(live_catalog, "_catalog_text", AsyncMock(return_value="каталог"))
+    sent = []
+    sender = AsyncMock(channel="whatsapp")
+    sender.send_message.side_effect = lambda token, phone, text, **rest: sent.append(text) or "m"
+    monkeypatch.setattr(worker, "whatsapp_sender", sender)
+    model = AsyncMock(return_value='{"reply_text": "Ответ", "actions": null}')
+    monkeypatch.setattr(worker, "call_llm", model)
+    pool = pg_pool_integration
+    await postgres.create_client(pool, CHAT, "Тест", "")
+    counter = iter(range(1, 100))
+
+    async def arrive(text, **payload):
+        uid = next(counter)
+        await postgres.mark_external_update_received(pool, "whatsapp", f"e{uid}", uid)
+        await postgres.insert_inbound_event(pool, uid, CHAT, CHAT, text, {"msg_type": "text", **payload},
+                                            channel="whatsapp", media_path=payload.get("media_path"))
+        return Job(update_id=uid, chat_id=CHAT, user_id=CHAT, text=text, channel="whatsapp",
+                   external_message_id=f"e{uid}", msg_type=payload.get("msg_type", "text"))
+
+    async def handle(job):
+        await worker.process_client_job(job, pool, redis_client_integration)
+
+    return type("Chat", (), dict(pool=pool, sent=sent, model=model, arrive=staticmethod(arrive),
+                                 handle=staticmethod(handle), sender=sender))
+
+
+@pytest.mark.integration
+async def test_messages_sent_in_a_row_get_one_answer(chat):
+    jobs = [await chat.arrive(text) for text in ("Здравствуйте", "нужна перегородка", "3 на 2,7")]
+    command = await chat.arrive("Отмена 5 24.12.2026 10:00")
+    late = await chat.arrive("ещё вопрос")
+    for job in jobs:
+        await chat.handle(job)
+    assert chat.sent == ["Ответ"] and chat.model.await_count == 1
+    assert chat.model.await_args.args[0].count("Здравствуйте\nнужна перегородка\n3 на 2,7") == 1
+    assert [await postgres.get_update_status(chat.pool, job.update_id) for job in jobs] == ["completed"] * 3
+    for job in (command, late):
+        assert await postgres.get_update_status(chat.pool, job.update_id) == "received"
+    chat.sender.mark_read.assert_awaited_with(CHAT, "e1")
+    assert chat.sender.send_chat_action.await_args.kwargs == {"action": "paused"}
+
+
+@pytest.mark.integration
+async def test_interrupted_answer_leaves_joined_messages_in_the_queue(chat):
+    import asyncio
+
+    first, second = await chat.arrive("Здравствуйте"), await chat.arrive("нужна душевая")
+    chat.model.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await chat.handle(first)
+    chat.model.side_effect = None
+    await chat.handle(second)
+    assert chat.sent == ["Ответ"]
+
+
+@pytest.mark.integration
+async def test_unreadable_model_answer_is_asked_again(chat):
+    chat.model.side_effect = ["мусор", '{"reply_text": "Со второго раза", "actions": null}']
+    await chat.handle(await chat.arrive("Здравствуйте"))
+    assert chat.sent == ["Со второго раза"]
+
+
+@pytest.mark.integration
+async def test_visit_is_booked_and_cancelled_with_ordinary_words(chat, monkeypatch):
+    pool = chat.pool
+    monkeypatch.setattr("src.llm.actions_applier.current_quote", lambda order: True)
+    monkeypatch.setattr("src.llm.live_catalog.current_quote", lambda order: True)
+    monkeypatch.setattr("src.llm.actions_applier.pricing_cache.reload", AsyncMock())
+    monkeypatch.setattr("src.llm.actions_applier.pricing_cache.unavailable_fields", lambda params: [])
+    monkeypatch.setattr("src.llm.live_catalog.pricing_cache.unavailable_fields", lambda params: [])
+    await postgres.create_order(pool, request_id="q", chat_id=CHAT, details_json={"shape": "Прямая"},
+                                render_paths={}, price={"total_price": 780, "currency": "USD"})
+    await postgres.upsert_conversation_state(pool, CHAT, "collecting", "confirm", {"_rendered_order_id": "q"})
+    await postgres.insert_outbound_event(pool, CHAT, quote_text("Раздвижная", {"total_price": 780}, "x"),
+                                         channel="whatsapp", external_chat_id=str(CHAT), idempotency_key="quote:q")
+    day = datetime.now(UTC) + timedelta(days=2)
+    day += timedelta(days=day.weekday() == 6 or (day + timedelta(hours=6)).weekday() == 6)
+    params = {"measurement_date": day.strftime("%Y-%m-%d"), "measurement_time": "10:00", "measurement_name": "Айбек",
+              "measurement_phone": f"+{CHAT}", "measurement_address": "Бишкек, Манаса 1"}
+    chat.model.return_value = json.dumps({"reply_text": "Записываю", "actions": {
+        "schedule_measurement": {"date": params["measurement_date"], "time": "10:00", "client_name": "Айбек",
+                                 "phone": f"+{CHAT}", "address": "Бишкек, Манаса 1"},
+        "state_patch": {"mode": "scheduling", "step": "measurement", "collected_params": params}}})
+    await chat.handle(await chat.arrive("Да, давайте"))
+    assert "Клиент согласен на замер" in chat.model.await_args.args[0]
+    assert re.match(r"Записал вас на \d+ \w+ в 10:00, Бишкек, Манаса 1\. ", chat.sent[-1]), chat.sent
+    calls = chat.model.await_count
+
+    await chat.handle(await chat.arrive("Здравствуйте, хочу отменить замер"))
+    assert re.fullmatch(r"Отменить замер \d+ \w+ в 10:00\?", chat.sent[-1])
+    assert await pool.fetchval("SELECT status FROM measurements") == "scheduled"
+    await chat.handle(await chat.arrive("да"))
+    assert await pool.fetchval("SELECT status FROM measurements") == "cancelled"
+    assert chat.model.await_count == calls
+    text = await visits.last_said(pool, CHAT)
+    assert text.startswith("Замер ") and "отменил" in text and "№" not in text
+
+
+@pytest.mark.integration
+async def test_drawing_is_announced_before_the_picture(chat, monkeypatch):
+    order = []
+
+    async def apply(parsed, *args, before_render, **kwargs):
+        await before_render()
+        order.extend(chat.sent)
+        return {"render_paths": {"front": "/tmp/a.png"}, "order": {"request_id": "q", "details_json": {}},
+                "price": {"total_price": 780, "currency": "USD", "details": {}}}
+
+    monkeypatch.setattr(worker, "apply_actions", apply)
+    monkeypatch.setattr("src.api.portal.order_link", lambda rid: "https://x/o/secret")
+    monkeypatch.setattr(settings, "waha_send_images", False)
+    chat.model.return_value = '{"reply_text": "Рисую, минуту.", "actions": {"render_partition": {"shape": "Прямая"}}}'
+    await chat.handle(await chat.arrive("показывайте"))
+    assert order == ["Рисую, минуту."] and len(chat.sent) == 2 and "https://x/o/secret" in chat.sent[1]
+    history = [row["text"] for row in await postgres.get_chat_messages(chat.pool, CHAT)]
+    assert any("780 $" in text for text in history) and not any("secret" in text for text in history)

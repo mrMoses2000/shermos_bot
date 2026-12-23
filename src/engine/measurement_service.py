@@ -45,22 +45,22 @@ def validate_time(date: str, time: str, timezone: str) -> datetime:
     start = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M").replace(tzinfo=tz)
 
     if start.minute % 15 != 0:
-        raise ValueError("Время замера должно быть кратно 15 минутам (например 10:00, 10:15, 10:30)")
+        raise ValueError("Записываем с шагом 15 минут, например на 10:00 или 10:15. Какое время выбрать?")
 
     if start.weekday() == 6:
-        raise ValueError("В воскресенье замеры не проводятся")
+        raise ValueError("По воскресеньям замеров нет. Какой другой день подойдёт?")
 
     opening = start.replace(hour=OPENING_HOUR, minute=OPENING_MINUTE, second=0)
     closing = start.replace(hour=CLOSING_HOUR, minute=CLOSING_MINUTE, second=0)
     if start < opening or start > closing:
-        raise ValueError(f"Замеры доступны с {OPENING_HOUR}:{OPENING_MINUTE:02d} до {CLOSING_HOUR}:{CLOSING_MINUTE:02d}")
+        raise ValueError(f"Мастер ездит на замеры с {OPENING_HOUR}:{OPENING_MINUTE:02d} до {CLOSING_HOUR}:{CLOSING_MINUTE:02d}. Какое время подойдёт?")
 
     now = datetime.now(tz)
     if start < now:
-        raise ValueError("Нельзя записать замер в прошлом")
+        raise ValueError("Это время уже прошло. На когда записать?")
 
     if start > now + timedelta(days=MAX_DAYS_AHEAD):
-        raise ValueError(f"Запись доступна максимум на {MAX_DAYS_AHEAD} дней вперёд")
+        raise ValueError(f"Записываем максимум на {MAX_DAYS_AHEAD} дней вперёд. Какой день поближе подойдёт?")
 
     return start
 
@@ -157,7 +157,7 @@ async def schedule_measurement(
 ) -> dict[str, Any]:
     """Create a new measurement. Raises ValueError on conflict or invalid time."""
     if not address or not address.strip():
-        raise ValueError("Для записи на замер нужен адрес, куда ехать мастеру")
+        raise ValueError("По какому адресу приехать мастеру?")
 
     start = validate_time(date, time, timezone)
 
@@ -166,8 +166,8 @@ async def schedule_measurement(
         tz = ZoneInfo(timezone)
         conflict_time = conflict["scheduled_time"].astimezone(tz).strftime("%H:%M")
         raise ValueError(
-            f"Это время занято (замер в {conflict_time}). "
-            f"Выберите другое время."
+            f"Рядом уже есть замер на {conflict_time}. "
+            f"Какое другое время подойдёт?"
         )
 
     row = await pool.fetchrow(
@@ -265,8 +265,8 @@ async def update_measurement(
             tz = ZoneInfo(timezone)
             conflict_time = conflict["scheduled_time"].astimezone(tz).strftime("%H:%M")
             raise ValueError(
-                f"Это время занято (замер в {conflict_time}). "
-                f"Выберите другое время."
+                f"Рядом уже есть замер на {conflict_time}. "
+                f"Какое другое время подойдёт?"
             )
 
     fields: list[str] = []
@@ -437,7 +437,7 @@ async def upsert_measurement_slot(
     if conflict:
         tz = ZoneInfo(timezone)
         conflict_time = conflict["scheduled_time"].astimezone(tz).strftime("%H:%M")
-        raise ValueError(f"На {conflict_time} уже есть активный замер рядом с этим временем")
+        raise ValueError(f"Рядом уже есть замер на {conflict_time}. Какое другое время подойдёт?")
     row = await pool.fetchrow(
         """
         INSERT INTO measurement_slots (slot_start, duration_minutes, source, manager_chat_id, status)

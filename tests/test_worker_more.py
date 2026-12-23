@@ -409,7 +409,7 @@ async def test_process_client_job_timeout_keeps_user_message_in_history(monkeypa
 
     await worker.process_client_job(job, object(), FakeRedis(), sender)
 
-    assert "Я сохранил ваше сообщение" in sender.messages[0]["text"]
+    assert "Ваше сообщение вижу" in sender.messages[0]["text"]
     assert ("history", 10, "user", "бронзовое стекло") in calls
     assert any(call[:3] == ("history", 10, "assistant") for call in calls)
     assert ("status", 8, "failed", "Gemini CLI timed out") in calls

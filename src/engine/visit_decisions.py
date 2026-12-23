@@ -8,7 +8,8 @@ import asyncpg
 from src.config import settings
 from src.db import postgres
 from src.engine import measurement_service as visits, visit_alerts
-from src.utils.datetime_format import fmt_local
+from src.engine.plain_words import says_no, says_yes
+from src.utils.datetime_format import fmt_day, fmt_local
 
 
 async def notify(conn, visit, text, *, staff=False):
@@ -18,7 +19,7 @@ async def notify(conn, visit, text, *, staff=False):
     kind = "address-request" if staff and visit.get("pending_address") and visit["status"] in visits.ACTIVE_STATUSES else "visit"
     for phone in recipients:
         await postgres.insert_outbound_event(
-            conn, int(phone), f"Замер №{visit['id']}. {text}", channel="whatsapp",
+            conn, int(phone), f"Замер №{visit['id']}. {text}" if staff else text, channel="whatsapp",
             bot_type="manager" if staff else "client", external_chat_id=str(phone),
             idempotency_key=f"{kind}:{visit['id']}:{visit['updated_at'].isoformat()}:{phone}",
         )
@@ -26,6 +27,65 @@ async def notify(conn, visit, text, *, staff=False):
 
 def acceptance(visit):
     return f"Согласен {visit['id']} {fmt_local(visit['pending_reschedule_at'], '%d.%m.%Y %H:%M')}"
+
+
+def cancel_question(visit):
+    return f"Отменить замер {fmt_day(visit['scheduled_time'])}?"
+
+
+def move_question(visit):
+    return f"Переносим на {fmt_day(visit['pending_reschedule_at'])}?"
+
+
+async def last_said(pool, chat_id):
+    """The last message that this client got from us."""
+    return (await pool.fetchval("""
+        SELECT reply_text FROM outbound_events
+        WHERE chat_id=$1 AND bot_type='client' ORDER BY id DESC LIMIT 1
+    """, chat_id) or "").strip()
+
+
+async def as_command(pool, chat_id, text):
+    """Turn a plain «да» or «нет» into the exact command for the question that the client has just read.
+
+    The question names the date and time. An answer to an outdated question therefore changes nothing.
+    """
+    yes, no = says_yes(text), says_no(text)
+    cancels = bool(re.fullmatch(r"(да,? )?(отмен\w+)( пожалуйста)?[.!]?", " ".join(text.casefold().split())))
+    if not (yes or no or cancels):
+        return text
+    said = await last_said(pool, chat_id)
+    if not said.endswith("?"):
+        return text
+    for visit in await _upcoming(pool, chat_id):
+        if said.endswith(cancel_question(visit)) and (yes or cancels):
+            return cancellation(visit)
+        if said.endswith(cancel_question(visit)):
+            return "нет"
+        if visit["pending_reschedule_at"] and said.endswith(move_question(visit)) and (yes or no):
+            return acceptance(visit) if yes else rejection(visit)
+    return text
+
+
+async def _upcoming(pool, chat_id):
+    return await pool.fetch("""
+        SELECT id, status, scheduled_time, pending_reschedule_at FROM measurements WHERE client_chat_id=$1
+          AND status IN ('scheduled','confirmed') AND scheduled_time>now()
+        ORDER BY scheduled_time LIMIT 5
+    """, chat_id)
+
+
+async def prompt_notes(pool, chat_id):
+    """What the model may say about booked visits. The questions must stay word for word, see as_command."""
+    lines = []
+    for visit in await _upcoming(pool, chat_id):
+        status = "мастер подтвердил время" if visit["status"] == "confirmed" else "мастер ещё не подтвердил время"
+        lines.append(f"У клиента записан замер на {fmt_day(visit['scheduled_time'])}, {status}. Если он хочет отменить его, "
+                     f"закончи ответ ровно этой фразой: «{cancel_question(visit)}»")
+        if visit["pending_reschedule_at"]:
+            lines.append(f"Мастер предложил другое время, {fmt_day(visit['pending_reschedule_at'])}. Если клиент не против, закончи ответ ровно этой фразой: "
+                         f"«{move_question(visit)}» Если хочет своё время, передай его в update_measurement.")
+    return "\n".join(lines)
 
 
 async def decide(pool, mid, status, *, reason="", date=None, time=None):
@@ -42,10 +102,9 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
             )
             if visit["pending_reschedule_at"] == visit["scheduled_time"]:
                 raise ValueError("Выберите другое время.")
-            text = (f"Мастер предлагает {fmt_local(visit['pending_reschedule_at'])}. {reason}\n"
-                    f"Для переноса ответьте «{acceptance(visit)}». "
-                    f"Для отказа от переноса ответьте «{rejection(visit)}». "
-                    "До согласования сохраняем прежнее время.")
+            why = f" {reason.strip().rstrip('.')}." if reason.strip() else ""
+            text = (f"Мастер предлагает приехать {fmt_day(visit['pending_reschedule_at'])}.{why} "
+                    f"Если не подходит, пока остаётся {fmt_day(visit['scheduled_time'])}. {move_question(visit)}")
         else:
             if status == "confirmed" and (
                 current["pending_reschedule_at"] or current["scheduled_time"] <= datetime.now(UTC)
@@ -54,13 +113,12 @@ async def decide(pool, mid, status, *, reason="", date=None, time=None):
             if status not in {"confirmed", "cancelled", "rejected", "completed"}:
                 raise ValueError("Недоступное действие.")
             visit = await visits.update_measurement_status(conn, mid, status, reason=reason)
-            text = {"confirmed": f"Мастер подтвердил выезд на {fmt_local(visit['scheduled_time'])}.",
-                    "cancelled": "Запись отменена.", "rejected": "Время отклонено. Подберём другое?",
-                    "completed": "Замер выполнен. Спасибо!"}[status]
-            text = f"{text} {reason}".strip()
-            if status == "confirmed":
-                text += " " + change_help(visit)
-            else:
+            day, why = fmt_day(visit["scheduled_time"]), f" {reason.strip()}" if reason.strip() else ""
+            text = {"confirmed": f"Мастер подтвердил: приедет {day}.{why} Если что-то поменяется, просто напишите.",
+                    "cancelled": f"Замер {day} отменён.{why} Если понадобится другое время, напишите.",
+                    "rejected": f"К сожалению, {day} мастер приехать не сможет.{why} Подберём другое время?",
+                    "completed": f"Замер сделан, спасибо!{why} Появятся вопросы, пишите сюда."}[status]
+            if status != "confirmed":
                 await _close(conn, visit)
         await notify(conn, visit, text)
         return visit
@@ -79,9 +137,9 @@ async def accept_proposal(pool, chat_id, text):
                 FOR UPDATE
             """, mid, chat_id)
             if not visit or acceptance(visit).lower() != text.strip().lower():
-                raise ValueError("Предложение уже недействительно. Уточните время у мастера.")
+                raise ValueError("Это предложение уже неактуально. На какое время вам удобно?")
             if visit.get("pending_address"):
-                raise ValueError("Дождитесь ответа мастера по адресу перед переносом.")
+                raise ValueError("Мастер ещё смотрит новый адрес. Как только ответит, договоримся о времени.")
             local = visit["pending_reschedule_at"].astimezone(ZoneInfo(settings.timezone))
             updated = await visits.update_measurement(
                 conn, mid, date=local.strftime("%Y-%m-%d"), time=local.strftime("%H:%M"),
@@ -93,21 +151,15 @@ async def accept_proposal(pool, chat_id, text):
             await postgres.insert_chat_message(
                 conn, chat_id, "assistant", f"Замер №{mid} перенесён на {fmt_local(local)}."
             )
-            notice = f"Новое время подтверждено — {fmt_local(local)}."
-            await notify(conn, updated, notice + " " + change_help(updated))
-            await notify(conn, updated, notice, staff=True)
+            await notify(conn, updated, f"Договорились, мастер приедет {fmt_day(local)}.")
+            await notify(conn, updated, f"Новое время подтверждено — {fmt_local(local)}.", staff=True)
         return True
     except asyncpg.ExclusionViolationError as exc:
-        raise ValueError("Это время уже занято. Выберите другое.") from exc
+        raise ValueError("Это время только что заняли. Какое другое подойдёт?") from exc
 
 
 def cancellation(visit):
     return f"Отмена {visit['id']} {fmt_local(visit['scheduled_time'], '%d.%m.%Y %H:%M')}"
-
-
-def change_help(visit):
-    return (f"Для отмены отправьте «{cancellation(visit)}». "
-            f"Для смены адреса напишите «Адрес {visit['id']}» и новый адрес в одном сообщении.")
 
 
 def urgency(visit):
@@ -150,20 +202,20 @@ async def _owned(conn, mid, chat_id):
         AND status IN ('scheduled','confirmed') AND scheduled_time>now() FOR UPDATE
     """, mid, chat_id)
     if not visit:
-        raise ValueError("Нет такой предстоящей записи. Проверьте номер замера.")
+        raise ValueError("Не вижу у вас предстоящей записи на замер. Записать?")
     return visit
 
 
 async def request_address(pool, mid, chat_id, address):
     address = " ".join(address.split())
     if not 5 <= len(address) <= 300 or any(ch in address for ch in "<>"):
-        raise ValueError(f"Напишите «Адрес {mid}» и укажите улицу и номер дома.")
+        raise ValueError("Напишите, пожалуйста, улицу и номер дома, я передам мастеру.")
     async with pool.acquire() as conn, conn.transaction():
         visit = await _owned(conn, mid, chat_id)
         if visit["address"] == address:
-            raise ValueError("Это текущий адрес. Уточните новый адрес.")
+            raise ValueError("Этот адрес у мастера уже есть. Если нужен другой, напишите улицу и номер дома.")
         if visit["pending_address"] == address:
-            return "Запрос уже у мастера. Дождитесь ответа."
+            return "Этот адрес уже у мастера. Напишу, как только он ответит."
         await _audit(conn, visit, "address_requested", address)
         updated = await conn.fetchrow("""
             UPDATE measurements SET pending_address=$2, updated_at=now()
@@ -174,8 +226,8 @@ async def request_address(pool, mid, chat_id, address):
             f"Было «{visit['address']}». Новый адрес «{address}». Не выезжайте до согласования. "
             f"Проверьте маршрут и ответьте в кабинете {settings.mini_app_url}/#measurements"
         ), staff=True)
-    return (f"Замер №{mid}. Передал новый адрес мастеру. Дождитесь подтверждения. "
-            "Если выезд уже скоро, позвоните нам.")
+    return (f"Передал мастеру новый адрес: {address}. Напишу, как только он ответит. "
+            "Если выезд уже совсем скоро, лучше позвоните нам.")
 
 
 async def decide_address(pool, mid, address, accept):
@@ -210,7 +262,10 @@ async def client_change(pool, chat_id, text):
     if not command:
         if re.search(r"\b(?:перенес|перенос|сдвин|перезапиш)", text.casefold()):
             return None
-        if not re.search(r"\b(?:отмен\w*|не смогу|откаж\w*|отказываюсь)\b", text.casefold()) and text.split(" ", 1)[0] != "/cancel":
+        asks = re.search(r"\bотмен\w*\b", text.casefold()) and not re.search(r"\bне отмен", text.casefold())
+        # In a long message these words are often about something else. The model reads those.
+        asks = asks or (len(text.split()) <= 6 and re.search(r"\b(?:не смогу|откаж\w*|отказываюсь)\b", text.casefold()))
+        if not asks and text.split(" ", 1)[0] != "/cancel":
             return None
         return await cancellation_help(pool, chat_id)
     mid = int(command[2])
@@ -218,24 +273,27 @@ async def client_change(pool, chat_id, text):
         visit = await _owned(conn, mid, chat_id)
         if command[1] == "отклоняю":
             if not visit["pending_reschedule_at"] or rejection(visit).casefold() != text.casefold():
-                raise ValueError("Предложение уже недействительно.")
+                raise ValueError("Это предложение уже неактуально. На какое время вам удобно?")
             updated = await conn.fetchrow("""
                 UPDATE measurements SET pending_reschedule_at=NULL, pending_reschedule_reason=NULL,
                 updated_at=now() WHERE id=$1 RETURNING *
             """, mid)
             await _audit(conn, visit, "proposal_declined")
-            msg = f"Перенос отклонён. Сохранили запись на {fmt_local(visit['scheduled_time'])}."
-            await notify(conn, updated, urgency(visit) + msg, staff=True)
+            await notify(conn, updated, urgency(visit) + "Перенос отклонён. Сохранили запись на "
+                         f"{fmt_local(visit['scheduled_time'])}.", staff=True)
+            msg = (f"Хорошо, пока оставляем {fmt_day(visit['scheduled_time'])}. "
+                   "Если удобнее другое время, напишите, я спрошу мастера.")
         else:
             if cancellation(visit).casefold() != text.casefold():
-                raise ValueError("Время изменилось. Запись сохранена. " + change_help(visit))
+                raise ValueError("Время замера уже изменилось. " + cancel_question(visit))
             updated = await visits.update_measurement_status(conn, mid, "cancelled", reason="Отменён клиентом")
             await _close(conn, updated)
             await _audit(conn, visit, "client_cancelled")
-            msg = f"Запись на {fmt_local(visit['scheduled_time'])} отменена."
-            await notify(conn, updated, urgency(visit) + msg + " Не выезжайте.", staff=True)
+            await notify(conn, updated, urgency(visit) + f"Запись на {fmt_local(visit['scheduled_time'])} отменена. "
+                         "Не выезжайте.", staff=True)
+            msg = f"Замер {fmt_day(visit['scheduled_time'])} отменил. Если понадобится другое время, напишите."
         await notify(conn, updated, msg)
-        await postgres.insert_chat_message(conn, chat_id, "assistant", f"Замер №{mid}. {msg}")
+        await postgres.insert_chat_message(conn, chat_id, "assistant", msg)
     return True
 
 
@@ -244,15 +302,11 @@ def rejection(visit):
 
 
 async def cancellation_help(pool, chat_id):
-    upcoming = await pool.fetch("""
-        SELECT id, scheduled_time FROM measurements WHERE client_chat_id=$1
-          AND status IN ('scheduled','confirmed') AND scheduled_time>now()
-        ORDER BY scheduled_time LIMIT 5
-    """, chat_id)
+    upcoming = await _upcoming(pool, chat_id)
+    if len(upcoming) == 1:
+        return cancel_question(upcoming[0])
     if upcoming:
-        return "Запись пока сохранена. Время указано по Бишкеку.\n" + "\n".join(
-            change_help(row) for row in upcoming
-        )
+        return f"У вас записано несколько замеров: {', '.join(fmt_day(row['scheduled_time']) for row in upcoming)}. Какой отменить?"
 
 
 async def obsolete_notice(pool, key):

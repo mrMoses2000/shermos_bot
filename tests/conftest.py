@@ -6,6 +6,7 @@ import pytest
 
 os.environ.setdefault("POSTGRES_PASSWORD", "change_me")
 os.environ.setdefault("LOG_FORMAT", "text")
+os.environ.setdefault("MESSAGE_PAUSE_SECONDS", "0")
 
 
 @pytest.fixture(scope="session")

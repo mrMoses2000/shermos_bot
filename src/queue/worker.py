@@ -17,16 +17,17 @@ from src.bot.whatsapp_sender import WhatsAppSender, manager_whatsapp_sender, wha
 from src.bot.sender_common import send_and_record
 from src.config import settings
 from src.engine import order_stages, photo_jobs
-from src.engine.business import price_label, product_name
+from src.engine.business import price_label, product_name, quote_text
+from src.engine.plain_words import ask_missing, wants_visit
 from src.db import postgres
 from src.db.redis_client import RedisClient
 from src.llm.actions_applier import apply_actions
-from src.llm.actions_parser import parse_actions
+from src.llm.actions_parser import FALLBACK, parse_actions
 from src.llm.conversation_memory import refresh_conversation_memory_if_needed
 from src.llm.executor import call_llm
 from src.llm.health_check import run_gemini_health_check
 from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
-from src.llm.prompt_builder import build_prompt
+from src.llm.prompt_builder import build_prompt, whatsapp_rules
 from src.models import Job
 from src.queue.outbox_dispatcher import run_outbox_dispatcher
 from src.utils.logger import setup_logger
@@ -39,8 +40,8 @@ CLIENT_PROCESSING_QUEUE = "queue:processing:client"
 CLIENT_DELAYED_QUEUE = "queue:delayed:incoming"
 MANAGER_QUEUE = "queue:manager"
 MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
-# Reading a client's picture comes on top of the usual answer.
-CLIENT_LOCK_TTL_SECONDS = max(360, settings.llm_timeout_seconds + 240) + LOOK_ATTEMPTS * LOOK_SECONDS
+# Reading a client's picture comes on top of the usual answer. An unreadable answer is asked for twice.
+CLIENT_LOCK_TTL_SECONDS = max(360, 2 * settings.llm_timeout_seconds + 240) + LOOK_ATTEMPTS * LOOK_SECONDS
 
 
 def _lock_retry_delay(attempt: int) -> int:
@@ -142,8 +143,7 @@ def _start_render_progress_watchdog(
                 sender,
                 "",
                 chat_id,
-                "Готовлю 3D-визуализацию. Сложные формы (Г/П, много секций) "
-                "могут занять до 2-3 минут — не закрывайте чат.",
+                "Ещё рисую, осталось минуты две. Пришлю сюда, как будет готово.",
             )
         except asyncio.CancelledError:
             raise
@@ -203,9 +203,9 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
         await postgres.abandon_current_order_draft(pg_pool, job.chat_id, cancel_order=True)
         await postgres.upsert_conversation_state(pg_pool, job.chat_id, "idle", None, {})
         reply = (
-            "Состояние сброшено, начнём сначала."
+            "Хорошо, начнём сначала. Что хотите сделать?"
             if text == "/reset"
-            else "История диалога очищена."
+            else "Готово, переписку забыл. Что хотите сделать?"
         )
         logger.info("command_clear_reset", extra={"chat_id": job.chat_id, "command": text})
         await send_and_record(
@@ -224,21 +224,21 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
             sender,
             "",
             job.chat_id,
-            "Текущий заказ отменён. Можно начать новый расчёт.",
+            "Заказ отменил. Захотите вернуться или посчитать другое, просто напишите.",
         )
         return True
     if text == "/status":
         orders = await postgres.list_orders(pg_pool, search=str(job.chat_id), limit=5)
         orders = [o for o in orders if str(o.get("chat_id")) == str(job.chat_id)]
         if not orders:
-            reply = "У вас пока нет расчетов."
+            reply = "Расчётов пока нет. Расскажите, что хотите сделать, и я посчитаю."
         else:
-            lines = ["<b>Последние расчеты:</b>"]
+            lines = ["Вот что мы с вами считали:"]
             for order in orders:
                 price = order.get("price") or {}
                 lines.append(
-                    f"• <code>{order['request_id']}</code> — {order_stages.label(order['status'], order.get('visit_status'))}, "
-                    f"{price_label(price)}"
+                    f"{product_name(order.get('details_json') or {})}, {price_label(price)} — "
+                    f"{order_stages.label(order['status'], order.get('visit_status'))}"
                 )
             reply = "\n".join(lines)
         await send_and_record(pg_pool, sender, "", job.chat_id, reply)
@@ -252,17 +252,18 @@ async def _handle_client_command(job: Job, pg_pool, sender: WhatsAppSender) -> b
             "",
             job.chat_id,
             (CLIENT_COMMANDS[text] if not settings.waha_url else
-             "Здравствуйте! Я менеджер «Мир Стекла». Подберу перегородку, покажу 3D и реальные "
-             "примеры, рассчитаю цену и согласую замер. Напишите, куда нужна перегородка и какого размера."),
+             "Здравствуйте! Это «Мир Стекла», делаем стеклянные перегородки, душевые и стекло в офисы. "
+             "Расскажите, куда нужна и какого примерно размера? Можно прислать фото того, что понравилось."),
         )
         return True
     return False
 
 
-async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_result: dict[str, Any]) -> None:
+async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_result: dict[str, Any]) -> str | None:
+    """Send the pictures and the price. Return the text for the dialogue history."""
     render_paths = action_result.get("render_paths")
     if not render_paths:
-        return
+        return None
     order = action_result.get("order") or {}
     price = action_result.get("price") or {}
     details = price.get("details") or {}
@@ -319,10 +320,7 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
 
         link = order_link(order["request_id"])
         await send_and_record(
-            pg_pool, sender, "", job.chat_id,
-            caption.replace("Итого:", "Предварительно:") +
-            f"\n\n3D, примеры работ и статус заказа (30 дней):\n{link}\n\n"
-            f"Если {'проект' if price.get('on_request') else 'расчёт'} подходит, напишите «Хочу замер». Подберём время.",
+            pg_pool, sender, "", job.chat_id, quote_text(name, price, link),
             idempotency_key=f"quote:{order['request_id']}",
         )
         if settings.waha_send_images:
@@ -346,7 +344,8 @@ async def _send_render_result(job: Job, pg_pool, sender: WhatsAppSender, action_
                     )
             except Exception as exc:
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
-        return
+        # The link opens the order without a login, so it does not go to the model.
+        return quote_text(name, price, "(ссылка на страницу заказа)")
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)
     else:
@@ -414,7 +413,7 @@ async def _resolve_voice_text(
         if not job.media_path:
             await send_and_record(
                 pg_pool, sender, "", job.chat_id,
-                "Не удалось получить голосовое сообщение. Отправьте, пожалуйста, текстом.",
+                "Не удалось получить голосовое, не открывается. Напишите, пожалуйста, словами.",
             )
             await postgres.mark_update_status(pg_pool, job.update_id, "failed", "voice_no_media_path")
             return False
@@ -423,7 +422,7 @@ async def _resolve_voice_text(
         if not file_id:
             await send_and_record(
                 pg_pool, sender, "", job.chat_id,
-                "Не удалось распознать голосовое сообщение. Отправьте, пожалуйста, текстом.",
+                "Не удалось распознать голосовое. Напишите, пожалуйста, словами.",
             )
             await postgres.mark_update_status(pg_pool, job.update_id, "failed", "voice_no_file_id")
             return False
@@ -431,7 +430,7 @@ async def _resolve_voice_text(
     if not settings.assemblyai_api_key:
         await send_and_record(
             pg_pool, sender, "", job.chat_id,
-            "Распознавание голосовых пока недоступно. Напишите, пожалуйста, текстом.",
+            "Голосовые я пока не слышу. Напишите, пожалуйста, словами.",
         )
         await postgres.mark_update_status(pg_pool, job.update_id, "failed", "assemblyai_not_configured")
         return False
@@ -448,7 +447,7 @@ async def _resolve_voice_text(
         logger.warning("voice_transcription_failed", extra={"chat_id": job.chat_id, "error": str(exc)})
         await send_and_record(
             pg_pool, sender, "", job.chat_id,
-            "Не удалось распознать голосовое сообщение. Попробуйте ещё раз или напишите текстом.",
+            "Не удалось распознать голосовое. Запишите ещё раз или напишите словами.",
         )
         await postgres.mark_update_status(pg_pool, job.update_id, "failed", f"transcription: {exc}")
         return False
@@ -458,7 +457,7 @@ async def _resolve_voice_text(
         )
         await send_and_record(
             pg_pool, sender, "", job.chat_id,
-            "Не удалось получить голосовое сообщение. Попробуйте ещё раз.",
+            "Не удалось получить голосовое. Отправьте, пожалуйста, ещё раз.",
         )
         await postgres.mark_update_status(pg_pool, job.update_id, "failed", f"voice_download: {exc}")
         return False
@@ -466,7 +465,7 @@ async def _resolve_voice_text(
     if not transcript:
         await send_and_record(
             pg_pool, sender, "", job.chat_id,
-            "Голосовое сообщение не распознано (тишина?). Попробуйте ещё раз.",
+            "В голосовом ничего не слышно. Запишите, пожалуйста, ещё раз.",
         )
         await postgres.mark_update_status(pg_pool, job.update_id, "failed", "empty_transcript")
         return False
@@ -537,6 +536,31 @@ async def _handle_client_callback(job: Job, pg_pool, sender: WhatsAppSender) -> 
         
     return False
 
+async def _show_typing(sender: WhatsAppSender, job: Job) -> None:
+    """WhatsApp hides «печатает…» after some seconds, so repeat it until the task is cancelled."""
+    await sender.mark_read(job.chat_id, job.external_message_id or "")
+    while True:
+        await sender.send_chat_action("", job.chat_id)
+        await asyncio.sleep(8)
+
+
+async def _join_following(job: Job, pg_pool) -> list[int]:
+    """Wait for the rest of the thought and add it to the message. Return the joined updates."""
+    if settings.message_pause_seconds <= 0 or job.msg_type not in ("text", "image"):
+        return []
+    await asyncio.sleep(settings.message_pause_seconds)
+    following = await postgres.take_following_messages(pg_pool, job.chat_id, job.update_id)
+    joined = []
+    for message in following:
+        if message["media_path"]:
+            if job.msg_type == "image":
+                break
+            job.msg_type, job.media_path = "image", message["media_path"]
+        job.text += "\n" + message["text"]
+        joined.append(message["update_id"])
+    return joined
+
+
 async def process_client_job(
     job: Job,
     pg_pool,
@@ -554,6 +578,7 @@ async def process_client_job(
         return
 
     worker_jobs_in_flight.labels(queue="client").inc()
+    typing_task, joined = None, []
     try:
         existing_status = await postgres.get_update_status(pg_pool, job.update_id)
         if existing_status in ("completed", "failed"):
@@ -561,16 +586,23 @@ async def process_client_job(
             return
         await postgres.mark_update_status(pg_pool, job.update_id, "processing")
         if settings.send_typing_indicator:
-            await sender.send_chat_action("", job.chat_id)
+            if settings.waha_url:
+                typing_task = asyncio.create_task(_show_typing(sender, job))
+            else:
+                await sender.send_chat_action("", job.chat_id)
 
         if settings.waha_url:
-            from src.engine.visit_decisions import accept_proposal, client_change
-            changed = await client_change(pg_pool, job.chat_id, job.text)
+            from src.engine.visit_decisions import accept_proposal, as_command, client_change, last_said
+            command = await as_command(pg_pool, job.chat_id, job.text)
+            changed = await client_change(pg_pool, job.chat_id, command)
             if isinstance(changed, str):
                 await send_and_record(pg_pool, sender, "", job.chat_id, changed)
-            if changed or await accept_proposal(pg_pool, job.chat_id, job.text):
+                await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
+                await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", changed)
+            if changed or await accept_proposal(pg_pool, job.chat_id, command):
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
+            joined = await _join_following(job, pg_pool)
 
         if job.msg_type == "callback_query" and await _handle_client_callback(job, pg_pool, sender):
             await postgres.mark_update_status(pg_pool, job.update_id, "completed")
@@ -595,9 +627,8 @@ async def process_client_job(
         if settings.waha_url and state:
             collected = state.get("collected_params") or {}
             quote = collected.get("_rendered_order_id")
-            if quote and job.text.strip().casefold().rstrip(".!") in (
-                "хочу замер", "запишите на замер", "согласен на замер", "хочу записаться на замер",
-            ):
+            if quote and collected.get("_visit_consent") != quote and not collected.get("_measurement_id") and (
+                    wants_visit(job.text, await last_said(pg_pool, job.chat_id))):
                 collected["_visit_consent"] = quote
                 state = await postgres.upsert_conversation_state(
                     pg_pool, job.chat_id, "scheduling", "measurement", collected
@@ -633,23 +664,13 @@ async def process_client_job(
             **({"catalog": catalog} if catalog is not None else {}),
         )
         if settings.waha_url:
-            prompt = prompt.replace("как текст, так и голосовые сообщения", "текстовые сообщения, фото и ссылки на посты Instagram")
-            prompt += ("\nИспользуй только доступные коды материалов. Фотографии и 3D доступны по ссылке "
-                       "после расчёта. Не выдумывай цены и ссылки. Замер подтверждает мастер. "
-                       "Для записи нужен расчёт и ответ «Хочу замер». Если нет _visit_consent, "
-                       "попроси эту фразу, когда клиент заинтересовался записью. "
-                       "Если есть _visit_consent, предложи два или три удобных времени, затем собери контакты. "
-                       "Избегай длинных списков, внутренних кодов, терминов JSON и служебных полей. "
-                       "Для отмены замера попроси клиента написать «Отменить замер». "
-                       "Никогда не сообщай об отмене или смене адреса самостоятельно. "
-                       "Для смены адреса нужен ответ мастера. "
-                       "Не применяй инструменты среды или терминал, ответь только JSON.")
-        if settings.waha_url and pending_info:
-            from src.engine.visit_decisions import acceptance
-            proposal = {"id": pending_info["measurement_id"], "pending_reschedule_at": pending_info["proposed_at"]}
-            prompt += f"\nДля согласия попроси прислать точно «{acceptance(proposal)}». Не меняй время сам."
-        raw_llm = await call_llm(prompt)
-        parsed = parse_actions(raw_llm)
+            from src.engine.visit_decisions import prompt_notes
+            prompt += "\n\n" + whatsapp_rules(
+                state, job.chat_id, datetime.now(ZoneInfo(settings.timezone)), await prompt_notes(pg_pool, job.chat_id))
+        parsed = parse_actions(await call_llm(prompt))
+        if parsed is FALLBACK and settings.waha_url:
+            logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
+            parsed = parse_actions(await call_llm(prompt))
         if catalog is not None:
             from src.engine.visit_decisions import cancellation_help, request_address
             actions = parsed.actions or {}
@@ -661,10 +682,10 @@ async def process_client_job(
             if change.get("address"):
                 mid = change.get("measurement_id") or ((state or {}).get("collected_params") or {}).get("_measurement_id")
                 if not mid:
-                    raise ValueError("Укажите номер замера и новый адрес.")
-                if change.get("date") or change.get("time"):
-                    raise ValueError(f"Согласуем адрес и время отдельно. Напишите «Адрес {mid}» и новый адрес.")
+                    raise ValueError("Не вижу у вас записи на замер. Записать?")
                 parsed.reply_text = await request_address(pg_pool, int(mid), job.chat_id, change["address"])
+                if change.get("date") or change.get("time"):
+                    parsed.reply_text += " Время перенесём следом, когда он согласует адрес."
                 parsed.actions = {}
             else:
                 await check_catalog_reply(pg_pool, catalog, parsed.actions)
@@ -675,42 +696,52 @@ async def process_client_job(
         progress_task = _start_render_progress_watchdog(
             parsed, pg_pool, sender, job.chat_id, settings
         )
+        reply_sent = False
+
+        async def say_before_render():
+            # «Сейчас нарисую» makes sense before the picture, not together with it.
+            nonlocal reply_sent
+            await send_and_record(pg_pool, sender, "", job.chat_id, parsed.reply_text)
+            reply_sent = True
+
         try:
             actions = parsed.actions or {}
             if settings.waha_url and actions.get("schedule_measurement"):
                 if actions.get("render_partition"):
-                    raise ValueError("Сначала согласуем расчёт, затем выберем время замера.")
+                    raise ValueError("Сначала посмотрим новый вариант, потом выберем время. Посчитать его?")
                 async with pg_pool.acquire() as conn, conn.transaction():
                     action_result = await apply_actions(
                         parsed, job.chat_id, client, state, conn, redis_client, settings
                     )
             else:
                 action_result = await apply_actions(
-                    parsed, job.chat_id, client, state, pg_pool, redis_client, settings
+                    parsed, job.chat_id, client, state, pg_pool, redis_client, settings,
+                    **({"before_render": say_before_render} if settings.waha_url else {}),
                 )
         finally:
             if progress_task is not None:
                 progress_task.cancel()
 
         if settings.manual_confirmation and action_result.get("measurement"):
-            from src.utils.datetime_format import fmt_local
+            from src.utils.datetime_format import fmt_day
             visit = action_result["measurement"]
-            parsed.reply_text = f"Замер №{visit['id']} на {fmt_local(visit['scheduled_time'])}. "
-            parsed.reply_text += ("Время подтверждено." if visit["status"] == "confirmed"
-                                  else "Заявка передана мастеру. Пришлю его ответ сюда.")
-            if settings.waha_url:
-                from src.engine.visit_decisions import change_help
-                parsed.reply_text += " " + change_help(visit)
-        await send_and_record(
-            pg_pool,
-            sender,
-            "",
-            job.chat_id,
-            parsed.reply_text,
-        )
-        await _send_render_result(job, pg_pool, sender, action_result)
+            day = fmt_day(visit["scheduled_time"])
+            if not (parsed.actions or {}).get("schedule_measurement"):
+                parsed.reply_text = ("Поправил. " + (f"Мастер приедет {day}." if visit["status"] == "confirmed" else
+                                                     f"Время прежнее, {day}, жду подтверждения от мастера."))
+            else:
+                where = f", {visit['address']}" if visit.get("address") else ""
+                parsed.reply_text = (f"Записал вас на {day}{where}. Сейчас мастер проверит время, и я напишу, как только он "
+                                     "подтвердит. Если планы поменяются, просто скажите.")
+        elif settings.waha_url and action_result.get("render_missing_params"):
+            parsed.reply_text = ask_missing(action_result["render_missing_params"])
+        if not reply_sent:
+            await send_and_record(pg_pool, sender, "", job.chat_id, parsed.reply_text)
+        quote_message = await _send_render_result(job, pg_pool, sender, action_result)
         await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
         await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", parsed.reply_text)
+        if quote_message:
+            await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", quote_message)
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except ValueError as exc:
@@ -728,8 +759,7 @@ async def process_client_job(
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except TimeoutError as exc:
         timeout_reply = (
-            "Запрос занял слишком много времени. Я сохранил ваше сообщение. "
-            "Напишите «продолжи», и я продолжу с него."
+            "Простите, не успел ответить. Ваше сообщение вижу. Напишите что угодно, и продолжим с него."
         )
         await send_and_record(pg_pool, sender, "", job.chat_id, timeout_reply)
         await postgres.insert_chat_message(pg_pool, job.chat_id, "user", job.text)
@@ -744,13 +774,20 @@ async def process_client_job(
                 sender,
                 "",
                 job.chat_id,
-                "Произошла ошибка. Попробуйте еще раз или напишите менеджеру.",
+                "Простите, у нас что-то сломалось. Повторите, пожалуйста, последнее сообщение через минуту.",
             )
         finally:
             await postgres.mark_update_status(pg_pool, job.update_id, "failed", str(exc))
     finally:
         worker_jobs_in_flight.labels(queue="client").dec()
-        await redis_client.release_user_lock(job.chat_id)
+        if typing_task:
+            typing_task.cancel()
+            await sender.send_chat_action("", job.chat_id, action="paused")
+        try:
+            if joined:
+                await postgres.close_following_messages(pg_pool, job.update_id, joined)
+        finally:
+            await redis_client.release_user_lock(job.chat_id)
 
 
 async def pool_fetchrow_safe(pg_pool, measurement_id: int) -> dict | None:
@@ -1048,9 +1085,8 @@ async def _measurement_reminder_loop(pg_pool, interval_seconds: int = 60) -> Non
                         "Если планы изменились — напишите нам."
                     )
                     if settings.waha_url:
-                        from src.engine.visit_decisions import change_help
-                        client_text = (f"Замер №{m['id']} сегодня в {m_time} по Бишкеку. "
-                                       f"Адрес — {addr}. " + change_help(m))
+                        client_text = (f"Здравствуйте! Напоминаю, сегодня в {m_time} к вам приедет мастер на замер. "
+                                       f"Адрес: {addr}. Если планы поменялись, напишите, пожалуйста.")
                     client_key = f"reminder:{m['id']}"
                     if m.get("reminder_version"):
                         client_key += f":v{m['reminder_version']}"

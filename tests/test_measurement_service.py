@@ -47,21 +47,21 @@ def _future_date(days=1) -> str:
 def test_validate_time_rejects_past():
     past = (datetime.now(ZoneInfo(TZ)) - timedelta(days=1)).strftime("%Y-%m-%d")
 
-    with pytest.raises(ValueError, match="прошлом"):
+    with pytest.raises(ValueError, match="уже прошло"):
         measurement_service.validate_time(past, "10:15", TZ)
 
 
 def test_validate_time_rejects_outside_hours():
     future = _future_date()
 
-    with pytest.raises(ValueError, match="доступны"):
+    with pytest.raises(ValueError, match="Мастер ездит"):
         measurement_service.validate_time(future, "08:45", TZ)
-    with pytest.raises(ValueError, match="доступны"):
+    with pytest.raises(ValueError, match="Мастер ездит"):
         measurement_service.validate_time(future, "21:15", TZ)
 
 
 def test_validate_time_rejects_non_15min():
-    with pytest.raises(ValueError, match="кратно 15"):
+    with pytest.raises(ValueError, match="шагом 15 минут"):
         measurement_service.validate_time(_future_date(), "10:07", TZ)
 
 
@@ -78,7 +78,7 @@ def test_validate_time_rejects_sunday():
     days_until_sunday = (6 - now.weekday()) % 7 or 7
     sunday = (now + timedelta(days=days_until_sunday)).strftime("%Y-%m-%d")
 
-    with pytest.raises(ValueError, match="воскресенье"):
+    with pytest.raises(ValueError, match="воскресеньям"):
         measurement_service.validate_time(sunday, "10:00", TZ)
 
 
@@ -137,7 +137,7 @@ async def test_schedule_measurement_raises_on_conflict():
     start = measurement_service.validate_time(future, "10:15", TZ)
     pool = FakePool(fetchrow_results=[{"scheduled_time": start, "client_name": "Иван"}])
 
-    with pytest.raises(ValueError, match="Это время занято"):
+    with pytest.raises(ValueError, match="уже есть замер"):
         await measurement_service.schedule_measurement(
             pool,
             chat_id=10,

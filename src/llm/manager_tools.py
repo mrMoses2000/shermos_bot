@@ -197,12 +197,12 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
     old_str = fmt_local(m["scheduled_time"])
     client_chat_id = int(m["client_chat_id"])
 
-    reason_block = f"\n\nПричина: {reason}" if reason else ""
-    client_text = (
-        f"Здравствуйте! Мастер не сможет приехать в <b>{old_str}</b>.{reason_block}\n\n"
-        f"Можно перенести на <b>{proposed_str}</b>?\n"
-        "Напишите «да», если подходит, или предложите другое удобное время."
-    )
+    from src.engine.visit_decisions import move_question
+    from src.utils.datetime_format import fmt_day
+
+    why = f" {reason.strip().rstrip('.')}." if reason and reason.strip() else ""
+    client_text = (f"Здравствуйте! Мастер не сможет приехать {fmt_day(m['scheduled_time'])}.{why} "
+                   f"Если предложенное время неудобно, напишите своё. {move_question(m)}")
 
     await postgres.insert_outbound_event(
         pg_pool,

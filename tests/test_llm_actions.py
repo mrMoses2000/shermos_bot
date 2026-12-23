@@ -1,4 +1,4 @@
-from src.llm.actions_parser import parse_actions
+from src.llm.actions_parser import FALLBACK, parse_actions
 
 
 def test_parse_actions_from_fenced_json():
@@ -26,7 +26,7 @@ def test_parse_actions_from_fenced_json():
 def test_parse_actions_fallback_on_invalid_json():
     parsed = parse_actions("not-json")
 
-    assert parsed.reply_text == "Ошибка, попробуйте снова"
+    assert parsed.reply_text == FALLBACK.reply_text
     assert parsed.actions is None
 
 

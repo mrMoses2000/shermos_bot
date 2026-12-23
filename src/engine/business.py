@@ -47,6 +47,40 @@ def price_label(price):
     return result
 
 
+def _number(value) -> str:
+    value = round(float(value), 2)
+    text = f"{value:,.0f}" if value == int(value) else f"{value:,.2f}".rstrip("0")
+    return text.replace(",", " ").replace(".", ",")
+
+
+def quote_text(name: str, price: dict, link: str) -> str:
+    """The message with a finished calculation: link, sum, what it consists of and one question."""
+    details = price.get("details") or {}
+    size = f"{name}, {_number(details['area_sq_m'])} м²." if details.get("area_sq_m") else f"{name}."
+    if price.get("on_request") or price.get("total_price") is None:
+        total = "Точную цену мастер назовёт после замера."
+    else:
+        total = f"Предварительно выходит {_number(price['total_price'])} $"
+        if price.get("total_kgs") is not None:
+            total += f", это {_number(round(float(price['total_kgs'])))} сом"
+        parts = [f"{_number(details['area_sq_m'])} м² по {_number(details['base_rate_per_sqm'])} $"
+                 ] if details.get("area_sq_m") and details.get("base_rate_per_sqm") else []
+        matting = {"matting_stripes": "матовые полосы", "matting_logo": "матовый рисунок"}.get(
+            details.get("matting"), "матовое стекло")
+        for key, label in (("glass_price", "цвет и фактура стекла"), ("matting_price", matting),
+                           ("complex_pattern_price", "сложный рисунок"), ("frame_surcharge", "цвет профиля"),
+                           ("handle_price", "ручка")):
+            if details.get(key):
+                parts.append(f"{label} {_number(details[key])} $")
+        total += "."
+        if len(parts) > 1:
+            total += f" Сюда входит: {', '.join(parts)}."
+        if details.get("volume_discount"):
+            total += f" Скидка за объём {_number(details['volume_discount'])} $ уже учтена."
+    return (f"Готово! Здесь 3D и похожие работы: {link}\n\n{size} {total}\n\n"
+            "Если нравится, пришлём мастера на замер. Когда вам удобно?")
+
+
 async def due_followups(pool):
     """Read the last turn on demand. No automatic sales messages."""
     rows = await pool.fetch("""

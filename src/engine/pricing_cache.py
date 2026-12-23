@@ -313,7 +313,7 @@ class PricingCache:
     def require_available(self, glass, frame):
         for key in (f"glass_{glass}", f"frame_{frame}"):
             if key not in self._materials:
-                raise ValueError("Материал недоступен. Давайте выберем другой вариант.")
+                raise ValueError("Этого стекла или цвета сейчас нет в наличии. Подобрать похожее?")
 
     def unavailable_fields(self, params: dict) -> list[str]:
         return [
@@ -328,7 +328,7 @@ class PricingCache:
         matting = params.get("matting")
         if (construction not in ("fixed", "swing", "sliding_2", "sliding_3", "sliding_4")
                 or matting not in ("none", "matting_solid", "matting_stripes", "matting_logo")):
-            raise ValueError("Выберите конструкцию и матировку из каталога.")
+            raise ValueError("Давайте уточним: как открывается и стекло прозрачное или матовое?")
         if self.is_on_request(params):
             return
         required = {self.rate_id(params), "mod_volume_discount"}
@@ -344,7 +344,7 @@ class PricingCache:
             required.add("addon_complex_pattern")
         if any(key not in self._published or self._prices[key]["currency"] != DEFAULT_PRICES[key]["currency"]
                for key in required):
-            raise ValueError("Прайс обновляется. Для расчёта нужно уточнить ставки у мастера.")
+            raise ValueError("На этот вариант у меня сейчас нет цены, её нужно уточнить у мастера. Посчитать пока похожий?")
 
     def material_snapshot(self, params: dict) -> dict:
         glass, frame = params["glass_type"], params["frame_color"]
