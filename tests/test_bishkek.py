@@ -57,7 +57,7 @@ async def test_late_cancellation_requires_current_time(visit):
     assert await visits.client_change(pool, 88, "Сколько стоит?") is None
     hint = await visits.client_change(pool, 88, "Можно отменить замер?")
     command = visits.cancellation(row)
-    assert hint == visits.cancel_question(row)
+    assert hint.endswith(" " + visits.cancel_question(row)) and "перенести" in hint
     with pytest.raises(ValueError, match="уже изменилось"):
         await visits.client_change(pool, 88, "Отмена 3 01.01.2000 12:00")
     calendar.update_measurement_status.assert_not_called()

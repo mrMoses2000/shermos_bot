@@ -307,7 +307,7 @@ async def test_visit_is_booked_and_cancelled_with_ordinary_words(chat, monkeypat
     calls = chat.model.await_count
 
     await chat.handle(await chat.arrive("Здравствуйте, хочу отменить замер"))
-    assert re.fullmatch(r"Отменить замер \d+ \w+ в 10:00\?", chat.sent[-1])
+    assert re.search(r"перенести.* Отменить замер \d+ \w+ в 10:00\?$", chat.sent[-1])
     assert await pool.fetchval("SELECT status FROM measurements") == "scheduled"
     await chat.handle(await chat.arrive("да"))
     assert await pool.fetchval("SELECT status FROM measurements") == "cancelled"
@@ -493,6 +493,19 @@ async def test_model_reads_the_whole_dialogue_and_our_notices(chat):
 
 
 @pytest.mark.integration
+async def test_model_sees_the_free_time_of_two_weeks(chat):
+    from src.queue.worker import _load_available_slots
+
+    when = _workday(8).replace(hour=5, minute=0, second=0, microsecond=0)
+    await chat.pool.execute("INSERT INTO measurements(client_chat_id, scheduled_time, status, address) "
+                            "VALUES ($1, $2, 'confirmed', 'Манаса 1')", CHAT, when)
+    slots = await _load_available_slots(chat.pool)
+    assert len(slots) == 14
+    day = slots[f"{when:%Y-%m-%d}"]
+    assert "09:00" in day and "11:00" not in day
+
+
+@pytest.mark.integration
 async def test_yes_to_an_older_question_is_understood_by_its_quote(chat):
     pool = chat.pool
     when = _workday(2).replace(hour=4, minute=0, second=0, microsecond=0)
@@ -500,7 +513,7 @@ async def test_yes_to_an_older_question_is_understood_by_its_quote(chat):
                        "VALUES ($1, $2, 'confirmed', 'Манаса 1')", CHAT, when)
     await chat.handle(await chat.arrive("хочу отменить замер"))
     question = chat.sent[-1]
-    assert question.startswith("Отменить замер")
+    assert "Отменить замер" in question
     await chat.handle(await chat.arrive("а сколько ждать заказ?"))
     assert chat.sent[-1] == "Ответ"
 

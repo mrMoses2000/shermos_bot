@@ -70,21 +70,22 @@ async def _schedule_locked_client_job(redis_client: RedisClient, job: Job) -> No
     )
 
 
-async def _load_available_slots(pg_pool, days_ahead: int = 3) -> dict[str, list[str]]:
-    """Load available measurement slots for the next N days."""
-    from src.engine.measurement_service import get_available_slots
+async def _load_available_slots(pg_pool) -> dict[str, list[str]]:
+    """Load the free time of every day that a client can book."""
+    from src.engine.measurement_service import MAX_DAYS_AHEAD, get_available_slots
 
     tz = ZoneInfo(settings.timezone)
     today = datetime.now(tz).date()
     slots = {}
-    for i in range(days_ahead):
+    for i in range(MAX_DAYS_AHEAD):
         day = today + timedelta(days=i)
         date_str = day.strftime("%Y-%m-%d")
         try:
             day_slots = await get_available_slots(pg_pool, date_str, settings.timezone)
             slots[date_str] = day_slots
-        except Exception:
-            slots[date_str] = []
+        except Exception as exc:
+            # Without the day the model says nothing about it. An empty list would mean «всё занято».
+            logger.warning("slots_not_loaded", extra={"date": date_str, "error": str(exc)})
     return slots
 
 
@@ -628,7 +629,6 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None,
     history = await postgres.get_dialogue(
         pg_pool, job.chat_id, int((memory or {}).get("summarized_until_message_id") or 0))
 
-    # Load available measurement slots for the next 3 days
     available_slots = await _load_available_slots(pg_pool)
 
     # Check for pending master reschedule proposal

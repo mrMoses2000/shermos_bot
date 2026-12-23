@@ -98,6 +98,20 @@ def _weekday(date: str) -> str:
         return ""
 
 
+def _spans(slots: list[str]) -> str:
+    """«09:00–13:15, 14:45–19:00». A list of every quarter of an hour for two weeks is too long."""
+    spans: list[list[str]] = []
+    last = None
+    for slot in slots:
+        minute = int(slot[:2]) * 60 + int(slot[3:])
+        if last is not None and minute - last == 15:
+            spans[-1][1] = slot
+        else:
+            spans.append([slot, slot])
+        last = minute
+    return ", ".join(start if start == end else f"{start}–{end}" for start, end in spans)
+
+
 def _slots_section(available_slots: dict[str, list[str]] | None) -> str:
     """Format available measurement slots for the prompt."""
     if not available_slots:
@@ -105,15 +119,12 @@ def _slots_section(available_slots: dict[str, list[str]] | None) -> str:
     lines = []
     for date, slots in available_slots.items():
         if slots:
-            # A whole free day is long, so name the full hours. The first times alone would hide the evening.
-            shown = [slot for slot in slots if slot.endswith(":00")] if len(slots) > 8 else slots
-            suffix = " и между ними с шагом 15 минут" if len(shown) < len(slots) else ""
-            lines.append(f"  {date}: {', '.join(shown)}{suffix}{_weekday(date)}")
+            lines.append(f"  {date}: {_spans(slots)}{_weekday(date)}")
         else:
-            lines.append(f"  {date}: всё занято{_weekday(date)}")
+            lines.append(f"  {date}: {'выходной' if 'воскресенье' in _weekday(date) else 'всё занято'}{_weekday(date)}")
     if not lines:
         return "Нет данных о свободных слотах."
-    return "Свободное время (предлагай клиенту из этого списка):\n" + "\n".join(lines)
+    return "Свободное время, внутри промежутков любое с шагом 15 минут (предлагай клиенту из этого списка):\n" + "\n".join(lines)
 
 
 def _collected_summary(state: dict[str, Any]) -> str:

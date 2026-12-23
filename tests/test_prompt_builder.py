@@ -205,6 +205,17 @@ def test_slots_section_with_data():
     assert "2026-04-16: всё занято" in section
 
 
+def test_free_time_is_short_and_exact():
+    day = [f"{hour:02d}:{minute:02d}" for hour in range(9, 19) for minute in (0, 15, 30, 45)] + ["19:00"]
+    busy = [slot for slot in day if not "11:30" <= slot <= "12:30"]
+    section = _slots_section({"2026-12-26": day, "2026-12-27": [], "2026-12-28": busy, "2026-12-29": ["09:00"]})
+
+    assert "2026-12-26: 09:00–19:00 (суббота)" in section
+    assert "2026-12-27: выходной (воскресенье)" in section
+    assert "2026-12-28: 09:00–11:15, 12:45–19:00 (понедельник)" in section
+    assert "2026-12-29: 09:00 (вторник)" in section
+
+
 def test_slots_section_empty():
     section = _slots_section(None)
 

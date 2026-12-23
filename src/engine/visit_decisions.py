@@ -316,7 +316,7 @@ def rejection(visit):
 async def cancellation_help(pool, chat_id):
     upcoming = await _upcoming(pool, chat_id)
     if len(upcoming) == 1:
-        return cancel_question(upcoming[0])
+        return f"Понял вас. Могу и перенести, если скажете, когда удобно. {cancel_question(upcoming[0])}"
     if upcoming:
         return f"У вас записано несколько замеров: {', '.join(fmt_day(row['scheduled_time']) for row in upcoming)}. Какой отменить?"
 
