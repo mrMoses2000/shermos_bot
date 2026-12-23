@@ -645,7 +645,7 @@ async def test_apply_actions_schedule_measurement_links_existing_rendered_order(
     schedule_call = next(call for call in calls if call[0] == "schedule")
     assert schedule_call[1]["order_request_id"] == "order-1"
     assert result["measurement"]["order_request_id"] == "order-1"
-    assert any(call[0] == "msg" and "Заказ: <code>order-1</code>" in call[2] for call in calls)
+    assert any(call[0] == "msg" and "Номер заказа: order" in call[2] for call in calls)
 
 
 @pytest.mark.asyncio
@@ -1213,3 +1213,12 @@ async def test_corrected_room_before_the_calculation_keeps_the_sizes(monkeypatch
     _mode, _step, params = await _saved_state(monkeypatch, before, {
         "state_patch": {"mode": "collecting", "collected_params": {"place": "office"}}}, mode="collecting")
     assert params == before | {"place": "office"}
+
+
+@pytest.mark.asyncio
+async def test_new_order_keeps_the_sizes_that_the_client_names_again(monkeypatch):
+    from src.llm.actions_applier import _start_over
+
+    old = {"place": "room", "height": 2.7, "width_a": 3, "door_width": 0.8, "glass_type": "2"}
+    _collected, fresh = _start_over(old, dict(old), said="Начнём заново. Комната, 300 на 2,7")
+    assert fresh == {"place": "room", "height": 2.7, "width_a": 3}

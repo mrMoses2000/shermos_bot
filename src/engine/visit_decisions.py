@@ -37,12 +37,12 @@ def move_question(visit):
     return f"Переносим на {fmt_day(visit['pending_reschedule_at'])}?"
 
 
-async def last_said(pool, chat_id):
-    """The last message that this client got from us."""
+async def last_said(pool, chat_id, role="client"):
+    """The last message that this client, or master, got from us."""
     return (await pool.fetchval("""
         SELECT reply_text FROM outbound_events
-        WHERE chat_id=$1 AND bot_type='client' ORDER BY id DESC LIMIT 1
-    """, chat_id) or "").strip()
+        WHERE chat_id=$1 AND bot_type=$2 ORDER BY id DESC LIMIT 1
+    """, chat_id, role) or "").strip()
 
 
 async def as_command(pool, chat_id, text):

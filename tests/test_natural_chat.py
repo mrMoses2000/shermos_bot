@@ -114,6 +114,15 @@ async def test_yes_answers_only_the_question_on_the_screen(monkeypatch):
     pool.fetchval.assert_not_awaited()
 
 
+def test_master_prompt_knows_the_request_and_the_day():
+    from src.llm.manager_prompt_builder import build_manager_prompt
+
+    ask = "Клиент просит перенести замер №2 с 24 декабря в 11:00 на 25 декабря в 15:00."
+    prompt = build_manager_prompt("да, смогу", [], ask)
+    assert ask in prompt and f"{datetime.now():%Y-%m}" in prompt
+    assert "ПОСЛЕДНИМ" not in build_manager_prompt("да", [])
+
+
 async def test_long_message_with_a_word_about_refusal_goes_to_the_model():
     pool = AsyncMock()
     assert await visits.client_change(

@@ -760,7 +760,7 @@ async def process_client_job(
             else:
                 action_result = await apply_actions(
                     parsed, job.chat_id, client, state, pg_pool, redis_client, settings,
-                    **({"before_render": say_before_render} if settings.waha_url else {}),
+                    **({"before_render": say_before_render, "said": job.text} if settings.waha_url else {}),
                 )
         finally:
             if progress_task is not None:
@@ -1322,7 +1322,9 @@ async def process_manager_job(
             except Exception:
                 active_meas = []
             try:
-                raw = await call_llm(build_manager_prompt(text, active_measurements=active_meas))
+                from src.engine.visit_decisions import last_said
+                said = await last_said(pg_pool, job.chat_id, "manager") if settings.waha_url else ""
+                raw = await call_llm(build_manager_prompt(text, active_measurements=active_meas, last_message=said))
                 # Strip ```json fences if present
                 cleaned = raw.strip()
                 if cleaned.startswith("```"):
@@ -1340,17 +1342,11 @@ async def process_manager_job(
                         args["measurement_id"] = int(active_meas[0]["id"])
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
                 if settings.waha_url and tool == "cancel_measurement":
-                    reply = f"Подтвердите отмену в кабинете и укажите причину. {settings.mini_app_url}/#measurements"
+                    reply = f"Отменить можно в кабинете. Там же напишите причину, клиент её увидит: {settings.mini_app_url}/#measurements"
                 elif tool == "unknown" or not tool:
                     reply = (
-                        "Не понял команду. Попробуй так:\n"
-                        "• «подтверждаю» / «подтверди замер 5»\n"
-                        "• «отклоняю» / «отмени замер 5»\n"
-                        "• «перенеси замер 5 на 14:00»\n"
-                        "• «покажи последние заказы»\n"
-                        "• «замеры на завтра»\n"
-                        "• «детали заказа 2fdb6a4b»\n"
-                        "Или используй /orders, /measurements, /health."
+                        "Не понял, что сделать. Напишите обычными словами, например: «подтверди замер 5», "
+                        "«перенеси замер 5 на 14:00», «какие замеры завтра» или «покажи последние заказы»."
                     )
                 else:
                     reply = await dispatch(pg_pool, tool, args)
@@ -1359,9 +1355,8 @@ async def process_manager_job(
             except Exception as exc:
                 logger.warning("manager_nl_routing_failed", extra={"error": str(exc), "text": text[:80]})
                 reply = (
-                    "Не получилось обработать запрос (Gemini-таймаут или сетевая ошибка). "
-                    "Попробуй ещё раз через минуту.\n"
-                    "Или используй прямые команды: /orders, /measurements, /health."
+                    "Простите, не получилось ответить. Повторите, пожалуйста, через минуту. "
+                    "Заказы и замеры можно посмотреть и сразу: /orders, /measurements."
                 )
             await send_and_record(
                 pg_pool, sender, "", job.chat_id, reply, bot_type="manager",

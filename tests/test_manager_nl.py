@@ -104,7 +104,7 @@ async def test_confirm_measurement_ambiguous_when_multiple_active(monkeypatch):
     monkeypatch.setattr(manager_tools.postgres, "list_measurements", fake_list)
 
     out = await manager_tools.confirm_measurement(object(), {})
-    assert "несколько активных" in out.lower()
+    assert "замеров несколько" in out.lower()
     assert "подтверди замер" in out.lower()
 
 
@@ -116,7 +116,7 @@ async def test_confirm_measurement_no_active_returns_friendly_message(monkeypatc
     monkeypatch.setattr(manager_tools.postgres, "list_measurements", fake_list)
 
     out = await manager_tools.confirm_measurement(object(), {})
-    assert "нечего подтверждать" in out.lower()
+    assert "сейчас нет замеров" in out.lower()
 
 
 @pytest.mark.asyncio
@@ -184,7 +184,7 @@ async def test_propose_reschedule_invalid_id_returns_error():
 @pytest.mark.asyncio
 async def test_propose_reschedule_missing_time_returns_error():
     out = await manager_tools.propose_reschedule(object(), {"measurement_id": 5, "new_time": ""})
-    assert "не понял" in out.lower()
+    assert "на какое время" in out.lower()
 
 
 def test_manager_prompt_includes_propose_reschedule():

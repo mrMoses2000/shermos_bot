@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from src.config import settings
+from src.llm.prompt_builder import WEEKDAYS
 
 
 def _format_measurements_block(measurements: list[dict[str, Any]] | None) -> str:
@@ -30,8 +35,17 @@ def _format_measurements_block(measurements: list[dict[str, Any]] | None) -> str
 def build_manager_prompt(
     user_message: str,
     active_measurements: list[dict[str, Any]] | None = None,
+    last_message: str = "",
 ) -> str:
     measurements_block = _format_measurements_block(active_measurements)
+    now = datetime.now(ZoneInfo(settings.timezone))
+    measurements_block += f"═══ СЕЙЧАС ═══\n\n{WEEKDAYS[now.weekday()]}, {now:%Y-%m-%d %H:%M}\n\n"
+    if last_message:
+        measurements_block += (
+            "═══ ЧТО МАСТЕР ПРОЧИТАЛ ПОСЛЕДНИМ ═══\n\n" + last_message + "\n\n"
+            "Короткий ответ («да», «смогу», «ок») относится к этому сообщению. Если там клиент просит перенести замер и мастер "
+            "согласен, это propose_reschedule с датой и временем, которые просит клиент, а не confirm_measurement: "
+            "confirm_measurement подтвердил бы старое время.\n\n")
     return f'''Ты — внутренний ассистент мастера компании Shermos. Мастер пишет тебе на русском (или другом языке), ты должен понять запрос и вызвать ОДНУ из доступных функций. Никакого свободного диалога — только tool call.
 
 Ответ строго в JSON-формате:

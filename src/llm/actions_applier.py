@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
@@ -43,6 +44,9 @@ _MEASUREMENT_FIELD_MAP = {
 }
 
 
+_SIZES = ("height", "width_a", "width_b", "width_c", "door_width")
+
+
 def _is_another_place(collected: dict, patch: dict) -> bool:
     """The client has a finished calculation and now asks about another room.
 
@@ -54,10 +58,24 @@ def _is_another_place(collected: dict, patch: dict) -> bool:
     return patch["place"] != (collected.get("place") or "room")
 
 
-def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = ()) -> tuple[dict, dict]:
-    """Forget the previous partition. The model often repeats the old values in its patch, so those go too."""
+def _names_size(said: str, value) -> bool:
+    """The message holds this size in metres, centimetres or millimetres."""
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return False
+    numbers = [float(number.replace(",", ".")) for number in re.findall(r"\d+(?:[.,]\d+)?", said)]
+    return any(abs(number / unit - size) < 0.001 for number in numbers for unit in (1, 100, 1000))
+
+
+def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: str = "") -> tuple[dict, dict]:
+    """Forget the previous partition. The model often repeats the old values in its patch, so those go too.
+
+    The room and the sizes from the very message of the client stay.
+    """
     fresh = {key: value for key, value in patch.items()
-             if key not in collected or str(value) != str(collected[key])}
+             if key not in collected or str(value) != str(collected[key]) or key == "place"
+             or (key in _SIZES and _names_size(said, value))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
@@ -107,6 +125,7 @@ async def apply_actions(
     redis_client,
     settings,
     before_render=None,
+    said: str = "",
 ) -> dict:
     result = {"render_paths": None, "price": None, "measurement": None, "order": None}
     if not actions.actions:
@@ -123,10 +142,10 @@ async def apply_actions(
         # A picture from this very message belongs to the new order.
         current_collected, patch_collected = _start_over(
             current_collected, patch_collected,
-            keep=("_example",) if (conversation_state or {}).get("new_example") else ())
+            keep=("_example",) if (conversation_state or {}).get("new_example") else (), said=said)
     elif _is_another_place(current_collected, patch_collected):
         current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
-            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_visit_consent", "_example"))
+            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_visit_consent", "_example"), said=said)
     merged_collected = {**current_collected, **patch_collected}
     live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
@@ -320,10 +339,10 @@ async def apply_actions(
                     system_collected_patch["_rendered_order_id"] = request_id
 
                     _new_order_text = (
-                        "<b>Новый расчёт «Мир Стекла»</b>\n"
-                        f"Заказ: <code>{request_id}</code>\n"
-                        f"Клиент chat_id: <code>{chat_id}</code>\n"
-                        f"{product_name(normalized)}. Цена: <b>{price_label(price)}</b>"
+                        f"<b>Новый расчёт.</b> {product_name(normalized)}.\n"
+                        f"Цена: {price_label(price)}\n"
+                        f"Клиент: +{chat_id}\n"
+                        f"Номер заказа: {request_id.split('-')[0]}"
                         + ("\nКлиент прислал фото, как он хочет. Оно в заказе." if normalized.get("client_example") else "")
                     )
                     for manager_phone in getattr(settings, "manager_whatsapp_numbers_list", []):
@@ -392,16 +411,15 @@ async def apply_actions(
         from src.utils.datetime_format import fmt_local
         m_time = fmt_local(measurement["scheduled_time"], "%d.%m.%Y %H:%M")
         order_request_id = measurement.get("order_request_id")
-        order_line = f"Заказ: <code>{order_request_id}</code>\n" if order_request_id else ""
+        order_line = f"Номер заказа: {str(order_request_id).split('-')[0]}\n" if order_request_id else ""
         _new_measurement_text = (
-            "<b>Новая запись на замер</b>\n\n"
-            f"{order_line}"
-            f"Клиент: <b>{params.client_name}</b>\n"
-            f"Телефон: {params.phone}\n"
-            f"Адрес: {params.address or '—'}\n"
+            f"<b>Новая запись на замер №{m_id}</b>\n\n"
             f"Время: <b>{m_time}</b>\n"
-            f"Замер: <code>#{m_id}</code>\n\n"
-            + (f"Подтвердить или предложить другое время: {settings.mini_app_url}/#measurements"
+            f"Адрес: {params.address or '—'}\n"
+            f"Клиент: {params.client_name}, {params.phone}\n"
+            f"{order_line}\n"
+            + ("Сможете? Ответьте здесь «подтверждаю» или назовите другое время, например «давай в 15:00». "
+               f"Всё это есть и в кабинете: {settings.mini_app_url}/#measurements"
                if getattr(settings, "manual_confirmation", False)
                else "Если не подтвердить и не отклонить за 15 минут, замер подтвердится автоматически.")
         )
@@ -459,8 +477,9 @@ async def apply_actions(
                 for phone in settings.manager_whatsapp_numbers_list:
                     await postgres.insert_outbound_event(
                         pg_pool, int(phone),
-                        f"Клиент просит перенести замер №{m_id} на {fmt_local(start)}. "
-                        f"Предложите время в кабинете {settings.mini_app_url}/#measurements",
+                        f"Клиент просит перенести замер №{m_id} с {fmt_day(own['scheduled_time'])} на {fmt_day(start)}. "
+                        "Сможете? Ответьте «да, смогу» или назовите другое время. "
+                        f"Кабинет: {settings.mini_app_url}/#measurements",
                         channel="whatsapp", bot_type="manager", external_chat_id=phone,
                         idempotency_key=f"request-change:{m_id}:{int(start.timestamp())}:{phone}",
                     )

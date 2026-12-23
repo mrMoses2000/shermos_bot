@@ -62,14 +62,14 @@ async def list_upcoming_measurements(pg_pool, args: dict[str, Any]) -> str:
 async def get_order_details(pg_pool, args: dict[str, Any]) -> str:
     rid_input = str(args.get("request_id") or "").strip()
     if not rid_input:
-        return "Не понял id заказа."
+        return "Какой заказ показать? Напишите его номер."
     # Allow both full UUID and first-8-char prefix; resolve via list_orders search.
     matched = await postgres.list_orders(pg_pool, search=rid_input, limit=2)
     if not matched:
         return f"Заказ <code>{rid_input}</code> не найден."
     if len(matched) > 1:
         listing = "\n".join(f"• <code>{o['request_id'].split('-')[0]}</code>" for o in matched)
-        return f"Найдено несколько, уточни:\n{listing}"
+        return f"Нашёл несколько заказов. Какой показать?\n{listing}"
     order = matched[0]
     price = order.get("price") or {}
     price_str = (
@@ -104,11 +104,10 @@ async def confirm_measurement(pg_pool, args: dict[str, Any]) -> str:
         if len(upcoming) == 1:
             mid = int(upcoming[0]["id"])
         elif not upcoming:
-            return "Активных замеров нет — нечего подтверждать."
+            return "Сейчас нет замеров, которые ждут подтверждения."
         else:
             return (
-                "Не понял, какой замер подтвердить — у нас несколько активных. "
-                "Уточни номер: «подтверди замер 5»."
+                "Замеров несколько. Какой подтвердить? Напишите номер, например: «подтверди замер 5»."
             )
     else:
         try:
@@ -157,11 +156,10 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
         if len(upcoming) == 1:
             mid = int(upcoming[0]["id"])
         elif not upcoming:
-            return "Активных замеров нет — нечего переносить."
+            return "Сейчас нет записей на замер, переносить нечего."
         else:
             return (
-                "Не понял, какой замер перенести — у нас несколько активных. "
-                "Уточни номер: «перенеси замер 5 на 14:00»."
+                "Замеров несколько. Какой перенести? Напишите номер, например: «перенеси замер 5 на 14:00»."
             )
     else:
         try:
@@ -170,7 +168,7 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
             return "Не понял номер замера."
     new_time = str(args.get("new_time") or "").strip()
     if not new_time:
-        return "Не понял новое время — укажи в формате HH:MM."
+        return "На какое время перенести? Напишите, например: 14:00."
     new_date = args.get("new_date")
     new_date = str(new_date).strip() if new_date else None
     reason = str(args.get("reason") or "").strip()
@@ -178,7 +176,7 @@ async def propose_reschedule(pg_pool, args: dict[str, Any]) -> str:
     try:
         if settings.waha_url:
             await decide(pg_pool, mid, "proposal", date=new_date, time=new_time, reason=reason)
-            return f"Предложение для замера №{mid} в очереди. Ждём согласия клиента."
+            return f"Предложил клиенту это время, замер №{mid}. Как только он ответит, напишу."
         m = await _propose(
             pg_pool,
             mid,

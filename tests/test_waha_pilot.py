@@ -193,7 +193,7 @@ async def test_pilot_decision_rules(pilot, monkeypatch):
         await decisions.decide(pool, 7, "invalid")
     proposed = dict(visit, pending_reschedule_at=visit["scheduled_time"] + timedelta(hours=1))
     monkeypatch.setattr(decisions.visits, "propose_reschedule", AsyncMock(return_value=proposed))
-    assert "согласия" in await manager_tools.propose_reschedule(pool, {"measurement_id": 7, "new_time": "10:30"})
+    assert "Предложил клиенту" in await manager_tools.propose_reschedule(pool, {"measurement_id": 7, "new_time": "10:30"})
     conn.fetchrow.return_value = proposed
     with pytest.raises(ValueError):
         await decisions.decide(pool, 7, "confirmed")
