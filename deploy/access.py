@@ -16,7 +16,7 @@ def phone(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--owner", type=phone, required=True)
+    parser.add_argument("--owner", type=phone, action="append", required=True)
     parser.add_argument("--master", type=phone, action="append", default=[])
     parser.add_argument("--client", type=phone, action="append", default=[])
     parser.add_argument("--public", action="store_true", help="Respond to all private chats")
@@ -25,11 +25,11 @@ def main():
     env = root / ".env"
     lines = env.read_text().splitlines()
     values = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
-    staff = {args.owner, *args.master}
+    staff = {*args.owner, *args.master}
     if staff.intersection(args.client) or values["WAHA_PHONE"] in staff.union(args.client):
         parser.error("Use separate company, staff and test client numbers")
     roster = {
-        "OWNER_NUMBERS": args.owner,
+        "OWNER_NUMBERS": ",".join(dict.fromkeys(args.owner)),
         "MANAGER_WHATSAPP_NUMBERS": ",".join(sorted(staff)),
         "WAHA_AUDIENCE": "*" if args.public else ",".join(args.client),
     }
