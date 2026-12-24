@@ -449,7 +449,7 @@ class Pages:
 def _asked(book, text="включи все"):
     from src.engine.pricing_cache import pricing_cache
     project = {"items": [], "doubts": [{"what": "шкаф", "sheet": "a001", "why": ""}], "next_number": 1, "title": ""}
-    return talk.turn(project, [], [], {"payload": {"text": text}}, "", pricing_cache, None, book, False)
+    return talk.turn(project, [], [], {"text": text}, "", pricing_cache, None, book, False)
 
 
 async def test_master_may_ask_about_several_places_at_once(master, monkeypatch):
