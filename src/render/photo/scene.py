@@ -542,7 +542,9 @@ def room():
     margin = 0.0 if office and straight else 1.35
     x0 = -margin if straight or P["shape"] == "П-образная" else 0.0
     x1 = W + (margin if straight else 1.9)
-    front, ceiling = -5.4, TOP + (0.015 if office else 0.30)
+    # The client says how far the ceiling is. Nobody said it: a finished opening in a room, up to the ceiling in an office.
+    gap = P["gap"]
+    front, ceiling = -5.4, TOP + (max(0.015, gap) if gap is not None else 0.015 if office else 0.30)
     carpet = material("carpet", (0.10, 0.108, 0.118), 1.0)
     floor = STONE["z"] if office else OAK["z"]
     mspan(x0 - 0.4, x1 + 0.4, front, beyond + 0.1, -0.1, 0, floor)
@@ -554,12 +556,12 @@ def room():
     mspan(x0 - 0.1, x0, front, beyond, 0, ceiling, PAINT)
     mspan(x1, x1 + 0.1, front, beyond, 0, ceiling, PAINT).visible_camera = straight
     mspan(x0, x1, front - 0.1, front, 0, ceiling, PAINT).visible_camera = False
-    if straight and not office:  # Finished opening between two rooms.
+    if straight and (gap or not office):  # Finished opening between two rooms.
         for a, b in ((x0, 0.0), (W, x1)):
             span(a, b, -0.09, 0.09, 0, ceiling, PAINT)
             span(a, b, -0.104, -0.09, 0, 0.08, WHITE, 0.003)
         span(0, W, -0.09, 0.09, TOP, ceiling, PAINT)
-    elif not office:
+    elif not office and gap is None:
         # The partition reaches a dropped soffit.
         prism(outline(0.09), TOP, ceiling, PAINT, PAINT)
         solid("soffit", [(*p, TOP) for p in outline(0.09)], [tuple(range(len(outline(0.09))))], WHITE)

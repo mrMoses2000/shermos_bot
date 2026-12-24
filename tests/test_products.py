@@ -38,7 +38,7 @@ def test_place_is_asked_first_and_showers_have_short_list():
         assert missing_render_params({**BASE, "place": "bathroom", **extra}) == []
     room = missing_render_params({**BASE, "place": "room", "shape": "Прямая", "partition_type": "sliding_2"})
     assert room == ["add_handle", "rows", "cols"]
-    assert missing_render_params({**BASE, "place": "office", "shape": "Прямая", "partition_type": "swing"}) == []
+    assert missing_render_params({**BASE, "place": "office", "shape": "Прямая", "partition_type": "swing"}) == ["ceiling_gap_mm"]
 
 
 @pytest.mark.parametrize("name", SHOWERS)
@@ -295,7 +295,7 @@ LOFT = {"shape": "Прямая", "partition_type": "swing", "height": 2.5, "widt
 
 def test_door_of_two_leaves_opens_from_the_middle():
     """24 December: a client asked four times for two hinged leaves up to the ceiling."""
-    left, right = _leaves(build(details("room", **LOFT, door_leaves=2, door_full_height=True)))
+    left, right = _leaves(build(details("room", **LOFT, door_leaves=2)))
     assert left["yaw"] == -right["yaw"] < 0  # Hinges on the outer edges, both leaves open towards the viewer.
     assert left["s"] == right["s"] and left["c"][1] == right["c"][1] < 0
     assert left["c"][0] + right["c"][0] == pytest.approx(1.5)
@@ -306,11 +306,11 @@ def test_door_of_two_leaves_opens_from_the_middle():
 
 
 @pytest.mark.parametrize("place,system,more,top", [
-    ("room", "framed", {}, 2.1), ("room", "framed", {"door_full_height": True}, 2.7),
-    ("office", "frameless", {}, 2.25), ("office", "frameless", {"door_full_height": "да"}, 2.7),
+    ("room", "framed", {"door_full_height": False}, 2.1), ("room", "framed", {}, 2.7), ("room", "framed", {"door_full_height": True}, 2.7),
+    ("office", "frameless", {"door_full_height": "нет"}, 2.25), ("office", "frameless", {}, 2.7),
 ])
 @pytest.mark.parametrize("count", [1, 2])
-def test_door_reaches_the_ceiling_only_when_asked(place, system, more, top, count):
+def test_door_is_as_high_as_the_partition_unless_asked(place, system, more, top, count):
     order = details(place, system=system, shape="Прямая", partition_type="swing", width_a=4, height=2.7,
                     rows=1, cols=4, door_leaves=count, **more)
     plan = build(order)
@@ -319,6 +319,33 @@ def test_door_reaches_the_ceiling_only_when_asked(place, system, more, top, coun
     assert all(top - 0.08 < p["c"][2] + p["s"][2] / 2 <= top for p in leaves)
     above = [p for p in plan["parts"] if p["m"] == "glass" and p["c"][2] - p["s"][2] / 2 > 2.0]
     assert bool(above) is (top < 2.7)
+
+
+def test_client_is_asked_how_far_the_ceiling_is():
+    """24 December, the owner: hinged doors go up to the ceiling, and the gap has to be asked and written down."""
+    from src.engine.business import ceiling_gap, describe
+    from src.engine.fsm import get_missing_params
+
+    door = details("room", **LOFT, glass_type="1", frame_color="1", matting="none")
+    assert get_missing_params(door) == ["ceiling_gap_mm"]
+    assert get_missing_params({**door, "ceiling_gap_mm": 0}) == []  # «До потолка» is an answer.
+    assert get_missing_params({**door, "door_full_height": False}) == []
+    assert get_missing_params({**door, "_rendered_order_id": "a"}) == []  # An order drawn earlier is not stopped.
+    assert get_missing_params({**door, "_rendered_order_id": "a", "_another": True}) == ["ceiling_gap_mm"]
+    for other in (SHOWERS["swing"], {**LOFT, "place": "room", "partition_type": "sliding_2"}):
+        assert "ceiling_gap_mm" not in get_missing_params(normalize_render_params(dict(other)))
+    for said, size in ((0, 0), ("до потолка", 0), (300, 300), ("30 см", 300), ("0,3 м", 300), (0.3, 300), ("300.0", 300), (12.5, 12)):
+        assert details("room", **LOFT, ceiling_gap_mm=said)["ceiling_gap_mm"] == size
+    for unclear in (None, "", True, "немного", -5, 9000):
+        assert "ceiling_gap_mm" not in details("room", **LOFT, ceiling_gap_mm=unclear)
+    assert "ceiling_gap_mm" not in details(**SHOWERS["swing"], ceiling_gap_mm=300)
+    low, high = ({**door, "ceiling_gap_mm": gap} for gap in (300, 0))
+    assert build(low)["gap"] == 0.3 and build(high)["gap"] == 0 and build(door)["gap"] is None
+    assert build(low)["parts"] == build(door)["parts"]  # The gap is outside: the partition and its price stay the same.
+    assert ceiling_gap(low) == "до потолка остаётся 30 см" and ceiling_gap(high) == "до потолка" and not ceiling_gap(door)
+    assert "высота" not in describe({"details_json": low, "price": {}}) and "1,5 на 2,5 м, до потолка остаётся 30 см" in describe(
+        {"details_json": low, "price": {}})
+    assert RenderPartitionAction(**low).ceiling_gap_mm == 300
 
 
 def test_double_door_takes_the_named_panes_or_the_middle():
@@ -350,12 +377,13 @@ def test_double_door_is_named_priced_and_kept():
     for name in ("распашная 2 створки", "swing_2"):
         assert (details("room", **{**LOFT, "partition_type": name})["partition_type"], details("room", **{**LOFT, "partition_type": name})["door_leaves"]) == ("swing", 2)
     assert details("room", **{**LOFT, "partition_type": "раздвижная 2 створки"})["partition_type"] == "sliding_2"
-    one, two = details("room", **LOFT, door_leaves=1, door_full_height=False), details("room", **LOFT, door_leaves="2", door_full_height="true", door_width=0.75)
+    one = details("room", **LOFT, door_leaves=1, door_full_height=True)
+    two = details("room", **LOFT, door_leaves="2", door_full_height="true", door_width=0.75, ceiling_gap_mm="30 см")
     assert not {"door_leaves", "door_full_height"} & one.keys() and one == details("room", **LOFT)
     assert two["door_width"] == 1.5 and normalize_render_params(two) == two
     assert RenderPartitionAction(**two).door_leaves == 2
-    assert product_name(two) == "Перегородка с двустворчатой распашной дверью" and "до потолка" in door_place(two)
-    assert "двустворчатой" in difference(one, {}, two, {}) and "до потолка" in difference(one, {}, two, {})
-    wishes = changed_wishes({"details_json": one}, {"door_leaves": 2, "door_full_height": True}, {})
-    assert "двустворчатой" in wishes and "до потолка" in wishes
+    assert product_name(two) == "Перегородка с двустворчатой распашной дверью" and two["ceiling_gap_mm"] == 300
+    assert "двустворчатой" in difference(one, {}, two, {}) and "до потолка остаётся 30 см" in difference(one, {}, two, {})
+    wishes = changed_wishes({"details_json": one}, {"door_leaves": 2, "ceiling_gap_mm": 0}, {})
+    assert "двустворчатой" in wishes and wishes.endswith("до потолка")
     assert price_args(two)["door_leaves"] == 2 and price_args(one)["door_leaves"] == 1

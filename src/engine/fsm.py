@@ -31,9 +31,15 @@ def _is_truthy(value: Any) -> bool:
 def get_missing_params(collected_params: dict[str, Any], shape: str | None = None) -> list[str]:
     collected_params = ensure_json_object(collected_params)
     shape_value = shape or collected_params.get("shape")
+    # Hinged doors end where the partition ends, so the client has to say whether that is the ceiling.
+    # An order drawn before this question existed is not stopped by it.
+    drawn = collected_params.get("_rendered_order_id") and not collected_params.get("_another")
+    ceiling = ["ceiling_gap_mm"] if (
+        collected_params.get("partition_type") == "swing" and collected_params.get("door_full_height") is not False
+        and product(collected_params)[0] != "bathroom" and collected_params.get("place") and not drawn) else []
     if not collected_params.get("place") or product(collected_params)[1] == "frameless":
         # Bars, sections and grips are questions for framed partitions only.
-        required = ["place", "shape", "partition_type", "height", "width_a", "glass_type", "frame_color", "matting"]
+        required = ["place", "shape", "partition_type", "height", *ceiling, "width_a", "glass_type", "frame_color", "matting"]
         required += {"Г-образная": ["width_b", "shape_side"], "П-образная": ["width_b", "width_c"],
                      "Пятиугольная": ["width_b", "shape_side"]}.get(shape_value, [])
         return [key for key in required if collected_params.get(key) in (None, "")]
@@ -41,6 +47,7 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
         "shape",
         "partition_type",
         "height",
+        *ceiling,
         "width_a",
         "glass_type",
         "frame_color",
@@ -91,6 +98,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "shape_side": "Боковая сторона",
         "partition_type": "Тип перегородки",
         "height": "Высота",
+        "ceiling_gap_mm": "Отступ от потолка, мм",
         "width_a": "Ширина A (основная/центральная)",
         "width_b": "Ширина B (боковая/левая)",
         "width_c": "Ширина C (правая боковая)",

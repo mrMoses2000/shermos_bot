@@ -5,7 +5,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import MATTING, MATTING_STYLES, door_place, price_label, product_name
+from src.engine.business import MATTING, MATTING_STYLES, ceiling_gap, door_place, price_label, product_name
 from src.engine.order_stages import STAGES, progress
 from src.render.photo.layout import product
 from src.utils.datetime_format import fmt_local
@@ -253,6 +253,8 @@ def _specs(params: dict, price: dict) -> str:
     size = [f"Ширина {widths} м"] if params.get("width_a") else []
     if params.get("height"):
         size.append(f"Высота {params['height']} м")
+    if gap := ceiling_gap(params):
+        size.append(gap[:1].upper() + gap[1:])
     if size:
         rows.append(("Размеры", " · ".join(size)))
     if place := door_place(params):

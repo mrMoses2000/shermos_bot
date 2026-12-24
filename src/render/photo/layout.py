@@ -265,7 +265,7 @@ def _line_up(length, door, section, pane, usual=1.25, leaves=1):
 
 
 def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(), position=None, door=0, section=0,
-            angle=28, doors=1, full=False):
+            angle=28, doors=1, full=True):
     length = wall.length
     if kind == "fixed":
         _framed_leaf(wall, 0, length, 0, z1, rows, cols, zones)
@@ -330,7 +330,7 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
         start = end - (0.0 if leaves == 4 and index == 1 else overlap)
 
 
-def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=False):
+def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True):
     length = wall.length
     if kind == "swing":
         # «Каждая створка метровая»: the door is one of these panes, or two of them.
@@ -447,7 +447,9 @@ def build(details: dict) -> dict:
     # A half-open door in the left wall would show the viewer its edge only.
     wide_open = {"angle": 60} if main < front else {}
     doors = door_leaves(details)
-    look = {**wide_open, "doors": doors, "full": bool(details.get("door_full_height"))}
+    # A hinged door is as high as the partition. Glass above it is drawn only for a client who asked for a low door.
+    look = {**wide_open, "doors": doors, "full": details.get("door_full_height") is not False}
+    gap = details.get("ceiling_gap_mm")
     free_end = shape == "Прямая" and place == "bathroom" and (kind == "fixed" or (on_bath and kind == "swing" and a < 1.3))
     corner_entry = bool(details.get("corner_entry")) and shape == "Г-образная" and kind.startswith("sliding")
 
@@ -490,6 +492,7 @@ def build(details: dict) -> dict:
         "side_door": kind != "fixed" and not corner_entry and main != front and ("left" if main < front else "right"),
         "points": [[round(x, 4), round(y, 4)] for x, y in points], "width": a, "depth": depth,
         "base": base, "top": top, "on_bath": on_bath, "free_end": free_end,
+        "gap": None if gap in (None, "") or place == "bathroom" else float(gap) / 1000,
         "room": _room(details, place),
         "glass": str(details.get("glass_type") or "1"), "metal": str(details.get("frame_color") or "1"),
     }

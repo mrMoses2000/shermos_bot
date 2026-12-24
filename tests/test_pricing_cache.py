@@ -104,7 +104,10 @@ def test_addon_price():
     cache = PricingCache()
 
     assert cache.get_addon_price("matting_solid") == 7
-    assert cache.get_addon_price("handle") == 80
+    # The owner, 24 December: a handle for 80 USD is a relic. It is a part of the price until the owner names a sum.
+    assert cache.get_addon_price("handle") == 0 and "addon_handle \"Дверная ручка\" — входит в цену" in cache.catalog_text()
+    cache._prices["addon_handle"]["amount"] = 15
+    assert cache.get_addon_price("handle") == 15 and "addon_handle \"Дверная ручка\" — 15 USD/шт." in cache.catalog_text()
 
 
 def test_frame_modifier():
@@ -151,8 +154,8 @@ def test_calculate_price_sliding2_textured_with_matting():
     assert price["details"]["matting_price"] == 42
     assert price["details"]["complex_pattern_price"] == 18
     assert price["details"]["frame_surcharge"] == 43.2
-    assert price["details"]["handle_price"] == 80
-    assert price["total_price"] == 1203.2
+    assert price["details"]["handle_price"] == 0
+    assert price["total_price"] == 1123.2
 
 
 def test_api_invalidates_cache(monkeypatch):

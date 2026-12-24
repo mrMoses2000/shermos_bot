@@ -201,6 +201,20 @@ def _alias(params: dict[str, Any], key: str, aliases: dict[str, str]) -> None:
         params.pop(key, None)
 
 
+def _millimetres(value: Any) -> int | None:
+    """Distance from the partition to the ceiling. 0 is an answer: up to the ceiling. What is not clear is asked again."""
+    text = str("" if value is None or value is True else value).strip().lower().replace(",", ".")
+    if text in ("0", "0.0", "false", "нет", "до потолка"):
+        return 0
+    found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(мм|mm|см|cm|м|m)?", text)
+    if not found:
+        return None
+    number, unit = float(found[1]), found[2]
+    scale = {"мм": 1, "mm": 1, "см": 10, "cm": 10, "м": 1000, "m": 1000}.get(unit, 1000 if number < 1 else 1)
+    size = round(number * scale)
+    return size if size <= 2500 else None
+
+
 def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(params)
     for key, aliases in (("place", PLACE_ALIASES), ("system", SYSTEM_ALIASES), ("matting_style", MATTING_STYLES)):
@@ -215,14 +229,15 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     normalized["partition_type"] = normalize_partition_type(normalized.get("partition_type"))
     if str(normalized.get("door_leaves") or "").strip().lower() in ("2", "2.0", "две", "двустворчатая"):
         normalized["door_leaves"] = 2
-    # One leaf and the usual height are not written down, so old orders stay equal to the new ones.
+    # One leaf and a door as high as the partition are not written down, so old orders stay equal to the new ones.
     if door_leaves(normalized) == 1:
         normalized.pop("door_leaves", None)
-    tall = str(normalized.get("door_full_height") or "").strip().lower() in ("true", "1", "yes", "да", "до потолка")
-    if tall and normalized["partition_type"] == "swing" and product(normalized)[0] != "bathroom":
-        normalized["door_full_height"] = True
-    else:
-        normalized.pop("door_full_height", None)
+    low = str(normalized.pop("door_full_height", "")).strip().lower() in ("false", "0", "no", "нет")
+    if low and normalized["partition_type"] == "swing" and product(normalized)[0] != "bathroom":
+        normalized["door_full_height"] = False
+    gap = _millimetres(normalized.pop("ceiling_gap_mm", None))
+    if gap is not None and product(normalized)[0] != "bathroom":
+        normalized["ceiling_gap_mm"] = gap
     normalized["matting"] = normalize_matting(normalized.get("matting"))
     if "handle_wall" in normalized:
         normalized["handle_wall"] = normalize_wall(normalized.get("handle_wall"))

@@ -281,7 +281,7 @@ def test_two_leaves_and_a_tall_door_are_read_from_the_photo():
         return look.describe(look.Seen(**{"subject": "partition", "place": "room", "shape": "straight", "opening": "swing", **seen}))
 
     text = told(door_leaves=2, door_top="full")
-    assert "две створки" in text and "door_leaves=2" in text and "door_full_height=true" in text
-    assert "door_" not in told(door_leaves=1, door_top="transom")
+    assert "две створки" in text and "door_leaves=2" in text and "door_full_height" not in text and "до самого верха" in text
+    assert "door_full_height=false" in told(door_leaves=1, door_top="transom")
     assert "door_leaves=2" in told(place="bathroom", door_leaves=2) and "door_full_height" not in told(place="bathroom", door_top="full")
     assert "door_" not in told(opening="sliding_2", door_leaves=2, door_top="full")

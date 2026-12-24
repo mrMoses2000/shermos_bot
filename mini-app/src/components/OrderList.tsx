@@ -41,7 +41,9 @@ export const isOpen = (order: Order) => ["new", "confirmed", "in_progress"].incl
 function size(order: Order) {
   const d = order.details_json ?? {};
   const widths = [d.width_a, d.width_b, d.width_c].filter(Boolean).join(" + ");
-  return widths && d.height ? `${widths} × ${d.height} м`.replace(/\./g, ",") : "";
+  if (!widths || !d.height) return "";
+  const gap = Number(d.ceiling_gap_mm);
+  return `${widths} × ${d.height} м`.replace(/\./g, ",") + (gap > 0 ? `, до потолка ${String(gap / 10).replace(".", ",")} см` : "");
 }
 
 function picture(order: Order) {

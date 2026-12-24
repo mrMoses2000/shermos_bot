@@ -101,7 +101,7 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
         "id": "addon_handle",
         "name": "Дверная ручка",
         "category": "addon",
-        "amount": 80,
+        "amount": 0,
         "currency": "USD",
         "metadata": {"unit": "piece", "addon_type": "handle"},
     },
@@ -376,7 +376,8 @@ class PricingCache:
             unit = {"piece": "/шт.", "sqm": "/м²"}.get(meta.get("unit"), "")
             note = f" (только при площади > {self.get_volume_discount()[1]:g} м²)" if key == "mod_volume_discount" else ""
             name = json.dumps(row["name"], ensure_ascii=False)
-            lines.append(f"{key} {name} — {row['amount']} {row['currency']}{unit}{note}")
+            lines.append(f"{key} {name} — " + ("входит в цену" if key == "addon_handle" and not float(row["amount"]) else
+                                               f"{row['amount']} {row['currency']}{unit}{note}"))
         services = self.services()
         if services:
             lines.append("Услуги:")

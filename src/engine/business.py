@@ -71,9 +71,17 @@ def door_place(details: dict) -> str:
                      else f"{number}-я створка слева, если смотреть снаружи")
     if details.get("door_width"):
         parts.append(f"ширина {_number(details['door_width'])} м")
-    if details.get("door_full_height"):
-        parts.append("до потолка")
+    if details.get("door_full_height") is False:
+        parts.append("над ней неподвижное стекло")
     return ", ".join(parts)
+
+
+def ceiling_gap(details: dict) -> str:
+    """«до потолка» or «до потолка остаётся 30 см». Empty when nobody has said it."""
+    gap = details.get("ceiling_gap_mm")
+    if gap in (None, "") or product(details)[0] == "bathroom":
+        return "до потолка" if details.get("door_full_height") is True else ""
+    return f"до потолка остаётся {_number(float(gap) / 10)} см" if float(gap) else "до потолка"
 
 
 def describe(order: dict) -> str:
@@ -84,6 +92,8 @@ def describe(order: dict) -> str:
     if widths and details.get("height"):
         parts.append(f"{widths[0]} на {_number(details['height'])} м" if len(widths) == 1 else
                      f"стены {', '.join(widths[:-1])} и {widths[-1]} м, высота {_number(details['height'])} м")
+    if gap := ceiling_gap(details):
+        parts.append(gap)
     if place := door_place(details):
         parts.append(f"дверь {place}")
     if details.get("pane_width"):
@@ -114,7 +124,10 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
                 found.append(f"{label} {_number(wanted[key])} м")
         except (TypeError, ValueError):
             continue
-    named = {key: wanted[key] for key in ("door_wall", "door_section", "door_full_height") if wanted.get(key)}
+    if wanted.get("ceiling_gap_mm") not in (None, "") and ceiling_gap({**details, **wanted}) != ceiling_gap(details):
+        found.append(ceiling_gap({**details, **wanted}))
+    named = {key: wanted[key] for key in ("door_wall", "door_section", "door_full_height")
+             if wanted.get(key) or wanted.get(key) is False}
     place = door_place({**details, **named})
     if named and place != door_place(details):
         found.append(f"дверь {place}")
@@ -137,6 +150,9 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
         a, b = float(old.get(key) or 0), float(new.get(key) or 0)
         if abs(a - b) > 0.001:
             found.append(f"{label} {_number(a)} → {_number(b)} м" if a and b else f"{label} {_number(b)} м" if b else f"без {label}")
+    gaps = [ceiling_gap(details) for details in (old, new)]
+    if gaps[0] != gaps[1] and gaps[1]:
+        found.append(gaps[1])
     places = [door_place(details) for details in (old, new)]
     if places[0] != places[1]:
         found.append(f"дверь {places[1]}" + (f" (было {places[0]})" if places[0] else "") if places[1]

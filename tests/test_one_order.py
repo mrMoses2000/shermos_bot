@@ -137,7 +137,7 @@ async def test_changed_order_gets_a_new_picture_and_the_late_old_one_is_refused(
 async def test_moved_door_makes_a_new_picture_in_the_same_order(shop):
     """24 December: the client said twice where the door is, the order lost it and no new picture came."""
     office = {"place": "office", "system": "frameless", "shape": "П-образная", "partition_type": "swing", "width_a": 5,
-              "width_b": 3, "width_c": 3, "door_width": 1}
+              "width_b": 3, "width_c": 3, "door_width": 1, "ceiling_gap_mm": 0}
     await shop.ask("да, покажи", change=office)
     first = (await shop.staff())[-1]
     assert "Новый расчёт" in first and "стены 5, 3 и 3 м, высота" in first and "ширина 1 м" in first

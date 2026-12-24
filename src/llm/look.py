@@ -129,7 +129,9 @@ def _door(seen: Seen) -> tuple[list[str], list[str]]:
     if seen.place == "bathroom":
         return kind
     if seen.door_top == "full":
-        kind = kind[0] + ["дверь до самого верха"], kind[1] + ["door_full_height=true"]
+        kind = kind[0] + ["дверь до самого верха"], kind[1]
+    elif seen.door_top == "transom":
+        kind = kind[0] + ["над дверью неподвижное стекло"], kind[1] + ["door_full_height=false"]
     if not (seen.door_wall or seen.door_leaf):
         return kind
     side = seen.door_wall == "side" and seen.shape in ("corner", "three_walls")

@@ -17,7 +17,8 @@ def get_tools_schema() -> str:
    По необходимости: on_bath (true — стоит на борту ванны), corner_entry (true — две двери сходятся в углу),
    matting_style ("fade" | "band" | "lines"), door_width и pane_width (ширина двери и каждой створки, метры),
    door_wall ("front" передняя | "side" | "left" | "right" боковые) и door_section (номер створки слева направо, если смотреть снаружи).
-   door_leaves (1 | 2 — створки одной распашной двери), door_full_height (true — распашная дверь до потолка).
+   door_leaves (1 | 2 — створки одной распашной двери), door_full_height (false — дверь ниже перегородки, над ней неподвижное стекло).
+   ceiling_gap_mm — отступ от верха перегородки до потолка в миллиметрах, 0 — до потолка. Обязателен для swing, кроме ванной.
    Если клиент сказал, где дверь, door_wall и door_section обязательны, для system="frameless" тоже.
    services — {"код услуги из каталога": количество}, только те, о которых клиент попросил.
    Для place="bathroom" и для system="frameless" НЕ передавай rows, cols и поля ручки (handle_*): они есть только у перегородок в профиле.

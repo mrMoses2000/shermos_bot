@@ -43,6 +43,7 @@ _FACT_KEYS = (
     "pane_width",
     "door_leaves",
     "door_full_height",
+    "ceiling_gap_mm",
     "shape",
     "shape_side",
     "height",
