@@ -243,3 +243,15 @@ def test_remarks_are_words_for_people_not_names_of_fields():
 def test_a_few_more_remarks_do_not_begin_a_new_page(lines, pages):
     one = item({"width": 800}, ask=[f"Вопрос {n}: уточнить размер на замере" for n in range(lines)])
     assert build_pdf(BytesIO(), "Дом", "", "", [one], price_project([one], PricingCache()), {}, []) == 2 + pages  # The cover and the estimate.
+
+
+@pytest.mark.parametrize("count", (12, 17, 19, 20, 21, 22, 23, 30))
+def test_total_of_the_estimate_never_stands_alone(monkeypatch, count):
+    from src.projects import pdf
+    items = [item({"width": 800}, frame="4", where="1 этаж") for _ in range(count)]
+    seen, page, text = [], pdf.Document.page, pdf.Document.text
+    monkeypatch.setattr(pdf.Document, "page", lambda self: (seen.append([]), page(self))[1])
+    monkeypatch.setattr(pdf.Document, "text", lambda self, words, *a, **k: (seen[-1].append(words) if seen else None, text(self, words, *a, **k))[1])
+    build_pdf(BytesIO(), "Дом", "", "", items, price_project(items, PricingCache()), {}, [])
+    last = next(words for words in seen if "Итого" in words)
+    assert last.count("Пробная") >= 3

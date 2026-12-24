@@ -209,7 +209,8 @@ def estimate_pages(doc: Document, items: list[Item], result: dict, notes: list[s
     doc.y -= 3 * mm
     head()
     for index, (item, line) in enumerate(zip(items, result["lines"]), 1):
-        if doc.y < 34 * mm:
+        # The last three rows go over to the next page together with the total.
+        if doc.y < 34 * mm or (index > 3 and index == len(items) - 2 and doc.y < 60 * mm + 3 * 11.5 * mm):
             doc.page()
             head()
         top = doc.y - 0.8 * mm
