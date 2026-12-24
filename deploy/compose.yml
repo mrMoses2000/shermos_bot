@@ -78,8 +78,12 @@ services:
       LLM_CLI_COMMAND: /usr/local/bin/agy
       LLM_CLI_FLAGS: "--no-server --disable-slash-commands --model gemini-helium-medium -p"
       MAX_LLM_CONCURRENCY: "2"
+      # Answers while the limit of agy is spent. deploy/codex.sh puts the sign-in into data/codex.
+      CODEX_COMMAND: /usr/local/bin/codex
+      CODEX_SIGN_IN: /run/codex/auth.json
     command: ["uvicorn", "src.llm.sidecar:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
-    volumes: ["${HOME}/.local/bin/agy:/usr/local/bin/agy:ro", "../data/agy:/home/agent"]
+    volumes: ["${HOME}/.local/bin/agy:/usr/local/bin/agy:ro", "../data/agy:/home/agent",
+              "${HOME}/.local/bin/codex:/usr/local/bin/codex:ro", "../data/codex:/run/codex:ro"]
     networks: [inference]
     mem_limit: 900m
   # Design projects: hours of reading. Its own containers, and when memory ends they go first, not the clients' bot.

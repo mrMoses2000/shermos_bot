@@ -1,4 +1,4 @@
-"""Gemini CLI subprocess executor with concurrency and timeout control."""
+"""Runs the programs with the models: agy, and Codex while the limit of agy is spent."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from src.config import settings
+from src.llm import codex, engine
 from src.llm.inference import ask
 from src.llm.quota import limits, spent
 from src.utils.logger import setup_logger
@@ -86,6 +87,18 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
 async def call_llm(prompt: str) -> str:
     if settings.inference_url:
         return (await ask("infer", {"prompt": prompt}, settings.llm_timeout_seconds + 10))["text"]
+    started = time.monotonic()
+    return await engine.answer(
+        lambda: _call_agy(prompt),
+        lambda: codex.ask(prompt, {}, settings.codex_level, _rest(settings.llm_timeout_seconds, started)))
+
+
+def _rest(seconds: float, started: float) -> float:
+    """Both models together get the time of one."""
+    return max(20.0, seconds - (time.monotonic() - started))
+
+
+async def _call_agy(prompt: str) -> str:
     flags = shlex.split(settings.llm_cli_flags) if settings.llm_cli_flags.strip() else []
     # Two modes: if flags contain -p, append prompt as CLI arg.
     # Otherwise, pipe prompt via stdin (no size limit, safer).
@@ -101,12 +114,16 @@ _LOOK_SETTINGS = json.dumps({"permissions": {"deny": [
 
 
 async def look_at_file(prompt: str, name: str, content: bytes, timeout_s: float) -> str:
-    """Ask the model about one file. It runs in a temporary folder that holds nothing else."""
-    return await look_at_files(prompt, {name: content}, timeout_s)
+    """Ask the model about one picture."""
+    started = time.monotonic()
+    return await engine.answer(
+        lambda: look_at_files(prompt, {name: content}, timeout_s),
+        lambda: codex.ask(prompt, {name: content}, settings.codex_level, _rest(timeout_s, started)))
 
 
 async def look_at_files(prompt: str, files: dict[str, bytes], timeout_s: float, model: str = "") -> str:
-    """The same for several files. ``model`` replaces the usual one, for work that needs more thinking."""
+    """Only agy. It runs in a temporary folder that holds nothing else. ``model`` replaces the usual one, for work that
+    needs more thinking."""
     flags = shlex.split(settings.llm_cli_flags)
     if flags[-1:] != ["-p"]:
         raise RuntimeError("Looking at files needs CLI flags that end with -p")
@@ -119,24 +136,33 @@ async def look_at_files(prompt: str, files: dict[str, bytes], timeout_s: float, 
         return await _run_cli(command, None, folder, timeout_s)
 
 
-async def usage() -> list[dict]:
-    """How much of the subscription is left. This question itself is free."""
+async def usage() -> dict:
+    """Who answers now, and how much both subscriptions have left. This question itself is free."""
     if settings.inference_url:
-        return (await ask("usage", {}, 60))["limits"]
+        return await ask("usage", {}, 90)
+    return await engine.check()
+
+
+async def agy_limits() -> list[dict]:
     return limits(await _run_cli([settings.llm_cli_command, "usage"], None, tempfile.gettempdir(), 45))
 
 
 async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, timeout_s: float) -> str:
+    code, output, words = await run(command, stdin_bytes, cwd, timeout_s, _read_dotenv_gemini_vars())
+    if code != 0:
+        if limit := spent(words):
+            raise limit
+        raise RuntimeError(f"Gemini CLI failed with code {code}: {words}")
+    return _clean_output(output)
+
+
+async def run(command: list[str], stdin_bytes: bytes | None, cwd: str, timeout_s: float, more_env: dict[str, str]) -> tuple[int, str, str]:
+    """Start a program, wait for its end and stop it with everything it started when the time is over."""
     semaphore = _get_semaphore()
     wait_start = time.perf_counter()
     async with semaphore:
         waited = time.perf_counter() - wait_start
         exec_start = time.perf_counter()
-        env = os.environ.copy()
-        # Gemini CLI reads these env vars; pydantic-settings loads .env
-        # into Python objects but NOT into os.environ, so propagate manually.
-        _dotenv = _read_dotenv_gemini_vars()
-        env.update(_dotenv)
         process = await asyncio.create_subprocess_exec(
             *command,
             cwd=cwd,
@@ -144,7 +170,8 @@ async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, time
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
-            env=env,
+            # pydantic-settings loads .env into Python objects but NOT into os.environ, so propagate manually.
+            env={**os.environ, **more_env},
         )
         try:
             stdout, stderr = await asyncio.wait_for(
@@ -160,7 +187,7 @@ async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, time
             await _terminate_process(process)
             duration = time.perf_counter() - exec_start
             llm_call_duration_seconds.labels(status="timeout").observe(duration)
-            raise TimeoutError("Gemini CLI timed out") from exc
+            raise TimeoutError("The model timed out") from exc
 
         duration = time.perf_counter() - exec_start
         # Surface near-timeouts as a WARNING so we see degradation trends
@@ -176,11 +203,5 @@ async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, time
                 "timeout_s": timeout_s,
             },
         )
-        if process.returncode != 0:
-            llm_call_duration_seconds.labels(status="error").observe(duration)
-            words = stderr.decode("utf-8", errors="ignore")
-            if limit := spent(words):
-                raise limit
-            raise RuntimeError(f"Gemini CLI failed with code {process.returncode}: {words}")
-        llm_call_duration_seconds.labels(status="success").observe(duration)
-        return _clean_output(stdout.decode("utf-8", errors="ignore"))
+        llm_call_duration_seconds.labels(status="error" if process.returncode else "success").observe(duration)
+        return process.returncode, stdout.decode("utf-8", errors="ignore"), stderr.decode("utf-8", errors="ignore")

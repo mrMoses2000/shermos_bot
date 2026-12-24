@@ -11,8 +11,11 @@ from src.config import settings
 from src.llm import inference
 from src.llm.quota import OutOfQuota
 from src.projects.spec import Item, problems
+from src.utils.logger import setup_logger
 
-# Clients share the same limit. A project stops here and leaves the rest to them, in percent.
+logger = setup_logger(__name__)
+
+# Clients share the same limits. A project stops here and leaves the rest to them, in percent.
 RESERVE = {"Five Hour": 35, "Weekly": 12}
 RESERVE_ANYWAY = 6
 
@@ -71,25 +74,39 @@ def read_json(text: str) -> dict:
     raise ValueError("The answer has no JSON")
 
 
-async def allowance(anyway: bool = False) -> None:
-    """Raise Reserved when the rest of the limit has to stay for the clients. This question is free."""
-    rows = (await inference.ask("usage", {}, 60, settings.project_inference_url))["limits"]
-    if not rows:
-        raise RuntimeError("The rest of the limit is unknown")
+def _reserved(rows: list[dict], anyway: bool) -> Reserved | None:
+    """The window that lets this model work again last."""
+    short = []
     for row in rows:
-        floor = RESERVE_ANYWAY if anyway else RESERVE.get(row["name"], 0)
-        if row["left"] <= floor:
+        if row["left"] <= (RESERVE_ANYWAY if anyway else RESERVE.get(row["name"], 0)):
             back = datetime.fromisoformat(row["resets"].replace("Z", "+00:00"))
-            raise Reserved(max(60.0, (back - datetime.now(UTC)).total_seconds()), row["name"], row["left"])
+            short.append(Reserved(max(60.0, (back - datetime.now(UTC)).total_seconds()), row["name"], row["left"]))
+    return max(short, key=lambda one: one.seconds, default=None)
+
+
+async def allowance(anyway: bool = False) -> str:
+    """The model that may read now: agy, or Codex while agy has only the clients' part left. This question is free."""
+    state = await inference.ask("usage", {}, 90, settings.project_inference_url)
+    known = [(name, rows) for name, rows in (("agy", state["limits"]), ("codex", state.get("codex"))) if rows]
+    if not known:
+        raise RuntimeError("The rest of the limit is unknown")
+    held = []
+    for name, rows in known:
+        kept = _reserved(rows, anyway)
+        if not kept:
+            return name
+        held.append(kept)
+    raise min(held, key=lambda one: one.seconds)
 
 
 async def ask(prompt: str, files: dict[str, bytes], level: str = "high", seconds: int = 600, anyway: bool = False) -> dict:
     """One question with files. The longest part of a prompt goes to a file, because a command line is short."""
-    await allowance(anyway)
+    engine = await allowance(anyway)
     answer = await inference.ask("read", {
-        "prompt": prompt, "level": level, "seconds": seconds,
+        "prompt": prompt, "level": level, "seconds": seconds, "engine": engine,
         "files": {name: base64.b64encode(data).decode() for name, data in files.items()}}, seconds * 2 + 120,
         settings.project_inference_url)
+    logger.info("project_question", extra={"engine": engine, "level": level, "files": len(files)})
     return read_json(answer["text"])
 
 

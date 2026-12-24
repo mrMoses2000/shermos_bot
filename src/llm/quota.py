@@ -43,8 +43,8 @@ def limits(words: str) -> list[dict]:
 
 def until(seconds: float) -> datetime:
     """A time that is safe to promise: a little later than the limit returns, rounded up to five minutes."""
-    at = datetime.now(ZoneInfo(settings.timezone)) + timedelta(seconds=seconds + 120)
-    return at + timedelta(minutes=-at.minute % 5, seconds=-at.second, microseconds=-at.microsecond)
+    at = datetime.now(ZoneInfo(settings.timezone)) + timedelta(seconds=seconds + 120 + 299)
+    return at - timedelta(minutes=at.minute % 5, seconds=at.second, microseconds=at.microsecond)
 
 
 def clock(at: datetime) -> str:
@@ -82,17 +82,36 @@ async def tell_owners_of_client(pool, chat_id: int, said: str, at: datetime) -> 
             idempotency_key=f"quota:{chat_id}:{at:%Y%m%d%H}:{phone}")
 
 
-async def warn_owners(pool, rows: list[dict]) -> None:
-    """Say in advance that the limit runs low. Once per window."""
-    for row in rows:
-        if row["left"] > LOW_PERCENT:
-            continue
-        resets = datetime.fromisoformat(row["resets"].replace("Z", "+00:00")).astimezone(ZoneInfo(settings.timezone))
-        of, full = _NAMES.get(row["name"], ("", "Весь"))
-        left = f"Осталось {row['left']} % {of} лимита помощника" if row["left"] else f"{full} лимит помощника закончился"
-        for phone in settings.manager_whatsapp_numbers_list:
-            await postgres.insert_outbound_event(
-                pool, int(phone), f"{left}, он обновится {clock(resets)}. Когда лимит кончается, клиентам я пишу, что отвечу позже, и "
-                "отвечаю сам, как только он вернётся.",
-                channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
-                idempotency_key=f"quota_low:{row['name']}:{row['resets'][:16]}:{phone}")
+def _resets(row: dict) -> datetime:
+    return datetime.fromisoformat(row["resets"].replace("Z", "+00:00")).astimezone(ZoneInfo(settings.timezone))
+
+
+def _left(rows: list[dict]) -> str:
+    """«69 % недельного и 90 % пятичасового лимита»"""
+    return " и ".join(f"{row['left']} % {_NAMES.get(row['name'], ('', ''))[0]}" for row in rows) + " лимита"
+
+
+async def warn_owners(pool, state: dict) -> None:
+    """Say it once per window: when the second model takes over, and in advance when clients may have to wait."""
+    ours, others = state["limits"], state["codex"]
+    spare = bool(others) and all(row["left"] > LOW_PERCENT for row in others)
+    if spare and state["engine"] != "codex":
+        return
+    low = [row for row in ours if row["left"] <= LOW_PERCENT]
+    if not low:
+        return
+    row = max(low, key=lambda one: (one["left"] <= 1, one["resets"]))  # The one that lasts longest among the spent ones.
+    of, full = _NAMES.get(row["name"], ("", "Весь"))
+    if spare:
+        text = (f"{full} лимит основной модели закончился, он обновится {clock(_resets(row))}. Пока отвечает запасная, Codex: у неё "
+                f"осталось {_left(others)}. На основную вернусь сам.")
+    else:
+        text = f"Осталось {row['left']} % {of} лимита помощника" if row["left"] > 1 else f"{full} лимит помощника закончился"
+        text += f", он обновится {clock(_resets(row))}. "
+        if others:
+            text += f"У запасной модели, Codex, тоже мало: {_left(others)}. "
+        text += "Когда лимит кончается, клиентам я пишу, что отвечу позже, и отвечаю сам, как только он вернётся."
+    for phone in settings.manager_whatsapp_numbers_list:
+        await postgres.insert_outbound_event(
+            pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
+            idempotency_key=f"quota_{'codex' if spare else 'low'}:{row['name']}:{row['resets'][:16]}:{phone}")

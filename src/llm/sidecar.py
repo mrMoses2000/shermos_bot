@@ -1,18 +1,30 @@
 """Private inference endpoint. Only the worker shares this container network."""
+import asyncio
 import base64
 import os
 import re
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from src.config import settings
+from src.llm import codex, engine
 from src.llm.executor import call_llm, look_at_files, usage
 from src.llm.hear import hear
 from src.llm.look import look
 from src.llm.quota import OutOfQuota
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def _watching(_app):
+    task = asyncio.create_task(engine.watch())
+    yield
+    task.cancel()
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_watching)
 
 
 @app.exception_handler(OutOfQuota)
@@ -22,7 +34,7 @@ async def _out_of_quota(_request, exc: OutOfQuota):
 
 @app.post("/usage")
 async def left():
-    return {"limits": await usage()}
+    return await usage()
 
 
 class Inference(BaseModel):
@@ -57,6 +69,7 @@ class Sheets(BaseModel):
     files: dict[str, str] = Field(max_length=60)
     level: str = Field(pattern=r"^(medium|high|xhigh)$")
     seconds: int = Field(ge=30, le=900)
+    engine: str = Field(default="agy", pattern=r"^(agy|codex)$")
 
     @field_validator("files")
     @classmethod
@@ -72,6 +85,8 @@ async def read(body: Sheets):
         raise HTTPException(404)
     try:
         files = {name: base64.b64decode(data, validate=True) for name, data in body.files.items()}
+        if body.engine == "codex":
+            return {"text": await codex.ask(body.prompt, files, body.level, body.seconds, settings.codex_project_model)}
         return {"text": await look_at_files(body.prompt, files, body.seconds, f"gemini-helium-{body.level}")}
     except (TimeoutError, RuntimeError, ValueError) as exc:
         # The words of the program show a spent quota. They hold nothing of the project.

@@ -127,17 +127,19 @@ async def test_owners_are_warned_before_the_end(monkeypatch):
     told = AsyncMock()
     monkeypatch.setattr(quota.postgres, "insert_outbound_event", told)
     monkeypatch.setattr(settings, "manager_whatsapp_numbers", "996700000004")
-    await quota.warn_owners(object(), [{"name": "Weekly", "left": 60, "resets": "2026-12-27T12:53:40Z"}])
+    week = {"name": "Weekly", "left": 60, "resets": "2026-12-27T12:53:40Z"}
+    await quota.warn_owners(object(), {"engine": "agy", "limits": [week], "codex": []})
     assert told.await_count == 0
-    await quota.warn_owners(object(), [{"name": "Five Hour", "left": 12, "resets": "2026-12-24T14:49:10Z"},
-                                       {"name": "Weekly", "left": 0, "resets": "2026-12-27T12:53:40Z"}])
+    hours = {"name": "Five Hour", "left": 12, "resets": "2026-12-24T14:49:10Z"}
+    await quota.warn_owners(object(), {"engine": "agy", "limits": [hours, week], "codex": []})
+    await quota.warn_owners(object(), {"engine": "agy", "limits": [hours, {**week, "left": 0}], "codex": []})
     first, second = (call.args[2] for call in told.await_args_list)
     assert first.startswith("Осталось 12 % пятичасового лимита") and second.startswith("Недельный лимит помощника закончился")
 
 
 async def test_health_is_read_from_the_limits(monkeypatch):
     monkeypatch.setattr(settings, "inference_url", "http://agy:8001/infer")
-    monkeypatch.setattr(health_check, "usage", AsyncMock(return_value=quota.limits(TABLE)))
+    monkeypatch.setattr(health_check, "usage", AsyncMock(return_value={"engine": "agy", "limits": quota.limits(TABLE), "codex": []}))
     monkeypatch.setattr(health_check, "warn_owners", AsyncMock())
     monkeypatch.setattr(health_check, "call_llm", AsyncMock(side_effect=AssertionError("must not spend the limit")))
     await health_check._one_tick(object())

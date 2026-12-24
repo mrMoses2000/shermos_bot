@@ -50,9 +50,10 @@ def path_of(name: str | None) -> Path | None:
 
 async def words(name: str | None) -> str:
     """What the voice message says. An empty string means that nobody could make it out."""
-    from src.llm.hear import hear
+    from src.llm import hear, transcript
 
     path = path_of(name)
     if not path:
         return ""
-    return (await hear(await asyncio.to_thread(path.read_bytes), path.suffix[1:])).text.strip()
+    audio = await asyncio.to_thread(path.read_bytes)
+    return await transcript.hear(audio) or (await hear.hear(audio, path.suffix[1:])).text.strip()

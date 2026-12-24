@@ -1,4 +1,4 @@
-"""Periodic Gemini CLI health check."""
+"""Can the bot think? The worker asks how much both models have left and tells the owners what they should know."""
 
 from __future__ import annotations
 
@@ -25,10 +25,12 @@ async def _one_tick(pool=None) -> None:
     try:
         if settings.inference_url and pool is not None:
             # Asking how much is left also shows that the program works, and it costs nothing of the limit.
-            rows = await usage()
-            _gemini_healthy = bool(rows) and all(row["left"] > 0 for row in rows)
-            logger.info("model_limits", extra={"left": {row["name"]: row["left"] for row in rows}})
-            await warn_owners(pool, rows)
+            state = await usage()
+            answers = state["codex" if state["engine"] == "codex" else "limits"]
+            _gemini_healthy = bool(answers) and all(row["left"] > 0 for row in answers)
+            logger.info("model_limits", extra={
+                "engine": state["engine"], **{name: {row["name"]: row["left"] for row in state[name]} for name in ("limits", "codex")}})
+            await warn_owners(pool, state)
             return
         result = await call_llm(_HEALTH_PROMPT)
         if "ok" in result.lower():

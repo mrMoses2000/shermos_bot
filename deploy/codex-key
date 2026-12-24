@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Give the containers of the bot a sign-in for Codex that cannot renew itself.
+
+Codex renews its sign-in with a key that works once. Two programs with the same key sign each other out, so the key stays
+with the Codex of the owner on this computer, and the bot gets a copy without it, again after every change
+(deploy/codex.sh sets that up). When the owner has not used his Codex for days, it is asked to renew the sign-in itself.
+"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+SOURCE = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+TARGET = Path(__file__).resolve().parents[1] / "data" / "codex" / "auth.json"
+CODEX = os.environ.get("CODEX_COMMAND") or str(Path.home() / ".local/bin/codex")
+RENEW_DAYS = 3
+
+
+def days_left(sign_in: dict) -> float:
+    body = sign_in["tokens"]["access_token"].split(".")[1]
+    return (json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["exp"] - time.time()) / 86400
+
+
+def renew() -> None:
+    """The same question that the app of Codex asks when it starts."""
+    with subprocess.Popen([CODEX, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as process:
+        clock = threading.Timer(60, process.kill)
+        clock.start()
+
+        def send(**message):
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+
+        send(id=1, method="initialize", params={"clientInfo": {"name": "shermos", "version": "1"}})
+        for line in process.stdout:
+            number = json.loads(line).get("id")
+            if number == 1:
+                send(method="initialized")
+                send(id=2, method="account/read", params={"refreshToken": True})
+            if number == 2:
+                break
+        clock.cancel()
+        process.kill()
+
+
+def main() -> None:
+    sign_in = json.loads(SOURCE.read_text())
+    if days_left(sign_in) < RENEW_DAYS:
+        renew()
+        sign_in = json.loads(SOURCE.read_text())
+    left = days_left(sign_in)
+    sign_in["tokens"]["refresh_token"] = ""
+    TARGET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=TARGET.parent)  # Readable for the owner only.
+    with os.fdopen(handle, "w") as file:
+        json.dump(sign_in, file)
+    os.replace(name, TARGET)
+    print(f"The sign-in for the bot is good for {left:.1f} days")
+    if left < 1:
+        sys.exit("Codex did not renew the sign-in: run `codex login` on this computer")
+
+
+if __name__ == "__main__":
+    main()

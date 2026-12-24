@@ -66,6 +66,13 @@ class Settings(BaseSettings):
 
     cors_allowed_origins: str = ""  # comma-separated; empty = no CORS allowed
 
+    # The second model: it answers while the limit of agy is spent. Empty command: there is only agy.
+    codex_command: str = ""
+    codex_sign_in: str = "/run/codex/auth.json"
+    codex_model: str = "gpt-6.2-sol"
+    codex_level: str = "low"
+    codex_project_model: str = "gpt-6.2-sol"
+
     inference_url: str = ""
     # The model for design projects has a container of its own. Empty: the masters have no project mode.
     project_inference_url: str = ""
@@ -86,7 +93,7 @@ class Settings(BaseSettings):
 
     assemblyai_api_key: str = ""
     transcription_language: str = "ru"
-    transcription_timeout_seconds: int = 180
+    transcription_timeout_seconds: int = 60
 
     gemini_health_check_seconds: int = 1800
     memory_summary_max_chars: int = 3000

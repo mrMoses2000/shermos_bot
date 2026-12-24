@@ -1,4 +1,6 @@
-"""Write down a voice message. The words belong to the client, so they are treated like any other message."""
+"""Write down a voice message with agy. The words belong to the client, so they are treated like any other message.
+
+The other model has no ears, and AssemblyAI (src/llm/transcript.py) does not know Kyrgyz."""
 from __future__ import annotations
 
 import base64
@@ -7,7 +9,7 @@ import json
 from pydantic import BaseModel, Field
 
 from src.config import settings
-from src.llm.executor import look_at_file
+from src.llm.executor import look_at_files
 from src.llm.inference import ask
 from src.utils.logger import setup_logger
 
@@ -41,7 +43,7 @@ async def hear(audio: bytes, kind: str) -> Heard:
     name = f"voice.{kind}"
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            return parse(await look_at_file(QUESTION.format(name=name), name, audio, SECONDS))
+            return parse(await look_at_files(QUESTION.format(name=name), {name: audio}, SECONDS))
         except (TimeoutError, RuntimeError, ValueError) as exc:
             logger.warning("hear_failed", extra={"attempt": attempt, "error_type": type(exc).__name__})
             if attempt == ATTEMPTS:
