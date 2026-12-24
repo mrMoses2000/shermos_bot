@@ -1598,9 +1598,11 @@ async def run_worker() -> None:
     await redis_client.connect()
     await whatsapp_sender.start()
     await manager_whatsapp_sender.start()
+    # Without this the client of an interrupted answer waits until the lock expires, 18 minutes.
+    freed = await redis_client.release_locks_of(CLIENT_PROCESSING_QUEUE)
     recovered = await redis_client.recover_stuck_jobs(CLIENT_PROCESSING_QUEUE, CLIENT_QUEUE)
     if recovered:
-        logger.info("recovered_stuck_jobs", extra={"count": recovered, "queue": "client"})
+        logger.info("recovered_stuck_jobs", extra={"count": recovered, "queue": "client", "freed_clients": freed})
     recovered_mgr = await redis_client.recover_stuck_jobs(MANAGER_PROCESSING_QUEUE, MANAGER_QUEUE)
     if recovered_mgr:
         logger.info("recovered_stuck_jobs", extra={"count": recovered_mgr, "queue": "manager"})

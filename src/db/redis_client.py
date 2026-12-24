@@ -81,6 +81,13 @@ class RedisClient:
         """Remove a completed job from the processing list."""
         await self._require_client().lrem(self._k(processing_name), 1, job.model_dump_json())
 
+    async def release_locks_of(self, processing_name: str) -> int:
+        """Free the clients whose messages a stopped worker was answering. Only for the start of the only worker."""
+        client, freed = self._require_client(), 0
+        for item in await client.lrange(self._k(processing_name), 0, -1):
+            freed += await client.delete(self._k(f"lock:user:{json.loads(item)['chat_id']}"))
+        return freed
+
     async def recover_stuck_jobs(
         self,
         processing_name: str,

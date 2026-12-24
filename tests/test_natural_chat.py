@@ -587,3 +587,21 @@ def test_transcript_and_pause():
     assert "несколько часов назад" in pause_note(talk[1:], now + timedelta(hours=9))
     assert without_quote(with_quote("да", "Отменить «замер»?\nДа?")) == "да"
     assert clean("а" * 2000).endswith(" …")
+
+
+@pytest.mark.integration
+async def test_client_of_an_interrupted_answer_does_not_wait_for_the_old_lock(chat, redis_client_integration):
+    """24 December: the worker was replaced in the middle of an answer, and the client waited for eight minutes."""
+    from src.queue.worker import CLIENT_PROCESSING_QUEUE, CLIENT_QUEUE
+
+    job = await chat.arrive("Здравствуйте")
+    redis = redis_client_integration
+    await redis.enqueue_job(CLIENT_PROCESSING_QUEUE, job)  # The stopped worker left its message here
+    assert await redis.acquire_user_lock(CHAT) and await redis.acquire_user_lock(CHAT + 1)
+    assert await redis.release_locks_of(CLIENT_PROCESSING_QUEUE) == 1
+    assert await redis.recover_stuck_jobs(CLIENT_PROCESSING_QUEUE, CLIENT_QUEUE) >= 1
+    assert await redis.acquire_user_lock(CHAT) and not await redis.acquire_user_lock(CHAT + 1)
+    await redis.release_user_lock(CHAT)
+    await redis.release_user_lock(CHAT + 1)
+    await chat.handle(job)
+    assert chat.sent == ["Ответ"]
