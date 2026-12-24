@@ -543,13 +543,13 @@ def _rails(wall, leaves, z0, z1, outer, slid, free):
             wall.rod("metal", (at, RAIL - 0.014, z1 + 0.12), (at, RAIL + 0.016, z1 + 0.12), 0.036)
 
 
-def _doors(leaves) -> dict[int, float]:
+def _doors(leaves, wide: float = 98) -> dict[int, float]:
     """Degrees by which the hinged leaves of a wardrobe stand open: its first pair, the rest is closed."""
     first = next((i for i, leaf in enumerate(leaves) if leaf["opens"].startswith("swing")), None)
     if first is None:
         return {}
     pair = [first] + ([first + 1] if [leaf["opens"] for leaf in leaves[first:first + 2]] == ["swing_left", "swing_right"] else [])
-    return dict(zip(pair, (98, 62)))
+    return dict(zip(pair, (wide, 62)))
 
 
 def _plan_grip(wall, kind, u, z0, z1, way=1, n=0.0):
@@ -595,7 +595,7 @@ def build_plan(plan: dict, place: str = "room") -> dict:
         for tier in item["tiers"]:
             z0, u = z1 - tier["height"] / 1000, 0.0
             outer = _outer(tier["leaves"]) if outside else set()
-            slid, doors = (_slid(tier["leaves"], outside), _doors(tier["leaves"])) if opened else ({}, {})
+            slid, doors = (_slid(tier["leaves"], outside), _doors(tier["leaves"], 75 if left or right else 98)) if opened else ({}, {})
             _rails(wall, tier["leaves"], z0, z1, outer, slid, top - z1 + (0.30 if above is None else max(0.015, above / 1000)))
             reach = 0.17 if outer else reach
             for index, (leaf, track) in enumerate(zip(tier["leaves"], _tracks(tier["leaves"]))):

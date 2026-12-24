@@ -477,6 +477,49 @@ async def test_items_written_before_another_look_are_not_lost(master, monkeypatc
     assert "answer.json" in fake.await_args.args[1] and "верни их снова" in fake.await_args.args[0]
 
 
+async def test_a_promise_to_look_is_not_the_answer(master, monkeypatch):
+    fake = answers(monkeypatch, {"reply": "Сейчас посмотрю лист 14.", "look": ["a001"]}, {"reply": "Смотрю ещё.", "look": ["a001"]}, {"reply": "Такого листа нет."})
+    assert (await _asked(Pages()))["reply"] == "Такого листа нет." and "уже приложены" in fake.await_args.args[0]
+    answers(monkeypatch, *[{"reply": "Смотрю.", "look": ["a001"]}] * 3)
+    assert "нет файла" in (await _asked(None))["reply"]
+
+
+async def test_nothing_written_on_the_way_is_lost(master, monkeypatch):
+    """The model writes a part, asks for pages until there are no more, and forgets the part."""
+    def draft(name, *pages, **more):
+        return {"items": [{"number": None, "item": {**FRONT, "name": name}}], "look": list(pages), **more}
+    fake = answers(monkeypatch, draft("Шкаф А", "a001"), draft("Шкаф Б", "a002"), {"look": ["a003"]}, *[{"look": ["a004"], "reply": "Смотрю."}] * 3)
+    answer = await _asked(Pages())
+    assert [one["item"]["name"] for one in answer["items"]] == ["Шкаф А", "Шкаф Б"] and "Напишите, какие места" in answer["reply"]
+    assert all("answer.json" in call.args[0] for call in fake.await_args_list[1:])
+    kept = json.loads(fake.await_args.args[1]["answer.json"])
+    assert [one["items"][0]["item"]["name"] for one in kept] == ["Шкаф А", "Шкаф Б"]
+    fake = answers(monkeypatch, draft("Шкаф А", "a001"), {"reply": "Добавил."}, draft("Шкаф А", reply="Добавил шкаф."))
+    assert (await _asked(Pages()))["reply"] == "Добавил шкаф." and fake.await_count == 3
+
+
+def test_words_about_disputed_products(master):
+    from src.engine.pricing_cache import pricing_cache
+    def words(*items):
+        return worker._unsure({"items": [{"number": n, "item": Item.model_validate(one).model_dump()} for n, one in enumerate(items, 1)]})
+    front = {**FRONT, "guess": "Спорная позиция: Фасад шкафа."}
+    wall = {**front, "walls": [{"side": "front", "tiers": [{"height": 2500, "leaves": [{"width": 500, "opens": "slide_left"}] * 7}]}]}
+    assert words(DOOR) == ""
+    assert words(DOOR, front).startswith("Спорная позиция №2, цена предварительная: ") and "Если её не делаем" in words(DOOR, front)
+    assert words(front, front).startswith("Спорные позиции №1, №2, цена предварительная, вместе: ")
+    assert words(wall).startswith("Спорная позиция №1, в прайсе такой ставки нет.") and "0,00" not in words(wall)
+    assert "Без цены №2." in words(front, wall)
+    assert talk.price(Item.model_validate(wall), pricing_cache) == "цену назовёт мастер (спорная)"
+
+
+def test_closed_picture_stays_closed_after_another_correction():
+    from src.engine.pricing_cache import pricing_cache
+    project = {"items": [{"number": 1, "item": Item.model_validate({**FRONT, "view": "closed"}).model_dump()}], "doubts": [], "next_number": 2}
+    bronze = {key: value for key, value in {**FRONT, "frame": "3"}.items() if key != "view"}
+    done = talk.apply(project, {"items": [{"number": 1, "item": bronze}]}, pricing_cache)
+    assert done["items"][0]["item"]["view"] == "closed" and "на картинке" not in done["lines"][0]
+
+
 def test_word_of_the_master_about_wardrobes_is_not_overruled():
     front = Item.model_validate(FRONT).model_dump()
     assert ask.doubtful(front)["guess"].startswith("Спорная позиция: фасад шкафа")

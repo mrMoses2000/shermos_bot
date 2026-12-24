@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
 from src.projects import ask
 from src.projects.estimate import opening_name, price_item
@@ -99,16 +100,20 @@ def label(number: int, item: Item) -> str:
     return f"№{number} {item.name}" + (f", {item.mark}" if item.mark else "")
 
 
+_NO_RATE = "цену назовёт мастер"
+
+
 def money(item: Item, prices) -> str:
     try:
         return usd(price_item(item, prices)["total"])
     except ValueError:
-        return "цену назовёт мастер"
+        return _NO_RATE
 
 
 def price(item: Item, prices) -> str:
     """For the master: he has to see at once which price is not final."""
-    return money(item, prices) + (" (спорная, цена предварительная)" if item.guess else "")
+    words = money(item, prices)
+    return words + (" (спорная, цена предварительная)" if item.guess and words != _NO_RATE else " (спорная)" if item.guess else "")
 
 
 def apply(project: dict, answer: dict, prices) -> dict:
@@ -126,6 +131,8 @@ def apply(project: dict, answer: dict, prices) -> dict:
             before = Item.model_validate(entries[places[number]]["item"])
             if "guess" not in one["item"]:  # An empty one means: he said that we do make it.
                 item.guess = before.guess
+            if "view" not in one["item"]:
+                item.view = before.view
             item = Item.model_validate(ask.doubtful(item.model_dump())) if item.guess else item
             entries[places[number]]["item"] = item.model_dump()
             changed = difference(before, item)
@@ -154,13 +161,34 @@ def apply(project: dict, answer: dict, prices) -> dict:
             "doubts": [doubt for index, doubt in enumerate(project["doubts"]) if index not in resolved]}
 
 
+_KEPT = "Изделия из answer.json ещё не записаны: верни их снова, каждое один раз, вместе с новыми"
+_SHOWN = "таких страниц нет или они уже приложены. Имена страниц пишутся так: a014. Ответь по приложенным, look оставь пустым"
+_NO_MORE = "новых страниц не будет. Ответь по тем, что приложены, look оставь пустым и назови в reply места, которые не успел"
+_LATER = f"За один раз смотрю до {LOOKS * MAX_LOOK} страниц. Напишите, какие места включить первыми, остальные добавлю следом."
+_NO_FILE = "В проекте нет файла с чертежами. Пришлите PDF или напишите размеры."
+
+
+def _together(drafts: list[dict]) -> dict:
+    """What the model wrote on the way to its answer. The same partition written twice counts once, the later one."""
+    items: dict[tuple, dict] = {}
+    for draft in drafts:
+        names = Counter()
+        for one in draft.get("items") or []:
+            if isinstance(one, dict) and isinstance(one.get("item"), dict):
+                key = (str(one.get("number")), *(str(one["item"].get(field) or "").casefold() for field in ("name", "mark", "where")))
+                names[key] += 1  # Two equal names in one answer are two partitions.
+                items[(*key, names[key])] = one
+    out = {"items": list(items.values()), "show": ["new", *(one["number"] for one in items.values() if one.get("number"))]} if items else {}
+    return {**out, "remove": list(dict.fromkeys(number for draft in drafts for number in draft.get("remove") or [] if isinstance(number, int)))}
+
+
 async def turn(project: dict, rules: list[dict], messages: list[dict], task: dict, status: str, prices, photo: bytes | None, book,
                anyway: bool = False) -> dict:
     """Ask the model, look at sheets when it wants to, and give it one chance to correct a wrong answer."""
     files = {"items.json": json.dumps({"items": project["items"], "doubts": project["doubts"]}, ensure_ascii=False).encode()}
     if photo:
         files["photo.jpg"] = photo
-    looked, wrong, tries = 0 if book else LOOKS, "", 0
+    looked, wrong, tries, drafts, told = 0 if book else LOOKS, "", 0, [], False
     while tries < 3:
         seen = [name for name in files if re.fullmatch(r"[a-z]\d{3}\.jpg", name)]
         answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked), files, "high", 420, anyway)
@@ -168,21 +196,25 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
         written = bool(answer.get("items") or answer.get("remove"))
         if names and looked < LOOKS:
             files.update(await book.images(names, 1700, len(files) + 5 * len(names) <= MAX_PICTURES))
-            looked, wrong = looked + 1, ""
+            looked += 1
             if written:  # He asks for more in the middle of the work. Nothing of it is in the project yet.
-                files["answer.json"] = json.dumps(answer, ensure_ascii=False).encode()
-            if "answer.json" in files:
-                wrong = "ты просил ещё страницы, они приложены. Изделия из answer.json ещё не записаны: верни их снова вместе с новыми"
+                drafts.append(answer)
+                files["answer.json"] = json.dumps(drafts, ensure_ascii=False).encode()
+            wrong = f"ты просил ещё страницы, они приложены. {_KEPT}" if drafts else ""
             continue
         tries += 1
-        if answer.get("look") and not written and not answer.get("reply"):
-            looked, wrong = LOOKS, "новых страниц не будет. Ответь по тем, что приложены, и назови в reply места, которые не успел"
-            answer = {"reply": f"За один раз смотрю до {LOOKS * MAX_LOOK} страниц. Напишите, какие места включить первыми, остальные добавлю следом."}
+        if not written and answer.get("look"):  # A wish for pages is no answer, also when he promises to look.
+            wrong = (_NO_MORE if looked >= LOOKS else _SHOWN) + (f". {_KEPT}" if drafts else "")
+            answer = {**_together(drafts), "reply": _LATER if book else _NO_FILE}
+            continue
+        if not written and drafts and not told:
+            told, wrong = True, _KEPT
+            answer = {**answer, **_together(drafts)}
             continue
         done = apply(project, answer, prices)
         if not done["wrong"]:
             return answer
-        wrong = "; ".join(done["wrong"])[:1500]
+        wrong = "; ".join(done["wrong"])[:1500] + (f". {_KEPT}" if drafts else "")
     return answer
 
 

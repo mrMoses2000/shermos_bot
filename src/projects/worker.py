@@ -229,10 +229,7 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
         text = f"Нашёл {'ещё ' if more else ''}{pieces(len(rows))}:\n\n" + "\n".join(rows) if rows else "Новых изделий в этом файле нет."
         if task["state"]["same"]:
             text += "\n\nУже есть в проекте, второй раз не считаю:\n" + "\n".join(task["state"]["same"])
-        unsure = [(number, item) for number, item in store.positions(project) if item.guess]
-        star = (f"\n\nСпорные позиции, цена у них предварительная: {', '.join(f'№{number}' for number, _ in unsure)}, вместе "
-                f"{usd(sum(_totals({'items': [entry for entry in project['items'] if entry['number'] in dict(unsure)]})))}. "
-                "Если их не делаем, напишите «убери спорные».") if unsure else ""
+        star = f"\n\n{words}" if (words := _unsure(project)) else ""
         await say(pool, sender, project, f"{text[:3400 - len(star)]}{star}\n\nВсего {'в проекте ' if more else ''}{total}. Рисую каждое и пришлю PDF с чертежами и сметой. "
                   "Если что-то не так, пишите сразу, поправлю.", f"found:{task['id']}")
         questions = [f"№{number}. {question}" for number, item in store.positions(project) for question in item.ask]
@@ -245,7 +242,7 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
         await say(pool, sender, project, "Ещё не вошли в смету эти места, напишите, если что-то из них делаем:\n\n" + "\n".join(
             f"• {doubt['what']}" + (f" (страница {doubt['sheet']})" if doubt["sheet"] else "") for doubt in rest)[:3500], f"rest:{task['id']}")
     for index, doubt in enumerate(found["doubts"][:8]):
-        words = f"Не вошло в смету: {doubt['what'].rstrip('. ')}." + (f" {doubt['why'].rstrip('. ')}." if doubt["why"] else "") + " Делаем? Напишите, добавлю."
+        words = f"Не вошло в смету: {doubt['what'].rstrip('. ')}." + (f" {why}." if (why := doubt["why"].replace(", в смету не вошло", "").rstrip(". ")) else "") + " Делаем? Напишите, добавлю."
         if sheet := book.name(doubt["sheet"]):
             image = await book.images([sheet], 1700, False)
             path = store.folder(project["id"]) / f"doubt-{task['id']}-{index}.jpg"
@@ -254,6 +251,21 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
                 await store.say(pool, project["id"], "assistant", f"[Страница {sheet}] {words}")
         else:
             await say(pool, sender, project, words, f"doubt:{task['id']}:{index}")
+
+
+def _unsure(project: dict) -> str:
+    """What the master has to decide: the disputed products and what they cost."""
+    rows = [(number, sum(_totals({"items": [entry]}))) for entry in project["items"] for number in [entry["number"]] if Item.model_validate(entry["item"]).guess]
+    if not rows:
+        return ""
+    priced, bare = [row for row in rows if row[1]], ", ".join(f"№{number}" for number, cost in rows if not cost)
+    end = "Если {} не делаем, напишите «убери спорные».".format("её" if len(rows) == 1 else "их")
+    if not priced:
+        return f"{'Спорная позиция' if len(rows) == 1 else 'Спорные позиции'} {bare}, в прайсе такой ставки нет. {end}"
+    names, cost = ", ".join(f"№{number}" for number, _ in priced), usd(sum(cost for _, cost in priced))
+    first = (f"Спорная позиция {names}, цена предварительная: {cost}." if len(rows) == 1 else
+             f"Спорные позиции {names}, цена предварительная{', вместе' if len(priced) > 1 else ''}: {cost}.")
+    return f"{first} {f'Без цены {bare}. ' if bare else ''}{end}"
 
 
 def _totals(project: dict) -> list:
@@ -403,7 +415,9 @@ async def document(pool, sender, task: dict, project: dict) -> None:
     notes = [*NOTES, f"Цены по прайсу от {today.day} {_MONTHS[today.month - 1]} {today.year} года. "
                      f"Скидка {round(percent * 100)} % действует на изделие больше {threshold:g} м²."]
     if unsure := [(number, total) for number, item, total in priced if item.guess]:
-        notes.append(f"* Спорные позиции {', '.join(f'№{number}' for number, _ in unsure)}: цена предварительная, вместе {usd(sum(total for _, total in unsure))}, в итог вошли.")
+        names, cost = ", ".join(f"№{number}" for number, _ in unsure), usd(sum(total for _, total in unsure))
+        notes.append(f"* Спорная позиция {names}: цена предварительная, {cost}, в итог вошла." if len(unsure) == 1 else
+                     f"* Спорные позиции {names}: цена предварительная, вместе {cost}, в итог вошли.")
     if left:
         notes.append("Без цены, в сумму не вошли: " + "; ".join(left) + ".")
     title = project["title"] or "Перегородки по проекту"

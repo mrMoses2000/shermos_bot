@@ -305,6 +305,13 @@ def test_a_door_of_a_corner_stays_in_its_wall(way):
     assert low >= -0.05 and high <= 0.95
 
 
+@pytest.mark.parametrize(("side", "way"), [("right", "swing_left"), ("left", "swing_right")])
+def test_open_door_of_a_corner_wardrobe_does_not_vanish_in_the_wall(side, way):
+    plan = build({"plan": item({"width": 500, "opens": way}, kind="front", sides=[(side, 600)]).plan()})
+    door = next(part for part in plan["parts"] if part["m"] == "glass" and abs(abs(part["yaw"]) - 75) < 0.1)
+    assert 0 < door["c"][0] < 0.5 and door["c"][1] < 0
+
+
 def test_rail_under_a_ceiling_is_a_box_that_is_seen():
     for above, seen in ((0, True), (100, True), (None, True), (400, True)):
         plan = build({"plan": item({"width": 1000, "opens": "slide_right"}, above=above).plan()})
