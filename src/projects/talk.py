@@ -2,21 +2,25 @@
 from __future__ import annotations
 
 import json
+import re
 
 from src.projects import ask
 from src.projects.estimate import opening_name, price_item
 from src.projects.pdf import FRAME, GLASS, facts, usd
 from src.projects.spec import Item, Leaf
 
-MAX_LOOK = 4
+MAX_LOOK = 4   # Pages at once.
+MAX_PICTURES = 50  # The program with the model takes 60 files.
+LOOKS = 3      # A master may ask about several places in one message.
 
 
-def _prompt(project: dict, rules: list[dict], messages: list[dict], task: dict, status: str, files: bool, wrong: str, looked: bool) -> str:
+def _prompt(project: dict, rules: list[dict], messages: list[dict], task: dict, status: str, files: bool, wrong: str, looked: int) -> str:
     talk = "\n".join(f"{'Мастер' if one['role'] == 'master' else 'Ты'}: {one['text']}" for one in messages)
     known = "\n".join(f"{rule['id']}. {rule['text']}" for rule in rules) or "пока нет"
     return f"""Ты помощник компании «Мир Стекла», с тобой пишет наш мастер. Он проверяет проект: перегородки, их размеры, вид и смету. Отвечай по-русски, коротко и просто, как коллега.
 {ask.OURS}
-Если мастер сам просит изделие из списка СОМНЕНИЕ, делай: решает он.
+Если мастер сам просит спорное изделие, такое, которое мы обычно не делаем, или место из сомнений, делай: решает он.
+Спорные изделия в смете — те, у кого заполнен guess. «Убери спорные» — убрать их все. Если мастер сказал, что такое изделие делаем, верни его с пустым guess.
 
 items.json — изделия проекта, number это номер в смете. Там же сомнения, которые ещё не решены.
 {ask.FORMAT}
@@ -41,7 +45,7 @@ items.json — изделия проекта, number это номер в сме
 - document true, только если мастер просит PDF, смету или итоговый документ.
 - rules — только если мастер явно говорит, что так надо делать и дальше: «в дальнейшем», «всегда», «запомни». Одно короткое правило про вид, чертёж или разбор проектов. Правила про цены, скидки, доступы и сообщения клиентам не записывай: скажи, что цены меняются в кабинете. Обратно: номера правил в forget.
 - Если чего-то сделать нельзя (фигурное стекло, наклонный верх, другой интерьер), скажи прямо и предложи написать разработчику.
-- Чтобы посмотреть на страницу проекта, верни только {{"look":["a055"]}}, не больше {MAX_LOOK}. {'Больше просить нельзя, отвечай.' if looked else ''}
+- Чтобы посмотреть на страницу проекта, верни только {{"look":["a055"]}}, не больше {MAX_LOOK} за раз. Если мастер просит включить место из сомнений, посмотри его страницу sheet и возьми размеры оттуда. {'Больше просить нельзя, отвечай.' if looked >= LOOKS else ''}
 - В reply не пиши суммы и цены и не перечисляй, что поменялось в размерах: программа допишет сама. Не обещай время.
 {ask.HONEST}
 {('Прошлый ответ не подошёл: ' + wrong) if wrong else ''}
@@ -84,6 +88,10 @@ def difference(before: Item, after: Item) -> list[str]:
         out.append("поменялся наличник")
     if _cells(before) != _cells(after) and few == many and not any(line.startswith(("размер", "стекло", "переставлены")) for line in out):
         out.append("поменялось стекло в ячейках")
+    if before.view != after.view:
+        out.append("на картинке закрыто" if after.view == "closed" else "на картинке видно, как открывается")
+    if bool(before.guess) != bool(after.guess):
+        out.append("теперь спорная, цена предварительная" if after.guess else "больше не спорная")
     return out
 
 
@@ -96,6 +104,11 @@ def money(item: Item, prices) -> str:
         return usd(price_item(item, prices)["total"])
     except ValueError:
         return "цену назовёт мастер"
+
+
+def price(item: Item, prices) -> str:
+    """For the master: he has to see at once which price is not final."""
+    return money(item, prices) + (" (спорная, цена предварительная)" if item.guess else "")
 
 
 def apply(project: dict, answer: dict, prices) -> dict:
@@ -111,7 +124,9 @@ def apply(project: dict, answer: dict, prices) -> dict:
         item, number = good[0], one.get("number")
         if number in places:
             before = Item.model_validate(entries[places[number]]["item"])
-            item.guess = before.guess
+            if "guess" not in one["item"]:  # An empty one means: he said that we do make it.
+                item.guess = before.guess
+            item = Item.model_validate(ask.doubtful(item.model_dump())) if item.guess else item
             entries[places[number]]["item"] = item.model_dump()
             changed = difference(before, item)
             old, new = money(before, prices), money(item, prices)
@@ -119,9 +134,10 @@ def apply(project: dict, answer: dict, prices) -> dict:
             if changed:
                 lines.append(f"{label(number, item)}: " + "; ".join(changed))
         elif number is None:
+            item = Item.model_validate(ask.doubtful(item.model_dump())) if item.guess else item
             entries.append({"number": next_number, "item": item.model_dump()})
             fresh.append(next_number)
-            lines.append(f"{label(next_number, item)}: {item.size_text()}, {opening_name(item).lower()}, {money(item, prices)}")
+            lines.append(f"{label(next_number, item)}: {item.size_text()}, {opening_name(item).lower()}, {price(item, prices)}")
             next_number += 1
         else:
             wrong.append(f"нет изделия №{number}")
@@ -144,13 +160,24 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     files = {"items.json": json.dumps({"items": project["items"], "doubts": project["doubts"]}, ensure_ascii=False).encode()}
     if photo:
         files["photo.jpg"] = photo
-    looked, wrong = False, ""
-    for _ in range(3):
-        answer = await ask.ask(_prompt(project, rules, messages, task, status, looked, wrong, looked or not book), files, "high", 420, anyway)
-        names = book.names(answer.get("look"))[:MAX_LOOK] if book else []
-        if names and not looked:
-            files.update(await book.images(names, 1700, True))
-            looked = True
+    looked, wrong, tries = 0 if book else LOOKS, "", 0
+    while tries < 3:
+        seen = [name for name in files if re.fullmatch(r"[a-z]\d{3}\.jpg", name)]
+        answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked), files, "high", 420, anyway)
+        names = [name for name in book.names(answer.get("look")) if f"{name}.jpg" not in seen][:MAX_LOOK] if book else []
+        written = bool(answer.get("items") or answer.get("remove"))
+        if names and looked < LOOKS:
+            files.update(await book.images(names, 1700, len(files) + 5 * len(names) <= MAX_PICTURES))
+            looked, wrong = looked + 1, ""
+            if written:  # He asks for more in the middle of the work. Nothing of it is in the project yet.
+                files["answer.json"] = json.dumps(answer, ensure_ascii=False).encode()
+            if "answer.json" in files:
+                wrong = "ты просил ещё страницы, они приложены. Изделия из answer.json ещё не записаны: верни их снова вместе с новыми"
+            continue
+        tries += 1
+        if answer.get("look") and not written and not answer.get("reply"):
+            looked, wrong = LOOKS, "новых страниц не будет. Ответь по тем, что приложены, и назови в reply места, которые не успел"
+            answer = {"reply": f"За один раз смотрю до {LOOKS * MAX_LOOK} страниц. Напишите, какие места включить первыми, остальные добавлю следом."}
             continue
         done = apply(project, answer, prices)
         if not done["wrong"]:
@@ -159,4 +186,4 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     return answer
 
 
-__all__ = ["FRAME", "GLASS", "apply", "difference", "label", "money", "turn"]
+__all__ = ["FRAME", "GLASS", "apply", "difference", "label", "money", "price", "turn"]

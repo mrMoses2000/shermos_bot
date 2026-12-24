@@ -37,7 +37,7 @@ def main():
     with tempfile.NamedTemporaryFile(mode="w", dir=root / "data", delete=False) as file:
         file.write("\n".join(keep + [f"{key}={value}" for key, value in roster.items()]) + "\n")
     os.replace(file.name, env)
-    subprocess.run([str(root / "deploy/dc"), "up", "-d", "--no-deps", "api", "worker"], check=True)
+    subprocess.run([str(root / "deploy/dc"), "up", "-d", "--no-deps", "api", "worker", "projects"], check=True)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ The same parts feed the quick picture and the Blender scene.
 """
 from __future__ import annotations
 
+from itertools import groupby
 from math import atan2, ceil, cos, degrees, hypot, radians, sin
 
 GLASS, SEAL = 0.008, 0.012
@@ -464,6 +465,93 @@ def _tracks(leaves) -> list[int]:
     return tracks
 
 
+STEPS = {1: 0.55, 2: 0.5}  # How far each leaf of a chain goes over the next one, as a part of its width. Longer chains: 0.4.
+RAIL = 0.135          # A leaf without a neighbour runs along the wall, on a rail in front of it.
+BESIDE = 1.25         # That much wall is seen beside the opening.
+
+
+def _runs(opens) -> list[tuple[str, int, int]]:
+    """Neighbouring leaves that slide the same way: the way, the first and the one after the last."""
+    out, start = [], 0
+    for way, group in groupby(opens):
+        end = start + len(list(group))
+        if way.startswith("slide"):
+            out.append((way, start, end))
+        start = end
+    return out
+
+
+def _outer(leaves) -> set[int]:
+    """Leaves that can only run in front of the wall: nothing stands beside them on the side to which they slide."""
+    return {start for way, start, end in _runs([leaf["opens"] for leaf in leaves])
+            if end - start == 1 and (end == len(leaves) if way == "slide_right" else start == 0)}
+
+
+def _slid(leaves, outside: bool) -> dict[int, float]:
+    """Millimetres by which leaves are slid aside, so that the picture shows how the partition opens."""
+    opens, tracks, outer, ends = [leaf["opens"] for leaf in leaves], _tracks(leaves), _outer(leaves), [0]
+    for leaf in leaves:
+        ends.append(ends[-1] + leaf["width"])
+    wanted = {}
+    for way, start, end in _runs(opens):
+        right = way == "slide_right"
+        if start in outer:
+            if outside:
+                wanted[start] = min(STEPS[1] * leaves[start]["width"], BESIDE * 1000) * (1 if right else -1)
+            continue
+        if not right and start and opens[start - 1] == "slide_right":
+            continue  # They pass each other: one side stays.
+        beside = end < len(leaves) if right else start > 0  # Otherwise the last leaf of the chain has no place to go.
+        step = STEPS.get(end - start - (not beside), 0.4)
+        for i in range(start, end):
+            count = (end - i if right else i - start + 1) - (not beside)
+            room = ends[-1] - ends[i + 1] if right else ends[i]
+            if by := min(step * count * leaves[i]["width"], room):
+                wanted[i] = by if right else -by
+    out: dict[int, float] = {}
+    for i, by in wanted.items():
+        low, high = ends[i] + by, ends[i + 1] + by
+        free = all(high <= ends[k] + out.get(k, 0) + 1 or low >= ends[k + 1] + out.get(k, 0) - 1
+                   for k in range(len(leaves)) if k != i and (tracks[k] == tracks[i] or opens[k].startswith("swing")))
+        if i in outer or free:  # Two doors cannot stand in the same place of one track.
+            out[i] = by
+    return out
+
+
+def _rails(wall, leaves, z0, z1, outer, slid, free):
+    """The channel above the leaves and the guide on the floor. They are seen where a leaf is slid aside. ``free``: from the leaves to the ceiling."""
+    tracks, u = _tracks(leaves), 0.0
+    inside = [i for i, leaf in enumerate(leaves) if leaf["opens"].startswith("slide") and i not in outer]
+    if inside:
+        near, far = -0.020, max(tracks[i] for i in inside) * 0.042 + 0.020
+        for low, high in ((z1 - 0.012, z1), (z0, z0 + 0.007)):
+            wall.box("metal", 0.0, sum(leaf["width"] for leaf in leaves) / 1000, low, high, (near + far) / 2, far - near)
+    for i, leaf in enumerate(leaves):
+        u0, u = u, u + leaf["width"] / 1000
+        if i not in outer:
+            continue
+        # A flat bar on the wall and two wheels that run on it.
+        way, by = 1 if leaf["opens"] == "slide_right" else -1, slid.get(i, 0) / 1000
+        reach = min(u - u0, BESIDE)
+        a, b = (u0, u + reach) if way > 0 else (u0 - reach, u)
+        if free < 0.17:  # No place above the leaf: a closed box under the ceiling.
+            wall.box("metal", a - 0.04, b + 0.04, z1 - 0.055, z1 + min(free, 0.012), RAIL, 0.056)
+            continue
+        wall.box("metal", a - 0.04, b + 0.04, z1 + 0.045, z1 + 0.085, RAIL - 0.012, 0.008)
+        for at in (u0 + by + 0.12, u + by - 0.12):
+            wall.box("metal", at - 0.018, at + 0.018, z1 - 0.10, z1 + 0.12, RAIL + 0.021, 0.006)
+            wall.rod("metal", (at, RAIL - 0.014, z1 + 0.12), (at, RAIL + 0.016, z1 + 0.12), 0.036)
+
+
+def _doors(leaves) -> dict[int, float]:
+    """Degrees by which the hinged leaves of a wardrobe stand open: its first pair, the rest is closed."""
+    first = next((i for i, leaf in enumerate(leaves) if leaf["opens"].startswith("swing")), None)
+    if first is None:
+        return {}
+    pair = [first] + ([first + 1] if [leaf["opens"] for leaf in leaves[first:first + 2]] == ["swing_left", "swing_right"] else [])
+    return dict(zip(pair, (98, 62)))
+
+
 def _plan_grip(wall, kind, u, z0, z1, way=1, n=0.0):
     middle = z0 + min(1.02, (z1 - z0) * 0.5)
     if kind == "plate":
@@ -499,24 +587,31 @@ def build_plan(plan: dict, place: str = "room") -> dict:
         frames = {"front": (0.0, 0.0, 0.0), "left": (0.0, left, -90.0), "right": (a, 0.0, 90.0)}
         walls = [(frames[wall["side"]], wall) for wall in plan["walls"]]
         points = ([(0.0, left)] if left else []) + [(0.0, 0.0), (a, 0.0)] + ([(a, right)] if right else [])
+    # Only a straight partition in a room has a flat wall beside it. A shower stands between tiles or ends at a corner.
+    outside, opened, reach = place != "bathroom" and not (left or right or fins), plan.get("view") != "closed", 0.0
     for (x, y, yaw), item in walls:
         wall = Wall(parts, x, y, yaw, sum(leaf["width"] for leaf in item["tiers"][-1]["leaves"]) / 1000)
         z1 = top
         for tier in item["tiers"]:
             z0, u = z1 - tier["height"] / 1000, 0.0
-            for leaf, track in zip(tier["leaves"], _tracks(tier["leaves"])):
+            outer = _outer(tier["leaves"]) if outside else set()
+            slid, doors = (_slid(tier["leaves"], outside), _doors(tier["leaves"])) if opened else ({}, {})
+            _rails(wall, tier["leaves"], z0, z1, outer, slid, top - z1 + (0.30 if above is None else max(0.015, above / 1000)))
+            reach = 0.17 if outer else reach
+            for index, (leaf, track) in enumerate(zip(tier["leaves"], _tracks(tier["leaves"]))):
                 u0, u, opens = u, u + leaf["width"] / 1000, leaf["opens"]
                 if opens.startswith("swing"):
                     way = 1 if opens == "swing_left" else -1
-                    turned = wall.turned(u0 if way > 0 else u, 0 if front else -way * 22)
+                    turned = wall.turned(u0 if way > 0 else u, -way * (doors.get(index, 0) if front else 22 if opened else 0))
                     near, far = sorted((way * 0.003, way * (u - u0 - 0.003)))
                     _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, plan["glass"])
                     _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
                 else:
-                    _chain_leaf(wall, u0, u, z0, z1, leaf, track * 0.042, plan["glass"])
+                    by, n = slid.get(index, 0) / 1000, RAIL if index in outer else track * 0.042
+                    _chain_leaf(wall, u0 + by, u + by, z0, z1, leaf, n, plan["glass"])
                     if leaf["handle"] != "none":
-                        grip = u - 0.02 if opens == "slide_left" else u0 + 0.02
-                        _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, track * 0.042)
+                        grip = (u - 0.02 if opens == "slide_left" else u0 + 0.02) + by
+                        _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, n)
             z1 = z0
     if plan.get("casing") and not (left or right or fins):
         for x0, x1, z0, z1 in ((-0.10, 0.0, 0.0, top + 0.10), (a, a + 0.10, 0.0, top + 0.10), (0.0, a, top, top + 0.10)):
@@ -533,6 +628,7 @@ def build_plan(plan: dict, place: str = "room") -> dict:
         "on_bath": False, "free_end": screen, "gap": None if above is None else above / 1000,
         "room": "fins" if fins else "screen" if screen else "closet" if front else plan.get("room") or place,
         **({"sections": _sections(plan["walls"][0]["tiers"][-1]["leaves"])} if front else {}),
+        **({"reach": reach} if front or reach else {}),  # Leaves stand out of the opening, and a rail above it.
         "look": plan.get("look") or "", "stone": plan.get("stone") or "",
         "hinge": "right" if [leaf["opens"] for leaf in plan["walls"][0]["tiers"][-1]["leaves"]] == ["swing_right"] else "",
         "glass": "1" if plan["glass"] in ("matte", "panel") else plan["glass"], "metal": plan["frame"],

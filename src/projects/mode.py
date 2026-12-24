@@ -140,7 +140,7 @@ def _which(project: dict, kept: list[dict]) -> str:
 
 async def handle(job, pool, redis, sender) -> bool:
     """Answer or plan the work. False: the message is about something else."""
-    if not settings.project_inference_url or job.channel != "whatsapp":
+    if not settings.project_inference_url or job.channel != "whatsapp" or not store.is_staff(job.chat_id):
         return False
     attached = job.msg_type in ("image", "document")
     said = without_quote(str(job.raw_update.get("text") or "") if attached else job.text).strip()

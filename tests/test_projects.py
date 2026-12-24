@@ -222,11 +222,13 @@ def test_right_hinged_leaf_keeps_its_cells_from_left_to_right():
         assert panel["c"][0] < glass["c"][0] and panel["s"][0] > glass["s"][0], way
 
 
-def test_wardrobe_front_stands_closed_with_a_side_between_the_pairs():
+def test_wardrobe_shows_its_first_pair_open_and_has_a_side_between_the_pairs():
     leaves = [{"width": width, "opens": way} for width, way in ((530, "swing_left"), (520, "swing_right"), (510, "swing_left"), (540, "swing_right"))]
     plan = build({"plan": item(*leaves, kind="front", height=2500, base=100, glass="4", frame="4").plan()})
     assert (plan["room"], plan["sections"], plan["glass"]) == ("closet", [0.0, 1.05, 2.1], "4")
-    assert all(part.get("yaw", 0) == 0 for part in plan["parts"])
+    assert {part["yaw"] for part in plan["parts"] if part["k"] == "box"} == {-98, 62, 0}
+    closed = build({"plan": item(*leaves, kind="front", height=2500, base=100, glass="4", frame="4", view="closed").plan()})
+    assert all(part.get("yaw", 0) == 0 for part in closed["parts"])
     odd = build({"plan": item(*leaves[:3], kind="front").plan()})
     assert odd["sections"] == [0.0, 1.05, 1.56]
     assert "sections" not in build({"plan": item(*leaves).plan()})
@@ -262,3 +264,57 @@ def test_long_remarks_end_at_a_word():
     assert clip("коротко", 300) == "коротко"
     cut = clip("нарисована как ванна без стекла и без дуги открывания двери", 50)
     assert cut == "нарисована как ванна без стекла и без дуги…" and len(cut) <= 50
+
+
+def _panes(*ways, **extra):
+    """Where the glass of 1000 mm wide leaves begins, in metres, and how far each pane stands out."""
+    plan = build({"plan": item(*({"width": 1000, "opens": way} for way in ways), **extra).plan()})
+    return [(part["c"][0] - part["s"][0] / 2, round(-part["c"][1], 3)) for part in plan["parts"] if part["m"].startswith("glass")]
+
+
+@pytest.mark.parametrize("ways,begins", [
+    (("slide_right", "slide_right", "slide_right", "fixed"), [1.2, 1.8, 2.4, 3]),
+    (("fixed", "slide_left", "slide_left", "slide_right", "slide_right", "fixed"), [0, 0.5, 1, 4, 4.5, 5]),
+    (("slide_right", "fixed", "slide_left"), [0.55, 1, 2]),  # Both would stand over the middle pane.
+    (("slide_right", "slide_left"), [0.55, 1]),  # They pass each other: one stays.
+    (("slide_left", "slide_left"), [0, 0.45]),
+    (("fixed", "fixed"), [0, 1]),
+])
+def test_a_sliding_partition_is_drawn_slid_aside(ways, begins):
+    panes = _panes(*ways)
+    assert [begin for begin, _ in panes] == pytest.approx(begins, abs=0.06)
+    # Panes that overlap run on tracks of their own.
+    for (a, n), (b, other) in zip(panes, panes[1:]):
+        assert b - a > 0.95 or n != other
+    assert [begin for begin, _ in _panes(*ways, view="closed")] == pytest.approx(range(len(ways)), abs=0.06)
+
+
+def test_a_slid_leaf_never_leaves_the_opening():
+    for ways, widths in ((("slide_right", "fixed"), (1000, 400)), (("fixed", "slide_left"), (400, 900)), (("slide_left", "slide_left", "fixed"), (900, 700, 500))):
+        plan = build({"plan": item(*({"width": width, "opens": way} for way, width in zip(ways, widths))).plan()})
+        assert min(extent(plan["parts"], 0, "metal")) >= -0.001 and max(extent(plan["parts"], 0, "metal")) <= sum(widths) / 1000 + 0.001
+
+
+@pytest.mark.parametrize("way", ["slide_left", "slide_right"])
+def test_a_door_of_a_corner_stays_in_its_wall(way):
+    """There is no flat wall beside it to run along."""
+    corner = item({"width": 900}, {"width": 900}, sides=[("right", 900)])
+    corner.walls[1].tiers[0].leaves[0].opens = way
+    plan = build({"plan": corner.plan()})
+    low, high = extent(plan["parts"], 1, "metal")
+    assert low >= -0.05 and high <= 0.95
+
+
+def test_rail_under_a_ceiling_is_a_box_that_is_seen():
+    for above, seen in ((0, True), (100, True), (None, True), (400, True)):
+        plan = build({"plan": item({"width": 1000, "opens": "slide_right"}, above=above).plan()})
+        ceiling = plan["top"] + (0.30 if above is None else max(0.015, above / 1000))
+        rail = [part for part in plan["parts"] if part["m"] == "metal" and part["k"] == "box" and part["s"][0] > 1.9]
+        assert bool(rail) is seen and all(part["c"][2] + part["s"][2] / 2 <= ceiling for part in rail)
+
+
+def test_a_door_without_a_neighbour_runs_on_a_rail_in_front_of_the_wall():
+    (begin, out), = _panes("slide_right")
+    assert begin == pytest.approx(0.55, abs=0.06) and out > 0.115  # The casing of the opening ends there.
+    plan = build({"place": "bathroom", "plan": item({"width": 1000, "opens": "slide_right"}, kind="shower").plan()})
+    assert next(-part["c"][1] for part in plan["parts"] if part["m"].startswith("glass")) == 0

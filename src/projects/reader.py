@@ -25,6 +25,7 @@ NOT_WRITTEN = "Размеры на листе не сошлись, издели�
 NOT_CONFIRMED = "При проверке не подтвердилось, в смету не вошло."
 MAX_FILES = 26           # A letter for each.
 MAX_SHEETS, MAX_PICTURES = 5, 4
+MAX_PLANS = 10           # Plans and lists of doors that are looked at again when pages come together.
 
 
 def sheet_id(letter: str, page: int) -> str:
@@ -104,12 +105,21 @@ def _sort_prompt(names: list[str]) -> str:
 {ask.HONEST}"""
 
 
-def _group_prompt() -> str:
-    return f"""В found.json страницы дизайн-проекта, на которых могут быть наши изделия.
+def _plans(pages: list[dict]) -> list[str]:
+    """They show between which rooms a partition stands. Lists of doors first, then plans that name doors or partitions."""
+    ranks = {one["page"]: (one["kind"] != "list", not re.search(r"двер|перегород|про[её]м", f"{one['place']} {one['sees']}", re.I))
+             for one in pages if one["kind"] in ("list", "plan")}
+    return sorted(sorted(ranks, key=ranks.get)[:MAX_PLANS])
+
+
+def _group_prompt(plans: list[str]) -> str:
+    seen = f"\nКартинки {', '.join(name + '.jpg' for name in plans)} — планы и ведомости: посмотри на них, между какими помещениями стоит каждое изделие." if plans else ""
+    return f"""В found.json страницы дизайн-проекта, на которых могут быть наши изделия. В words.txt слова ВСЕХ страниц, по ним видно, чья это развёртка.{seen}
 {ask.OURS}
 
 Собери их в группы для подробного чтения: в группе одно место или несколько похожих изделий, которые начерчены на одних листах.
 - sheets: чертежи, ведомости и развёртки, по которым берут размеры, от 1 до {MAX_SHEETS}. Один лист может быть в нескольких группах.
+- Перегородку и дверь видно на развёртках обоих помещений, между которыми они стоят, и размеры часто только на одной из них. Бери развёртки с обеих сторон, даже если такой страницы нет в found.json: найди её по названию помещения в words.txt.
 - pictures: визуализации этого места, до {MAX_PICTURES}.
 - Групп не больше {MAX_GROUPS}. Каждое изделие должно попасть хотя бы в одну группу. Самые важные листы ставь первыми.
 Ответь только JSON: {{"groups":[{{"place":"1 этаж, зал и веранда","look_for":"П-1, П-2","sheets":["a055","a077"],"pictures":["b012"]}}]}}"""
@@ -256,7 +266,10 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
     if not pages:
         return {"items": [], "doubts": [], "title": "", "twins": {}}
     if "groups" not in state:
-        answer = await ask.ask(_group_prompt(), {"found.json": json.dumps(pages, ensure_ascii=False).encode()}, "high", 600, anyway)
+        words = [f"{sheet_id(letter, page)}: {text[:300]}" for letter in book.wanted for page, text in enumerate(sheets.titles(book.pages[letter]), 1) if text]
+        plans = _plans(pages)
+        files = {"found.json": json.dumps(pages, ensure_ascii=False).encode(), "words.txt": "\n".join(words).encode(), **await book.images(plans, 1700, False)}
+        answer = await ask.ask(_group_prompt(plans), files, "high", 840, anyway)
         state["groups"] = [
             {"place": str(one.get("place") or "")[:120], "look_for": str(one.get("look_for") or "")[:200], "sheets": names[:MAX_SHEETS],
              "pictures": book.names(one.get("pictures"))[:MAX_PICTURES]}
@@ -337,6 +350,7 @@ def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
             if number in twins:
                 twins.setdefault(keep, twins[number])
             names = [name.strip() for name in f"{left[keep]['sheets']}, {other['sheets']}".split(",") if name.strip()]
+            left[keep]["guess"] = left[keep].get("guess") or other.get("guess") or ""  # One look is enough for a doubt.
             left[keep]["sheets"] = ", ".join(dict.fromkeys(names))[:120]
         if drop and one.get("ask"):
             left[keep]["ask"] = [*left[keep]["ask"], clip(str(one["ask"]), 200)][:6]

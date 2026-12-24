@@ -83,6 +83,11 @@ async def master(reset_integration_db, pg_pool_integration, monkeypatch, tmp_pat
     return stand
 
 
+def master_job(stand, chat_id, text):
+    return Job(channel="whatsapp", update_id=9000, chat_id=chat_id, user_id=chat_id, phone_e164=str(chat_id), text=text, bot_type="manager",
+               raw_update={"text": text})
+
+
 def answers(monkeypatch, *values):
     fake = AsyncMock(side_effect=list(values))
     monkeypatch.setattr(ask, "ask", fake)
@@ -386,6 +391,110 @@ async def test_partition_in_words_is_drawn_priced_and_corrected(master, monkeypa
     assert "дверь 1000 на 2400" in fake.await_args.args[0]
 
 
+async def test_a_client_never_gets_a_word_of_a_project(master, monkeypatch):
+    """The number was a master's once, or a row came into the table by hand."""
+    fake = answers(monkeypatch)
+    client = STAFF + 1
+    assert not await mode.handle(master_job(master, client, "тест визуализации"), master.pool, master.redis, master.sender)
+    assert not await master.pool.fetchval("SELECT count(*) FROM projects")
+    project = await store.start(master.pool, client)
+    for kind in ("talk", "show", "document", "read", "fetch"):
+        await store.add_task(master.pool, project["id"], kind, {"text": "сделай смету"})
+    await master.work()
+    assert not fake.await_count and not master.said() and not master.sender.send_photo.await_count and not master.sender.send_document.await_count
+    # A mistake in the staff list must not cost a master his work.
+    assert await master.pool.fetchval("SELECT status FROM projects") == "open"
+    assert await master.pool.fetchval("SELECT count(*) FROM project_tasks WHERE status='pending' AND run_after > now() + interval '20 minutes'") == 5
+
+
+FRONT = {"kind": "front", "name": "Фасад гардероба", "mark": "Ш-1", "where": "спальня", "sheets": "3", "glass": "4", "frame": "4",
+         "walls": [{"side": "front", "tiers": [{"height": 2500, "leaves": [{"width": 500, "opens": "swing_left"}, {"width": 500, "opens": "swing_right"}]}]}]}
+
+
+async def test_wardrobe_front_is_counted_with_a_star_and_moves_on_rollers_when_asked(master, monkeypatch):
+    rollers = json.loads(json.dumps(FRONT))
+    for leaf, way in zip(rollers["walls"][0]["tiers"][0]["leaves"], ("slide_right", "slide_left")):
+        leaf["opens"] = way
+    answers(monkeypatch, {"reply": "Добавил.", "items": [{"number": None, "item": {**FRONT, "guess": "Фасад шкафа"}}]},
+            {"reply": "Теперь на роликах.", "items": [{"number": 1, "item": rollers}]},
+            {"reply": "Хорошо, делаем.", "items": [{"number": 1, "item": {**rollers, "guess": "", "view": "closed"}}]})
+    await master.write("тест визуализации: включи гардероб")
+    await master.work(2)
+    item = store.positions(await store.open_project(master.pool, STAFF))[0][1]
+    assert item.guess == "Спорная позиция: Фасад шкафа. Цена предварительная, посчитана по обычной ставке."
+    assert "$ (спорная, цена предварительная)" in master.said()[-1]
+    await master.write("сделай двери на роликах")
+    await master.work(2)
+    changed = store.positions(await store.open_project(master.pool, STAFF))[0][1]
+    assert "открывание" in master.said()[-1] and changed.guess == item.guess and changed.opening == "sliding_2"
+    await master.write("гардеробы мы делаем, и покажи закрытым")
+    await master.work(2)
+    assert "больше не спорная" in master.said()[-1] and "на картинке закрыто" in master.said()[-1]
+    assert not store.positions(await store.open_project(master.pool, STAFF))[0][1].guess
+
+
+class Pages:
+    """Sheets of a file, without a file."""
+    def __init__(self):
+        self.asked = []
+
+    def names(self, raw):
+        return list(raw or [])
+
+    async def images(self, names, width, tiles):
+        self.asked.append((tuple(names), tiles))
+        return {f"{name}{part}.jpg": b"x" for name in names for part in (("", "-1", "-2", "-3", "-4") if tiles else ("",))}
+
+
+def _asked(book, text="включи все"):
+    from src.engine.pricing_cache import pricing_cache
+    project = {"items": [], "doubts": [{"what": "шкаф", "sheet": "a001", "why": ""}], "next_number": 1, "title": ""}
+    return talk.turn(project, [], [], {"payload": {"text": text}}, "", pricing_cache, None, book, False)
+
+
+async def test_master_may_ask_about_several_places_at_once(master, monkeypatch):
+    """Two looks at the sheets, then the answer. What was already shown is not asked for again."""
+    first, book = [f"a{number:03d}" for number in range(1, 7)], Pages()
+    fake = answers(monkeypatch, {"look": first}, {"look": [*first[3:], "a009"]}, {"look": ["a001"], "reply": "Добавил.", "items": [{"number": None, "item": FRONT}]})
+    assert (await _asked(book))["reply"] == "Добавил." and fake.await_count == 3
+    assert book.asked == [(("a001", "a002", "a003", "a004"), True), (("a005", "a006", "a009"), True)]
+
+
+async def test_a_wish_for_more_pages_never_becomes_the_answer(master, monkeypatch):
+    pages = [[f"a{number:03d}" for number in range(start, start + 4)] for start in (1, 5, 9, 13)]
+    book = Pages()
+    fake = answers(monkeypatch, *({"look": names} for names in pages), {"reply": "Добавил 12 мест.", "items": [{"number": None, "item": FRONT}]})
+    assert (await _asked(book))["reply"] == "Добавил 12 мест." and len(book.asked) == 3
+    assert "новых страниц не будет" in fake.await_args.args[0]
+    answers(monkeypatch, *[{"look": ["a001"]}] * 4)
+    assert "Напишите, какие места включить первыми" in (await _asked(Pages()))["reply"]
+
+
+async def test_items_written_before_another_look_are_not_lost(master, monkeypatch):
+    one = [{"number": None, "item": FRONT}]
+    fake = answers(monkeypatch, {"reply": "Смотрю остальные.", "items": one, "look": ["a002"]}, {"reply": "Готово.", "items": one * 2})
+    assert len((await _asked(Pages()))["items"]) == 2
+    assert "answer.json" in fake.await_args.args[1] and "верни их снова" in fake.await_args.args[0]
+
+
+def test_word_of_the_master_about_wardrobes_is_not_overruled():
+    front = Item.model_validate(FRONT).model_dump()
+    assert ask.doubtful(front)["guess"].startswith("Спорная позиция: фасад шкафа")
+    assert ask.doubtful(front, ["Фасады шкафов мы делаем"])["guess"] == "" and ask.doubtful(front, ["Двери чёрные"])["guess"]
+    assert ask.doubtful({**DOOR, "guess": ""}) == {**DOOR, "guess": ""}
+
+
+def test_a_second_file_does_not_question_the_word_of_the_master():
+    ours = Item.model_validate({**FRONT, "guess": "", "view": "closed"})
+    entry = {"number": 1, "item": ours.model_dump()}
+    assert worker._same(entry, Item.model_validate({**FRONT, "guess": "Фасад шкафа"})) == "№1 Фасад гардероба, Ш-1" and not entry["item"]["ask"]
+
+
+def test_doubt_of_one_look_survives_the_merging():
+    items = [{**DOOR, "guess": "", "ask": []}, {**DOOR, "guess": "Рама деревянная", "ask": []}]
+    assert reader.merge(items, [], {"same": [{"keep": 1, "drop": [2]}]})["items"][0]["guess"] == "Рама деревянная"
+
+
 async def test_wrong_sums_go_back_to_the_model_and_never_into_the_project(master, monkeypatch):
     broken = json.loads(json.dumps(DOOR))
     broken["walls"][0]["tiers"][0]["leaves"][0]["cols"] = [50, 700, 50]
@@ -453,7 +562,7 @@ async def test_pdf_becomes_a_checked_list_and_a_document(master, monkeypatch, pd
     assert {"a001.jpg", "a001-1.jpg", "a001-4.jpg", "a001.txt"} <= set(fake.await_args_list[2].args[1])
     said = "\n".join(master.said())
     assert "Открыл «Чертежи.pdf», 2 листа" in said and "Нашёл 2 изделия" in said and "Всего 862,32 $" in said
-    assert "Это мы делаем? Стеклянная дверца шкафа" in master.sender.send_photo.await_args.kwargs["caption"]
+    assert "Не вошло в смету: Стеклянная дверца шкафа. нет профиля. Делаем?" in master.sender.send_photo.await_args.kwargs["caption"]
     project = await store.open_project(master.pool, STAFF)
     assert [item.kind for _, item in store.positions(project)] == ["shower", "door"] and project["title"] == "Дом"
     await master.draw()
@@ -479,6 +588,14 @@ async def test_restart_continues_reading_where_it_stopped(master, monkeypatch, p
     fake = answers(monkeypatch, {"items": [DOOR]}, {"items": [DOOR]})
     await worker.once(master.pool, master.sender, True)
     assert fake.await_count == 2 and len((await store.open_project(master.pool, STAFF))["items"]) == 1
+
+
+def test_lists_of_doors_are_looked_at_before_other_plans():
+    pages = [{"page": f"a{number:03d}", "kind": "plan", "place": "1 этаж", "sees": "мебель"} for number in range(1, 12)]
+    pages += [{"page": "a053", "kind": "plan", "place": "1 этаж", "sees": "план дверей"}, {"page": "a055", "kind": "list", "place": "", "sees": ""},
+              {"page": "a063", "kind": "drawing", "place": "", "sees": "двери"}]
+    plans = reader._plans(pages)
+    assert len(plans) == reader.MAX_PLANS and plans[-2:] == ["a053", "a055"] and "a063" not in plans
 
 
 def test_doubles_are_removed_only_when_named():

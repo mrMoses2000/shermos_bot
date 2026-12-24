@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from datetime import UTC, datetime
 
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 from src.config import settings
 from src.llm import inference
 from src.llm.quota import OutOfQuota
-from src.projects.spec import Item, problems
+from src.projects.spec import Item, clip, human, problems
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -43,18 +44,22 @@ OURS = """Мы компания «Мир Стекла». Из проекта б�
 - лофт-двери: стекло (прозрачное, тонированное, рифлёное или матовое) в узкой металлической раме, в том числе если часть ячеек глухая;
 - душевые: стеклянные стенки и двери душа, угловые, с фрамугой сверху, в нише;
 - экраны у ванны и другие неподвижные стеклянные экраны и рёбра в металлическом профиле.
-НЕ ДЕЛАЕМ: зеркала, окна, наружные витражи и входные двери, деревянные и крашеные двери, в том числе со стеклянной вставкой, фасады шкафов и витрин, полки, перила, ограждения лестниц, столешницы.
-СОМНЕНИЕ: стеклянное изделие, про которое по списку нельзя решить. Его не бери, а запиши в doubts."""
+СПОРНОЕ, тоже бери, как обычное изделие, и коротко объясни в guess, что в нём спорного:
+- стеклянные фасады шкафов и гардеробных: прозрачное, тонированное или рифлёное стекло в рамке;
+- межкомнатные двери и перегородки, где стекла больше половины, а рама широкая, деревянная или крашеная: их можно повторить в лофт-профиле;
+- другое стекло в раме внутри дома, про которое по списку нельзя решить.
+НЕ ДЕЛАЕМ: зеркала и зеркальные фасады, глухие фасады и фасады с рисунком, окна, наружные витражи и входные двери, глухие двери и двери с небольшой стеклянной вставкой, полки, перила, ограждения лестниц, столешницы.
+СОМНЕНИЕ: видно, что наше или спорное изделие там есть, но записать его нельзя: нет размеров или непонятно, что нарисовано. Запиши его в doubts."""
 
 FORMAT = """Изделие записывай так, все размеры целые, в миллиметрах:
 {"kind":"loft","name":"Раздвижная перегородка, 3 створки","mark":"П-1","where":"1 этаж, зал — веранда","sheets":"10, 14","count":1,
  "walls":[{"side":"front","tiers":[{"height":2700,"leaves":[{"width":1000,"opens":"slide_right","cols":[50,200,20,460,20,200,50],"rows":[50,300,20,1240,20,700,20,300,50],"panes":{"2-2":"2"},"handle":"none"}, …ещё створки слева направо]}]}],
  "base":0,"above":0,"profile":40,"profile_known":true,"glass":"1","frame":"1","casing":"","room":"terrace","look":"","stone":"","pattern":true,"guess":"","ask":[],"notes":[]}
-- kind: loft перегородка, door отдельная распашная дверь, shower душевая, screen экран у ванны, fins рёбра, front стеклянный фасад шкафа (только если мастер сам велел его взять).
+- kind: loft перегородка, door отдельная распашная дверь, shower душевая, screen экран у ванны, fins рёбра, front стеклянный фасад шкафа.
 - name коротко и без марки: «Душевая с дверью и фрамугой». mark — марка из проекта, например П-1, иначе "". where — этаж и помещение. sheets — номера листов, напечатанные в штампе.
 - count — сколько одинаковых изделий. Если отличаются размер или сторона петель, это разные изделия.
 - walls: сначала side "front", у угловых ещё "left" или "right". tiers сверху вниз: сначала фрамуга, потом створки. Сумма height по tiers — высота изделия.
-- leaves слева направо, если смотреть на вид. opens: fixed глухая, slide_left или slide_right куда сдвигается, swing_left петли слева, swing_right петли справа. На чертеже распашной створки линии сходятся углом к петлям или к ручке: сверься с планом и ручкой, а если непонятно, спроси в ask.
+- leaves слева направо, если смотреть на вид. opens: fixed глухая, slide_left или slide_right куда сдвигается, swing_left петли слева, swing_right петли справа. На чертеже распашной створки линии сходятся углом к петлям или к ручке: сверься с планом и ручкой, а если непонятно, спроси в ask. У шкафов так же: пунктирный угол — распашные, стрелки или слово «купе» — раздвижные. «На роликах», «откатная» — это slide_left или slide_right, и для одной двери, которая едет по рельсу вдоль стены.
 - cols — цепочка слева направо: профиль, стекло, профиль, стекло, профиль. Сумма точно равна width. rows — такая же цепочка сверху вниз, сумма точно равна height этого tier. Если внутри нет перемычек и толщина рамы не подписана, оставь cols и rows пустыми [], а в profile поставь 20 и profile_known false.
 - panes — только отличающиеся стёкла: «ряд-столбец» от левого верхнего угла. glass и panes: "1" прозрачное, "2" серое, "3" бронзовое, "4" рифлёное, "matte" матовое, "panel" глухая вставка.
 - frame, цвет профиля: "1" чёрный, "2" белый, "3" алюминий, "4" бронза или латунь, "5" золото.
@@ -62,7 +67,8 @@ FORMAT = """Изделие записывай так, все размеры це
 - base — высота поддона, порога или борта ванны под стеклом. above — от верха изделия до потолка, 0 если вплотную, null если не знаешь.
 - casing — наличник: "", wood, bronze, stone. room: terrace, hall, kitchen, bedroom, bathroom или "". look: dark, если вокруг тёмный интерьер. stone — камень на стене душа или у двери: "", green, black, brown, white.
 - pattern true, если перемычки стоят не ровной сеткой. У простых душевых false.
-- guess всегда "". Цены не называй и не считай: их считает программа.
+- guess — только у спорных изделий: одной короткой фразой, что спорного, например «Фасад шкафа, а не перегородка». У обычных "", и у спорных тоже "", если мастер в пожеланиях сказал, что мы их делаем. Цены не называй и не считай: их считает программа.
+- view — "open" или "closed". Обычно "open": на картинке видно, как изделие открывается. "closed" только по просьбе мастера.
 - ask — короткие вопросы и противоречия по этому изделию, до 200 знаков каждый. Их читает заказчик, поэтому только русские слова, без имён полей вроде opens, cols, none: «На листе 10 ширина 3000, на листе 14 — 2950. Взято 3000». Не больше четырёх, только важное для размера, вида или цены."""
 
 HONEST = """Размеры бери только с размерных линий и подписей. Ничего не додумывай. Если размер посчитан или снят по пропорции, скажи об этом в ask.
@@ -141,12 +147,31 @@ def label(one) -> str:
     return ", ".join(str(one[key]) for key in ("name", "mark", "where") if one.get(key))[:200] if isinstance(one, dict) else "?"
 
 
+UNSURE = "Спорная позиция: "
+_ROUGH = " Цена предварительная, посчитана по обычной ставке."
+
+
+_FRONTS = re.compile(r"шкаф|гардероб|фасад", re.I)
+
+
+def doubtful(item: dict, wishes: list[str] | tuple = ()) -> dict:
+    """What we may not make goes into the estimate with a star, so that the master decides with a price before his eyes.
+
+    ``wishes``: his standing rules. With a word of him about wardrobes the model decides, otherwise a front always has a star.
+    """
+    front = item["kind"] == "front" and not any(_FRONTS.search(words) for words in wishes)
+    why = item["guess"] or ("фасад шкафа, а не перегородка" if front else "")
+    if not why or why.startswith(UNSURE):
+        return item
+    return {**item, "guess": f"{UNSURE}{clip(human(why).strip(' .'), 180)}.{_ROUGH}"}
+
+
 def checked(raw: list) -> tuple[list[Item], list[str]]:
     """Partitions that can be drawn, and what is wrong with the others, in words for the model."""
     good, wrong = [], []
     for number, one in enumerate(raw if isinstance(raw, list) else [], 1):
         try:
-            item = Item.model_validate({**one, "guess": ""})
+            item = Item.model_validate({**one, "guess": str(one.get("guess") or "")[:300]})
         except (ValidationError, TypeError) as exc:
             found = [f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()[:4]] if isinstance(
                 exc, ValidationError) else ["не объект"]

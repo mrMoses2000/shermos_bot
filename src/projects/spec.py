@@ -85,6 +85,7 @@ class Item(BaseModel):
     room: Literal["", "terrace", "hall", "kitchen", "bedroom", "bathroom"] = ""
     look: Literal["", "dark"] = ""                         # The interior around it, as on the pictures of the project.
     stone: Literal["", "green", "black", "brown", "white"] = ""
+    view: Literal["open", "closed"] = "open"  # The picture shows how it opens, unless the master wants it closed.
     pattern: bool = False                   # Bars that are not an even grid: a surcharge of the price list.
     guess: str = Field("", max_length=300)  # Why the price is an assumption: the price list has no exact row.
     ask: list[str] = []                     # What has to be settled before the order.
@@ -162,7 +163,7 @@ class Item(BaseModel):
 
     def plan(self) -> dict:
         """What the drawing of the parts needs, without Pydantic: the picture server has the standard library only."""
-        return self.model_dump(include={"kind", "walls", "base", "above", "glass", "frame", "casing", "room", "look", "stone", "count"})
+        return self.model_dump(include={"kind", "walls", "base", "above", "glass", "frame", "casing", "room", "look", "stone", "count", "view"})
 
 
 def problems(item: Item) -> list[str]:

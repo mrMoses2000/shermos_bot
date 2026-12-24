@@ -808,11 +808,11 @@ def camera(direction, eye):
     xs, ys = zip(*P["points"])
     corners = [Vector((x, y, z)) for x in (min(xs), max(xs)) for y in {min(ys), max(ys)} for z in (max(0.0, BASE - 0.15), TOP)]
     middle = sum(corners, Vector()) / len(corners)
-    if SIDE_DOOR:  # The open door reaches out of the walls and has to be in the picture too.
-        for part in (p for p in P["parts"] if p["m"] == "glass"):
+    if SIDE_DOOR or "reach" in P:  # An open door reaches out of the walls and has to be in the picture too.
+        for part in (p for p in P["parts"] if p["m"].startswith("glass")):
             half, turn = part["s"][0] / 2, radians(part["yaw"])
             corners += [Vector((part["c"][0] + s * half * cos(turn), part["c"][1] + s * half * sin(turn), z))
-                        for s in (-1, 1) for z in (0.0, part["c"][2] + part["s"][2] / 2)]
+                        for s in (-1, 1) for z in (0.0, part["c"][2] + part["s"][2] / 2 + P.get("reach", 0))]
     side = Vector((direction[0] * FLIP, direction[1], 0)).normalized()
     ratio = data.lens / data.sensor_width * 2     # Focal length in half-widths of the picture.
     distance = 0.8

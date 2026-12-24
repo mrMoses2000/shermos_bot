@@ -1,5 +1,6 @@
 """The roster script writes who owns the business, who measures and who may test."""
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -33,6 +34,7 @@ def test_several_owners(roster):
     assert values["OWNER_NUMBERS"] == "70000000001,70000000002"
     assert values["MANAGER_WHATSAPP_NUMBERS"] == "70000000001,70000000002,70000000003"
     assert values["WAHA_AUDIENCE"] == "70000000004" and values["JWT_SECRET"] == "a=b"
+    assert subprocess.run.call_args.args[0][-3:] == ["api", "worker", "projects"]  # Each of them reads the list when it starts.
 
 
 def test_company_number_cannot_be_an_owner(roster):

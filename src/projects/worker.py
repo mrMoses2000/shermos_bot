@@ -22,7 +22,7 @@ from src.engine import example
 from src.engine.business import get_policy
 from src.engine.pricing_cache import pricing_cache
 from src.llm.quota import OutOfQuota, clock, until
-from src.projects import inbox, reader, sheets, store, talk
+from src.projects import ask, inbox, reader, sheets, store, talk
 from src.projects.ask import Reserved, Unreachable
 from src.projects.estimate import price_project
 from src.projects.pdf import build, usd
@@ -37,6 +37,7 @@ PICTURE_SECONDS = 15
 PATIENCE = 3 * 3600          # After that a document goes out without the pictures that are missing.
 MAX_TRIES = 3
 AWAY_SECONDS = 300
+STRANGER_SECONDS = 1800      # The project of somebody who is not in the staff list waits.
 _LASTING = re.compile(r"дальнейш|всегда|запомн|впредь|на\s+будущее|теперь|кажд|больше\s+(?:так\s+)?не|забудь|отмени|правил|постоянно|никогда|по\s+умолчанию", re.I)
 _MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 
@@ -165,7 +166,7 @@ async def read(pool, sender, task: dict, project: dict) -> None:
                 if twin and twin["number"] not in added:
                     same.append(_same(twin, Item.model_validate(item)))
                     continue
-                item = _suspect(item, number, [entry for entry in entries if entry["number"] not in (*task["state"].get("known", []), *added)])
+                item = _suspect(ask.doubtful(item, rules), number, [entry for entry in entries if entry["number"] not in (*task["state"].get("known", []), *added)])
                 entries.append({"number": number, "item": item})
                 added.append(number)
                 number += 1
@@ -207,7 +208,8 @@ def _suspect(item: dict, number: int, others: list[dict]) -> dict:
 def _same(entry: dict, new: Item) -> str:
     """The same partition in another file is not counted twice. A different size becomes a question."""
     old = Item.model_validate(entry["item"])
-    changed = "; ".join(talk.difference(old, new))
+    # Whether we make it and how it is shown is the master's word, a sheet cannot change it.
+    changed = "; ".join(talk.difference(old, new.model_copy(update={"guess": old.guess, "view": old.view})))
     if changed:
         old.ask = [*old.ask, f"В другом файле{f' (лист {new.sheets})' if new.sheets else ''} иначе: {clip(changed, 300)}. Что верно?"]
         entry["item"] = old.model_dump()
@@ -221,13 +223,17 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
         await say(pool, sender, project, text, f"found:{task['id']}")
     else:
         await pricing_cache.ensure_loaded(pool)
-        rows = [f"{talk.label(number, item)} — {item.size_text()}" + (f", {item.count} шт." if item.count > 1 else "") + f", {talk.money(item, pricing_cache)}"
+        rows = [f"{talk.label(number, item)} — {item.size_text()}" + (f", {item.count} шт." if item.count > 1 else "") + f", {talk.price(item, pricing_cache)}"
                 for number, item in store.positions(project) if number in task["state"]["added"]]
         total, more = usd(sum(_totals(project))), len(project["items"]) > len(rows)
         text = f"Нашёл {'ещё ' if more else ''}{pieces(len(rows))}:\n\n" + "\n".join(rows) if rows else "Новых изделий в этом файле нет."
         if task["state"]["same"]:
             text += "\n\nУже есть в проекте, второй раз не считаю:\n" + "\n".join(task["state"]["same"])
-        await say(pool, sender, project, f"{text[:3400]}\n\nВсего {'в проекте ' if more else ''}{total}. Рисую каждое и пришлю PDF с чертежами и сметой. "
+        unsure = [(number, item) for number, item in store.positions(project) if item.guess]
+        star = (f"\n\nСпорные позиции, цена у них предварительная: {', '.join(f'№{number}' for number, _ in unsure)}, вместе "
+                f"{usd(sum(_totals({'items': [entry for entry in project['items'] if entry['number'] in dict(unsure)]})))}. "
+                "Если их не делаем, напишите «убери спорные».") if unsure else ""
+        await say(pool, sender, project, f"{text[:3400 - len(star)]}{star}\n\nВсего {'в проекте ' if more else ''}{total}. Рисую каждое и пришлю PDF с чертежами и сметой. "
                   "Если что-то не так, пишите сразу, поправлю.", f"found:{task['id']}")
         questions = [f"№{number}. {question}" for number, item in store.positions(project) for question in item.ask]
         if questions:
@@ -236,10 +242,10 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
             await store.order_picture(pool, item)
         await store.add_task(pool, project["id"], "document", {"key": f"read-{task['id']}"})
     if rest := found["doubts"][8:]:
-        await say(pool, sender, project, "Ещё не уверен про эти места, напишите, если что-то из них делаем:\n\n" + "\n".join(
+        await say(pool, sender, project, "Ещё не вошли в смету эти места, напишите, если что-то из них делаем:\n\n" + "\n".join(
             f"• {doubt['what']}" + (f" (страница {doubt['sheet']})" if doubt["sheet"] else "") for doubt in rest)[:3500], f"rest:{task['id']}")
     for index, doubt in enumerate(found["doubts"][:8]):
-        words = f"Это мы делаем? {doubt['what']}" + (f". {doubt['why']}" if doubt["why"] else "")
+        words = f"Не вошло в смету: {doubt['what'].rstrip('. ')}." + (f" {doubt['why'].rstrip('. ')}." if doubt["why"] else "") + " Делаем? Напишите, добавлю."
         if sheet := book.name(doubt["sheet"]):
             image = await book.images([sheet], 1700, False)
             path = store.folder(project["id"]) / f"doubt-{task['id']}-{index}.jpg"
@@ -338,7 +344,7 @@ async def show(pool, sender, task: dict, project: dict) -> None:
             await store.order_picture(pool, item)
             waiting += 1
         elif picture["status"] == "ready":
-            caption = f"{talk.label(number, item)}. {item.size_text()}, {talk.money(item, pricing_cache)}"
+            caption = f"{talk.label(number, item)}. {item.size_text()}, {talk.price(item, pricing_cache)}"
             if await _deliver(pool, task, str(number), lambda: sender.send_photo("", project["chat_id"], picture["path"], caption=caption)):
                 await store.say(pool, project["id"], "assistant", f"[Картинка] {caption}")
         elif picture["status"] == "failed":
@@ -396,6 +402,8 @@ async def document(pool, sender, task: dict, project: dict) -> None:
     percent, threshold = pricing_cache.get_volume_discount()
     notes = [*NOTES, f"Цены по прайсу от {today.day} {_MONTHS[today.month - 1]} {today.year} года. "
                      f"Скидка {round(percent * 100)} % действует на изделие больше {threshold:g} м²."]
+    if unsure := [(number, total) for number, item, total in priced if item.guess]:
+        notes.append(f"* Спорные позиции {', '.join(f'№{number}' for number, _ in unsure)}: цена предварительная, вместе {usd(sum(total for _, total in unsure))}, в итог вошли.")
     if left:
         notes.append("Без цены, в сумму не вошли: " + "; ".join(left) + ".")
     title = project["title"] or "Перегородки по проекту"
@@ -418,6 +426,11 @@ async def once(pool, sender, long: bool) -> bool:
     if not task:
         return False
     project = await store.get(pool, task["project_id"])
+    if project["status"] == "open" and not store.is_staff(project["chat_id"]):
+        # He has left the company, or it is a client's number, or the list has a mistake. Nothing is said and nothing is lost.
+        logger.warning("project_of_a_stranger_waits", extra={"project": project["id"]})
+        await store.later(pool, task["id"], STRANGER_SECONDS)
+        return True
     if project["status"] == "closed":
         await store.finish(pool, task["id"], "closed")
         return True

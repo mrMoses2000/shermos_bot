@@ -9,7 +9,7 @@ from src.config import settings
 from src.projects.spec import Item
 
 ACTIVE_HOURS = 12  # After that the chat of the master is an ordinary one again. The project stays.
-DRAWING = 2  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
+DRAWING = 3  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
 MAX_ATTEMPTS = 3
 
 
@@ -21,6 +21,11 @@ def folder(project_id: int) -> Path:
 
 def pictures_folder() -> Path:
     return Path(settings.projects_dir).resolve() / "pictures"
+
+
+def is_staff(chat_id: int) -> bool:
+    """Projects are for the masters. A client never gets a word of them, whatever is in the database."""
+    return str(chat_id) in settings.manager_whatsapp_numbers_list
 
 
 async def open_project(pool, chat_id: int, active: bool = True) -> dict | None:
