@@ -11,8 +11,11 @@ from pydantic import BaseModel, Field
 from src.api.deps import get_pool
 from src.config import settings
 from src.engine import photo_jobs
+from src.projects import store
 
 MAX_BYTES = 12_000_000
+PLAN = "plan-"  # Partitions of a design project. A client who waits for a picture always goes first.
+PLAN_SECONDS = 300
 
 
 async def _worker_only(authorization: str = Header(default="")):
@@ -30,7 +33,11 @@ class Failure(BaseModel):
 
 @router.post("/claim")
 async def claim(pool=Depends(get_pool)):
-    return await photo_jobs.claim(pool) or Response(status_code=204)
+    if job := await photo_jobs.claim(pool):
+        return job
+    if settings.project_inference_url and (job := await store.claim_picture(pool)):
+        return {**job, "seconds": PLAN_SECONDS}
+    return Response(status_code=204)
 
 
 def _save(body: bytes, path: Path) -> None:
@@ -46,26 +53,32 @@ def _save(body: bytes, path: Path) -> None:
 
 @router.put("/{request_id}/{attempt}")
 async def complete(request_id: str, attempt: int, request: Request, pool=Depends(get_pool)):
-    if not await photo_jobs.is_current(pool, request_id, attempt):
+    key = request_id.removeprefix(PLAN) if request_id.startswith(PLAN) else ""
+    if not await (store.picture_is_current(pool, key, attempt) if key else photo_jobs.is_current(pool, request_id, attempt)):
         raise HTTPException(409)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_BYTES:
             raise HTTPException(413)
-    folder = Path(settings.renders_dir).resolve() / request_id
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"photo_{attempt}.jpg"
+    # The name comes from our own table: the check above found it there.
+    folder = store.pictures_folder() if key else Path(settings.renders_dir).resolve() / request_id
+    path = folder / (f"{key}.jpg" if key else f"photo_{attempt}.jpg")
     try:
+        folder.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(_save, bytes(body), path)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise HTTPException(422, "Not a picture") from exc
-    if not await photo_jobs.complete(pool, request_id, attempt, str(path)):
+    if not await (store.picture_done(pool, key, attempt, str(path)) if key else
+                  photo_jobs.complete(pool, request_id, attempt, str(path))):
         raise HTTPException(409)
     return {"ok": True}
 
 
 @router.post("/{request_id}/{attempt}/fail")
 async def fail(request_id: str, attempt: int, failure: Failure, pool=Depends(get_pool)):
-    await photo_jobs.fail(pool, request_id, attempt, failure.error)
+    if request_id.startswith(PLAN):
+        await store.picture_failed(pool, request_id.removeprefix(PLAN), attempt, failure.error)
+    else:
+        await photo_jobs.fail(pool, request_id, attempt, failure.error)
     return {"ok": True}

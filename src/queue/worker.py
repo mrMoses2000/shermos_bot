@@ -20,6 +20,7 @@ from src.bot.sender_common import send_and_record
 from src.bot.whatsapp_ingress import as_client_key, staff_mode
 from src.config import settings
 from src.engine import order_stages, photo_jobs, voice
+from src.projects import mode as project_mode
 from src.engine.business import price_label, product_name, quote_text
 from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
 from src.db import postgres
@@ -1369,6 +1370,9 @@ async def process_manager_job(
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
             job.text = without_quote(job.text)
+        if await project_mode.handle(job, pg_pool, redis_client, sender):
+            await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+            return
         text = (job.text or job.callback_data or "").strip()
         cmd_text = text.lstrip("/")
         if settings.waha_url and (mode := staff_mode(text)):

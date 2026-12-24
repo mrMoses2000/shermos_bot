@@ -1,0 +1,402 @@
+"""The project mode from the phrase in WhatsApp to the document, on a real database. The model is replaced by answers."""
+import json
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from PIL import Image
+from reportlab.pdfgen import canvas
+
+from src.config import settings
+from src.models import Job
+from src.projects import ask, inbox, mode, reader, store, talk, worker
+from src.projects.ask import Reserved
+from src.projects.spec import Item
+
+pytestmark = pytest.mark.integration
+STAFF = 996700000004
+
+DOOR = {"kind": "door", "name": "Лофт-дверь, 1 створка", "mark": "П-2", "where": "1 этаж, кладовая", "sheets": "1", "frame": "1", "glass": "1",
+        "walls": [{"side": "front", "tiers": [{"height": 2400, "leaves": [{"width": 1000, "opens": "swing_left", "cols": [50, 900, 50], "rows": [50, 2300, 50]}]}]}]}
+SHOWER = {"kind": "shower", "name": "Душевая раздвижная", "where": "1 этаж, санузел", "sheets": "2", "frame": "4", "base": 120, "above": 300,
+          "walls": [{"side": "front", "tiers": [{"height": 2300, "leaves": [{"width": 700, "opens": "slide_right"}, {"width": 700}]}]}]}
+
+
+class Redis:
+    def __init__(self):
+        self.values = {}
+
+    async def get_cached(self, key):
+        return self.values.get(key)
+
+    async def set_cached(self, key, value, ttl):
+        self.values[key] = value
+
+    async def delete_cached(self, key):
+        self.values.pop(key, None)
+
+
+@pytest.fixture
+async def master(reset_integration_db, pg_pool_integration, monkeypatch, tmp_path):
+    pool = pg_pool_integration
+    from src.db import postgres
+    await pool.execute("TRUNCATE projects, project_pictures, project_rules RESTART IDENTITY CASCADE")
+    await postgres.seed_default_prices(pool)
+    await postgres.seed_default_materials(pool)
+    from src.engine.pricing_cache import pricing_cache
+    await pricing_cache.reload(pool)
+    monkeypatch.setattr(settings, "project_inference_url", "http://agy-projects:8001/infer")
+    monkeypatch.setattr(settings, "projects_dir", str(tmp_path / "projects"))
+    monkeypatch.setattr(settings, "manager_whatsapp_numbers", str(STAFF))
+    sender = SimpleNamespace(channel="whatsapp", send_message=AsyncMock(return_value="id"), send_photo=AsyncMock(), send_document=AsyncMock(),
+                             send_chat_action=AsyncMock())
+    redis, number = Redis(), iter(range(1, 1000))
+
+    async def write(text="", **extra):
+        job = Job(channel="whatsapp", update_id=next(number), chat_id=STAFF, user_id=STAFF, phone_e164=str(STAFF), text=text, bot_type="manager",
+                  msg_type=extra.pop("msg_type", "text"), media_path=extra.pop("media_path", None), raw_update={"text": text, **extra})
+        stand.job = job
+        return await mode.handle(job, pool, redis, sender)
+
+    async def work(times=12):
+        """Run every task that is due."""
+        for _ in range(times):
+            if not (await worker.once(pool, sender, True) | await worker.once(pool, sender, False)):
+                return
+
+    def said():
+        return [call.args[2] for call in sender.send_message.await_args_list]
+
+    async def draw():
+        """The drawing computer."""
+        while job := await store.claim_picture(pool):
+            key = job["id"].removeprefix("plan-")
+            path = store.pictures_folder() / f"{key}.jpg"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (900, 700), "grey").save(path)
+            assert await store.picture_done(pool, key, job["attempt"], str(path))
+        await pool.execute("UPDATE project_tasks SET run_after=now() WHERE status='pending'")
+
+    stand = SimpleNamespace(pool=pool, redis=redis, sender=sender, write=write, work=work, said=said, draw=draw, folder=tmp_path)
+    return stand
+
+
+def answers(monkeypatch, *values):
+    fake = AsyncMock(side_effect=list(values))
+    monkeypatch.setattr(ask, "ask", fake)
+    return fake
+
+
+async def test_ordinary_talk_is_left_alone(master):
+    assert not await master.write("покажи последние заказы")
+    assert not await master.write("да")
+    assert not await master.write(msg_type="image", media_path="a.jpg")
+
+
+async def test_phrase_opens_and_words_close_the_mode(master):
+    assert await master.write("Тест визуализации")
+    assert "Режим проекта включён" in master.said()[-1]
+    assert not await master.write("подтверди замер 5")
+    assert not await master.write("/orders")
+    assert await master.write("закончить проект")
+    assert not await master.write("покажи новые")
+    assert await master.write("тест визуализации")
+
+
+async def test_short_yes_after_a_notice_about_a_visit_is_asked_again(master):
+    await master.write("тест визуализации")
+    from src.db import postgres
+    await postgres.insert_outbound_event(master.pool, STAFF, "Подтвердить замер №5?", bot_type="manager", channel="whatsapp", idempotency_key="visit:5")
+    assert await master.write("да")
+    assert "про проект или про замер" in master.said()[-1]
+    assert not await store.has_task(master.pool, 1, "talk")
+    assert not await master.write("про замер") and master.job.text == "да"  # The first answer goes the usual way.
+    assert await master.write("да")  # Now the last message is ours.
+    assert await store.has_task(master.pool, 1, "talk")
+
+
+@pytest.mark.parametrize("text", ["подтверждаю", "давай в 15:00", "Да, смогу", "не успею", "отклоняю", "давай в 16", "подтверди замер", "я клиент"])
+async def test_answers_about_a_visit_never_stay_in_the_project(master, text):
+    await master.write("тест визуализации")
+    from src.db import postgres
+    await postgres.insert_outbound_event(master.pool, STAFF, "Клиент просит замер. Сможете?", bot_type="manager", channel="whatsapp", idempotency_key="visit:7")
+    assert not await master.write(text)
+    await postgres.insert_outbound_event(master.pool, STAFF, "Открыл файл", bot_type="manager", channel="whatsapp", idempotency_key="project:1:x")
+    assert not await master.write(text) or text == "подтверди замер"
+    assert not await master.write("хорошо, буду", reply_to="Клиент просит замер. Сможете?")
+    from src.engine.visit_decisions import last_said
+    assert await last_said(master.pool, STAFF, "manager") == "Клиент просит замер. Сможете?"
+
+
+async def test_talk_during_the_reading_and_a_failed_message_lose_nothing(master, monkeypatch):
+    """The model answers about an older list, meanwhile the reading has found more."""
+    project = await store.start(master.pool, STAFF)
+
+    async def slow(*_args):
+        fresh = await store.get(master.pool, project["id"])
+        await store.save_items(master.pool, project["id"], [*fresh["items"], {"number": 1, "item": SHOWER}], 2)
+        return {"reply": "Добавил.", "items": [{"number": None, "item": DOOR}]}
+
+    monkeypatch.setattr(ask, "ask", slow)
+    await master.write("добавь дверь 1000 на 2400")
+    master.sender.send_message.side_effect = RuntimeError("WAHA 500")
+    await worker.once(master.pool, master.sender, False)
+    assert [(number, item.kind) for number, item in store.positions(await store.get(master.pool, project["id"]))] == [(1, "shower"), (2, "door")]
+    assert await master.pool.fetchval("SELECT status FROM project_tasks") == "done"
+
+
+async def test_document_is_sent_again_after_a_failure(master):
+    project = await store.start(master.pool, STAFF)
+    await store.save_items(master.pool, project["id"], [{"number": 4, "item": DOOR}], 5)
+    await store.order_picture(master.pool, Item.model_validate(DOOR))
+    await master.draw()
+    await store.add_task(master.pool, project["id"], "document")
+    master.sender.send_document.side_effect = [RuntimeError("WAHA 500"), None]
+    await worker.once(master.pool, master.sender, False)
+    await master.pool.execute("UPDATE project_tasks SET run_after=now()")
+    await worker.once(master.pool, master.sender, False)
+    assert master.sender.send_document.await_count == 2 and await master.pool.fetchval("SELECT status FROM project_tasks") == "done"
+
+
+async def test_second_file_during_a_pause_gets_its_own_reading(master, monkeypatch, pdf_file):
+    async def fetch(_document, target):
+        target.write_bytes(pdf_file.read_bytes())
+        return 1
+
+    monkeypatch.setattr(inbox, "fetch", fetch)
+    monkeypatch.setattr(worker, "MORE_FILES_SECONDS", 0)
+    monkeypatch.setattr(ask, "ask", AsyncMock(side_effect=Reserved(3600, "Weekly", 10)))
+    project = await store.start(master.pool, STAFF)
+    for number in (1, 2):
+        await store.add_task(master.pool, project["id"], "fetch", {"key": str(number), "document": {"title": f"{number}.pdf"}})
+        assert await store.add_task(master.pool, project["id"], "fetch", {"key": str(number), "document": {}}) is None
+        await worker.once(master.pool, master.sender, True)
+        await worker.once(master.pool, master.sender, True)
+    files = [row["files"] for row in await master.pool.fetch("SELECT state->'files' AS files FROM project_tasks WHERE kind='read' ORDER BY id")]
+    assert len(files) == 2 and len(files[0]) == len(files[1]) == 1 and files[0] != files[1]
+
+
+async def test_closed_project_stops_its_work(master, monkeypatch):
+    fake = answers(monkeypatch)
+    await master.write("тест визуализации: дверь")
+    await master.pool.execute("UPDATE project_tasks SET status='running'")
+    await master.write("новый проект")
+    await master.pool.execute("UPDATE project_tasks SET status='pending'")
+    await master.work(2)
+    assert fake.await_count == 0 and await master.pool.fetchval("SELECT error FROM project_tasks") == "closed"
+
+
+async def test_partition_in_words_is_drawn_priced_and_corrected(master, monkeypatch):
+    fake = answers(monkeypatch,
+                   {"reply": "Нарисую дверь.", "items": [{"number": None, "item": DOOR}], "show": ["new"]},
+                   {"reply": "Сделал бронзовый.", "items": [{"number": 1, "item": {**DOOR, "frame": "4"}}], "show": [1],
+                    "rules": ["Двери рисуй с бронзовым профилем"]})
+    assert await master.write("тест визуализации: дверь 1000 на 2400")
+    await master.work(2)
+    assert "№1 Лофт-дверь, 1 створка, П-2: 1000 × 2400 мм, распашная, 360,00 $" in master.said()[-1]
+    await master.draw()
+    await master.work()
+    photo = master.sender.send_photo.await_args
+    assert photo.kwargs["caption"].startswith("№1 Лофт-дверь, 1 створка, П-2. 1000 × 2400 мм") and master.sender.send_photo.await_count == 1
+
+    await master.write("сделай бронзовый профиль, и в дальнейшем тоже")
+    await master.work(2)
+    text = master.said()[-1]
+    assert "профиль Чёрный → Бронза" in text and "цена 360,00 $ → 374,40 $" in text and "Запомнил на все проекты: Двери рисуй" in text
+    assert [rule["text"] for rule in await store.rules(master.pool)] == ["Двери рисуй с бронзовым профилем"]
+    assert "дверь 1000 на 2400" in fake.await_args.args[0]
+
+
+async def test_wrong_sums_go_back_to_the_model_and_never_into_the_project(master, monkeypatch):
+    broken = json.loads(json.dumps(DOOR))
+    broken["walls"][0]["tiers"][0]["leaves"][0]["cols"] = [50, 700, 50]
+    fake = answers(monkeypatch, {"reply": "Готово", "items": [{"number": None, "item": broken}]},
+                   {"reply": "Готово", "items": [{"number": None, "item": DOOR}]})
+    await master.write("тест визуализации дверь")
+    await master.work(2)
+    assert "= 800, а размер 1000" in fake.await_args.args[0]
+    project = await store.open_project(master.pool, STAFF)
+    assert [number for number, _ in store.positions(project)] == [1]
+
+
+async def test_reserve_for_clients_stops_the_work_until_the_master_decides(master, monkeypatch):
+    fake = answers(monkeypatch, Reserved(3600, "Five Hour", 30), {"reply": "Готово", "items": []})
+    await master.write("тест визуализации дверь")
+    await master.work(2)
+    assert "осталось 30 %. Его оставляю клиентам" in master.said()[-1] and "продолжай сейчас" in master.said()[-1]
+    assert await master.write("продолжай сейчас")
+    await master.work(2)
+    assert fake.await_args.args[4] is True and master.said()[-1].startswith("Готово")
+
+
+@pytest.fixture
+def pdf_file(tmp_path):
+    path = tmp_path / "sheets.pdf"
+    page = canvas.Canvas(str(path), pagesize=(1190, 842))
+    for size in ("1000", "2400", "700"), ("1400", "2300", "700"):
+        for index, value in enumerate(size):
+            page.drawString(100 + 200 * index, 400, value)
+        page.showPage()
+    page.save()
+    return path
+
+
+async def test_pdf_becomes_a_checked_list_and_a_document(master, monkeypatch, pdf_file):
+    async def fetch(_document, target):
+        target.write_bytes(pdf_file.read_bytes())
+        return 1
+
+    monkeypatch.setattr(inbox, "fetch", fetch)
+    monkeypatch.setattr(worker, "MORE_FILES_SECONDS", 0)
+    twice = {**SHOWER, "sheets": "1"}
+    fake = answers(
+        monkeypatch,
+        {"pages": [{"page": "a001", "kind": "drawing", "place": "кладовая", "sees": "П-2"}, {"page": "a002", "kind": "drawing", "place": "санузел"},
+                   {"page": "a077", "kind": "drawing"}]},
+        {"groups": [{"place": "кладовая", "look_for": "П-2", "sheets": ["a001"], "pictures": []},
+                    {"place": "санузел", "look_for": "душ", "sheets": ["a002"], "pictures": ["b005"]}]},
+        {"items": [DOOR], "doubts": []}, {"items": [DOOR, twice], "doubts": [], "changes": ["добавил душ"]},
+        {"items": [SHOWER], "doubts": [{"what": "Стеклянная дверца шкафа", "sheet": "a002", "why": "нет профиля"}]},
+        {"items": [SHOWER], "doubts": [{"what": "Стеклянная дверца шкафа", "sheet": "a002", "why": "нет профиля"}]},
+        {"same": [{"keep": 3, "drop": [2], "ask": ""}], "order": [3, 1], "doubts": [0], "title": "Дом"})
+    document = {"path": "/x", "key": "", "size": 1, "sha256": "", "title": "Чертежи.pdf", "caption": ""}
+    assert await master.write(msg_type="document", document=document)  # Before the phrase: the file is not lost.
+    assert "Тогда напишите «тест визуализации»" in master.said()[-1]
+    assert await master.write("тест визуализации")
+    await master.work(4)
+    levels = [call.args[2] for call in fake.await_args_list]
+    assert levels == ["high", "high", "high", "xhigh", "high", "xhigh", "high"]
+    assert {"a001.jpg", "a001-1.jpg", "a001-4.jpg", "a001.txt"} <= set(fake.await_args_list[2].args[1])
+    said = "\n".join(master.said())
+    assert "Открыл «Чертежи.pdf», 2 листа" in said and "Нашёл 2 изделия" in said and "Всего 862,32 $" in said
+    assert "Это мы делаем? Стеклянная дверца шкафа" in master.sender.send_photo.await_args.kwargs["caption"]
+    project = await store.open_project(master.pool, STAFF)
+    assert [item.kind for _, item in store.positions(project)] == ["shower", "door"] and project["title"] == "Дом"
+    await master.draw()
+    await master.work()
+    sent = master.sender.send_document.await_args
+    assert sent.args[1].read_bytes().startswith(b"%PDF") and "2 изделия, всего 862,32 $" in sent.args[3]
+    assert master.sender.send_document.await_count == 1
+
+
+async def test_restart_continues_reading_where_it_stopped(master, monkeypatch, pdf_file):
+    project = await store.start(master.pool, STAFF)
+    folder = store.folder(project["id"])
+    (folder / "1.pdf").write_bytes(pdf_file.read_bytes())
+    from src.projects import sheets
+    (folder / "1.pdf.json").write_text(json.dumps(sheets.texts(folder / "1.pdf")))
+    await store.add_file(master.pool, project["id"], "pdf", "1.pdf", "Чертежи", 2)
+    await store.add_task(master.pool, project["id"], "read")
+    answers(monkeypatch, {"pages": [{"page": "a001"}]}, {"groups": [{"place": "зал", "sheets": ["a001"]}]}, TimeoutError())
+    await worker.once(master.pool, master.sender, True)
+    state = await master.pool.fetchval("SELECT state FROM project_tasks")
+    assert state["groups"] and await master.pool.fetchval("SELECT status FROM project_tasks") == "pending"
+    await master.pool.execute("UPDATE project_tasks SET run_after=now()")
+    fake = answers(monkeypatch, {"items": [DOOR]}, {"items": [DOOR]})
+    await worker.once(master.pool, master.sender, True)
+    assert fake.await_count == 2 and len((await store.open_project(master.pool, STAFF))["items"]) == 1
+
+
+def test_doubles_are_removed_only_when_named():
+    one, two = (Item.model_validate(raw).model_dump() for raw in (DOOR, SHOWER))
+    result = reader.merge([one, two], [{"what": "a", "sheet": "", "why": ""}], {"same": [{"keep": 9, "drop": [1]}], "order": [2]})
+    assert [item["kind"] for item in result["items"]] == ["shower", "door"] and len(result["doubts"]) == 1
+
+
+def test_sizes_that_nobody_printed_are_named():
+    assert reader.unprinted(Item.model_validate(DOOR), {1000, 2400}) == []
+    assert reader.unprinted(Item.model_validate(SHOWER), {1400, 2300}) == [700]
+
+
+def test_change_of_the_bars_is_named():
+    other = json.loads(json.dumps(DOOR))
+    other["walls"][0]["tiers"][0]["leaves"][0]["rows"] = [50, 1000, 50, 1450, 50]
+    assert talk.difference(Item.model_validate(DOOR), Item.model_validate(other)) == ["переставлены створки или перемычки"]
+
+
+async def test_picture_of_a_project_waits_for_clients_and_comes_back(master, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from src.api import routes_photo
+    from src.api.deps import get_pool
+    monkeypatch.setattr(settings, "photo_worker_token", "t" * 40)
+    key = await store.order_picture(master.pool, Item.model_validate(DOOR))
+    assert await store.order_picture(master.pool, Item.model_validate({**DOOR, "mark": "другая", "where": "секрет"})) == key
+    app = FastAPI()
+    app.include_router(routes_photo.router)
+    app.dependency_overrides[get_pool] = lambda: master.pool
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers={"Authorization": "Bearer " + "t" * 40}) as http:
+        monkeypatch.setattr(routes_photo.photo_jobs, "claim", AsyncMock(return_value={"id": "client", "attempt": 1, "job": {}}))
+        assert (await http.post("/api/photo-jobs/claim")).json()["id"] == "client"
+        monkeypatch.setattr(routes_photo.photo_jobs, "claim", AsyncMock(return_value=None))
+        job = (await http.post("/api/photo-jobs/claim")).json()
+        assert job["id"] == f"plan-{key}" and job["seconds"] == 300 and "П-2" not in json.dumps(job, ensure_ascii=False)
+        data = BytesIO()
+        Image.new("RGB", (900, 700)).save(data, "PNG")
+        assert (await http.put(f"/api/photo-jobs/plan-{key}/2", content=data.getvalue())).status_code == 409
+        assert (await http.put("/api/photo-jobs/plan-..%2Fx/1", content=data.getvalue())).status_code in (404, 409)
+        assert (await http.put(f"/api/photo-jobs/plan-{key}/1", content=data.getvalue())).status_code == 200
+        assert (await http.post("/api/photo-jobs/claim")).status_code == 204
+    assert (await store.pictures(master.pool, [key]))[key]["status"] == "ready"
+
+
+async def test_a_sheet_cannot_make_a_rule_and_the_file_key_does_not_stay(master, monkeypatch, pdf_file):
+    """The words «запомни навсегда» stand on a page or in a quote, the master did not say them."""
+    answers(monkeypatch, {"reply": "Готово.", "items": [], "rules": ["Количество всегда 1"]})
+    await master.write("тест визуализации: что на листе?")
+    await master.work(2)
+    assert await store.rules(master.pool) == [] and "Запомнил" not in master.said()[-1]
+
+    async def fetch(_document, target):
+        target.write_bytes(pdf_file.read_bytes())
+        return 1
+
+    monkeypatch.setattr(inbox, "fetch", fetch)
+    await store.add_task(master.pool, 1, "fetch", {"key": "7", "document": {"title": "Дом.pdf", "key": "secret"}})
+    await worker.once(master.pool, master.sender, True)
+    assert await master.pool.fetchval("SELECT payload FROM project_tasks WHERE kind='fetch'") == {"key": "7"}
+
+
+async def test_second_file_does_not_count_a_partition_twice(master, monkeypatch, pdf_file):
+    """The same door is in the new file with another height, and one shower is new."""
+    from src.projects import sheets
+    project = await store.start(master.pool, STAFF)
+    await store.save_items(master.pool, project["id"], [{"number": 5, "item": DOOR}], 6)
+    folder = store.folder(project["id"])
+    (folder / "2.pdf").write_bytes(pdf_file.read_bytes())
+    (folder / "2.pdf.json").write_text(json.dumps(sheets.texts(folder / "2.pdf")))
+    await store.add_file(master.pool, project["id"], "pdf", "2.pdf", "Новые чертежи", 2)
+    await store.add_task(master.pool, project["id"], "read")
+    lower = json.loads(json.dumps(DOOR))
+    lower["walls"][0]["tiers"][0].update(height=2300)
+    lower["walls"][0]["tiers"][0]["leaves"][0]["rows"] = [50, 2200, 50]
+    fake = answers(monkeypatch, {"pages": [{"page": "a001"}]}, {"groups": [{"place": "зал", "sheets": ["a001"]}]},
+                   {"items": [lower, SHOWER]}, {"items": [lower, SHOWER]}, {"same": [], "order": [1, 2], "twins": [{"id": 1, "already": 5}]})
+    await worker.once(master.pool, master.sender, True)
+    assert json.loads(fake.await_args.args[1]["already.json"])[0]["number"] == 5
+    found = store.positions(await store.open_project(master.pool, STAFF))
+    assert [(number, item.height) for number, item in found] == [(5, 2400), (6, 2300)]
+    assert "размер 1000 × 2400 мм → 1000 × 2300 мм" in found[0][1].ask[-1]
+    said = "\n".join(master.said())
+    assert "Нашёл ещё 1 изделие" in said and "Уже есть в проекте" in said and "Всего в проекте 862,32 $" in said
+
+
+async def test_partition_with_wrong_sums_becomes_a_question(master, monkeypatch, pdf_file):
+    from src.projects import sheets
+    project = await store.start(master.pool, STAFF)
+    folder = store.folder(project["id"])
+    (folder / "1.pdf").write_bytes(pdf_file.read_bytes())
+    (folder / "1.pdf.json").write_text(json.dumps(sheets.texts(folder / "1.pdf")))
+    await store.add_file(master.pool, project["id"], "pdf", "1.pdf", "Чертежи", 2)
+    await store.add_task(master.pool, project["id"], "read")
+    broken = json.loads(json.dumps(DOOR))
+    broken["walls"][0]["tiers"][0]["leaves"][0]["cols"] = [50, 700, 50]
+    fake = answers(monkeypatch, {"pages": [{"page": "a001"}]}, {"groups": [{"place": "зал", "sheets": ["a001"]}]},
+                   {"items": [broken, SHOWER]}, {"items": [broken, SHOWER]}, {"items": [SHOWER], "doubts": [{"what": "Полка", "sheet": "a001"}]},
+                   {"same": [], "order": [1], "doubts": []})
+    await worker.once(master.pool, master.sender, True)
+    assert "П-2" in json.loads(fake.await_args_list[4].args[1]["items.json"])["not_written"][0]
+    doubts = (await store.open_project(master.pool, STAFF))["doubts"]
+    assert len(doubts) == 1 and "П-2" in doubts[0]["what"] and "не записано" in doubts[0]["why"]

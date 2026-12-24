@@ -76,6 +76,7 @@ async def last_said(pool, chat_id, role="client"):
     return (await pool.fetchval("""
         SELECT reply_text FROM outbound_events
         WHERE chat_id=$1 AND bot_type=$2 AND coalesce(idempotency_key, '') NOT LIKE 'decision:%'
+          AND coalesce(idempotency_key, '') NOT LIKE 'project:%'
         ORDER BY id DESC LIMIT 1
     """, chat_id, role) or "").strip()
 

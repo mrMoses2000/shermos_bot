@@ -38,12 +38,12 @@ def deliver(*args, tries=12, pause=10):
             time.sleep(pause)
 
 
-def render(job, folder):
+def render(job, folder, seconds):
     source, target = Path(folder, "job.json"), Path(folder, "photo.png")
     source.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
     done = subprocess.run([BLENDER, "-b", "--factory-startup", "-P", str(SCENE), "--",
                            str(source), str(target), WIDTH, SAMPLES],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, cwd=folder,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds, cwd=folder,
                           env={"PATH": "/usr/bin:/bin", "HOME": folder})
     if not target.is_file():
         raise RuntimeError(done.stdout.decode("utf-8", "replace")[-1500:])
@@ -58,7 +58,7 @@ def once():
     place, started = f"{task['id']}/{task['attempt']}", time.monotonic()
     try:
         with tempfile.TemporaryDirectory(prefix="photo-") as folder:
-            picture = render(task["job"], folder)
+            picture = render(task["job"], folder, task.get("seconds", 600))
         deliver("PUT", place, picture, "image/png")
         print("done", place, round(time.monotonic() - started), "s", flush=True)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:

@@ -419,8 +419,140 @@ def _number(details, *keys, default=0.0):
     return default
 
 
+CORRIDOR = 1.91  # Width of a passage with glass fins, in metres.
+
+
+def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, way=1, glass=""):
+    """A leaf by its size chains in millimetres: profile, glass, profile … `way` -1 counts from the right."""
+    depth, solid = 0.030, leaf.get("panes") or {}
+    across, down = [], []
+    for chain, start, step, out in ((leaf["cols"], u0 if way > 0 else u1, way, across), (leaf["rows"], z1, -1, down)):
+        at = start
+        for size in chain:
+            out.append(sorted((at, at + step * size / 1000)))
+            at += step * size / 1000
+    for a, b in across[::2]:
+        wall.box("metal", a, b, z0, z1, n, depth)
+    for a, b in down[::2]:
+        for left, right in across[1::2]:
+            wall.box("metal", left, right, a, b, n, depth)
+    if not solid and glass != "panel":
+        ends = sorted(edge for piece in across for edge in piece)
+        low, high = down[-1][0] + 0.004, down[0][1] - 0.004
+        wall.glass(ends[0] + 0.004, ends[-1] - 0.004, low, high, [(low, high)] if glass == "matte" else [], n)
+        return
+    for row, (low, high) in enumerate(down[1::2], 1):
+        for column, (left, right) in enumerate(across[1::2], 1):
+            kind = str(solid.get(f"{row}-{column}") or (glass if glass in ("matte", "panel") else ""))
+            if kind == "panel":
+                wall.box("panel", left, right, low, high, n, depth * 0.55)
+                continue
+            wall.box(f"glass:{kind}" if kind and kind != "matte" else "glass", left - 0.004, right + 0.004, low - 0.004, high + 0.004, n, GLASS)
+            if kind == "matte":
+                wall.box("matte", left, right, low, high, n - GLASS / 2 - 0.0006, 0.0008)
+
+
+def _tracks(leaves) -> list[int]:
+    """Fixed leaves stand on track 0, a leaf that slides behind or in front of its neighbour needs the next one."""
+    opens, tracks = [leaf["opens"] for leaf in leaves], [0] * len(leaves)
+    for i in reversed(range(len(leaves) - 1)):
+        if opens[i] == "slide_right":
+            tracks[i] = tracks[i + 1] + 1
+    for i in range(1, len(leaves)):
+        if opens[i] == "slide_left" and opens[i - 1] != "slide_right":
+            tracks[i] = tracks[i - 1] + 1
+    return tracks
+
+
+def _plan_grip(wall, kind, u, z0, z1, way=1, n=0.0):
+    middle = z0 + min(1.02, (z1 - z0) * 0.5)
+    if kind == "plate":
+        for side in (-1, 1):
+            wall.box("metal:5", u - 0.024, u + 0.024, middle - 0.12, middle + 0.12, n + side * 0.019, 0.010)
+    elif kind == "bar":
+        _pull(wall, u, z0 + 0.55, z0 + 1.65, n, 0.009, 0.045)
+    elif kind == "pull":
+        _pull(wall, u, middle - 0.11, middle + 0.11, n, 0.007, 0.045)
+    elif kind == "knob":
+        _knob(wall, u, middle, n)
+    elif kind == "towel":  # A short level bar that starts at the free edge.
+        for side in (-1, 1):
+            wall.rod("metal", (u, n + side * 0.05, middle), (u - way * 0.24, n + side * 0.05, middle), 0.009)
+            for at in (u - way * 0.02, u - way * 0.22):
+                wall.rod("metal", (at, n, middle), (at, n + side * 0.05, middle), 0.007)
+
+
+def build_plan(plan: dict, place: str = "room") -> dict:
+    """The same result as `build`, for a partition dimensioned on a sheet of a design project."""
+    parts: list[dict] = []
+    width = {wall["side"]: sum(leaf["width"] for leaf in wall["tiers"][-1]["leaves"]) / 1000 for wall in plan["walls"]}
+    height = sum(tier["height"] for tier in plan["walls"][0]["tiers"]) / 1000
+    a, base, above = width["front"], plan["base"] / 1000, plan["above"]
+    top = base + height
+    left, right = width.get("left", 0.0), width.get("right", 0.0)
+    fins = plan["kind"] == "fins"
+    if fins:  # Pairs of panes stand across a corridor, in turn on its left and right side.
+        walls = [((0.0 if pair % 2 == 0 else CORRIDOR - a, 1.0 + pair * 0.9 + second * 0.366, 0.0), plan["walls"][0])
+                 for pair in range(min(6, (plan["count"] + 1) // 2)) for second in range(min(2, plan["count"] - pair * 2))]
+        points = [(0.0, 1.0), (CORRIDOR, 1.0)]
+    else:
+        frames = {"front": (0.0, 0.0, 0.0), "left": (0.0, left, -90.0), "right": (a, 0.0, 90.0)}
+        walls = [(frames[wall["side"]], wall) for wall in plan["walls"]]
+        points = ([(0.0, left)] if left else []) + [(0.0, 0.0), (a, 0.0)] + ([(a, right)] if right else [])
+    for (x, y, yaw), item in walls:
+        wall = Wall(parts, x, y, yaw, sum(leaf["width"] for leaf in item["tiers"][-1]["leaves"]) / 1000)
+        z1 = top
+        for tier in item["tiers"]:
+            z0, u = z1 - tier["height"] / 1000, 0.0
+            for leaf, track in zip(tier["leaves"], _tracks(tier["leaves"])):
+                u0, u, opens = u, u + leaf["width"] / 1000, leaf["opens"]
+                if opens.startswith("swing"):
+                    way = 1 if opens == "swing_left" else -1
+                    turned = wall.turned(u0 if way > 0 else u, -way * 22)
+                    near, far = sorted((way * 0.003, way * (u - u0 - 0.003)))
+                    _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, way, plan["glass"])
+                    _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
+                else:
+                    _chain_leaf(wall, u0, u, z0, z1, leaf, track * 0.042, 1, plan["glass"])
+                    if leaf["handle"] != "none":
+                        grip = u - 0.02 if opens == "slide_left" else u0 + 0.02
+                        _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, track * 0.042)
+            z1 = z0
+    if plan.get("casing") and not (left or right or fins):
+        for x0, x1, z0, z1 in ((-0.10, 0.0, 0.0, top + 0.10), (a, a + 0.10, 0.0, top + 0.10), (0.0, a, top, top + 0.10)):
+            for side in (-1, 1):
+                Wall(parts, 0, 0, 0).box("casing:" + plan["casing"], x0, x1, z0, z1, side * 0.10, 0.030)
+            Wall(parts, 0, 0, 0).box("casing:" + plan["casing"], *(
+                (x0 + 0.085, x1) if x1 <= 0 else (x0, x1 - 0.085) if x0 >= a else (x0, x1)), z0, z1 if x1 <= 0 or x0 >= a else z0 + 0.015, 0, 0.20)
+    screen = plan["kind"] == "screen"
+    return {
+        "parts": parts, "place": place, "system": "framed", "shape": "П-образная" if left and right else "Г-образная" if left or right else "Прямая",
+        "side": "left" if left and not right else "right", "kind": "plan", "side_door": False,
+        "points": [[round(x, 4), round(y, 4)] for x, y in points], "width": CORRIDOR if fins else a,
+        "depth": max(left, right) or (0.95 if place == "bathroom" else 0.0), "base": base, "top": top,
+        "on_bath": False, "free_end": screen, "gap": None if above is None else above / 1000,
+        "room": "fins" if fins else "screen" if screen else plan.get("room") or place,
+        "look": plan.get("look") or "", "stone": plan.get("stone") or "",
+        "hinge": "right" if [leaf["opens"] for leaf in plan["walls"][0]["tiers"][-1]["leaves"]] == ["swing_right"] else "",
+        "glass": "1" if plan["glass"] in ("matte", "panel") else plan["glass"], "metal": plan["frame"],
+    }
+
+
+def _fit(leaf: dict, width: float, height: float) -> dict:
+    """The clearance of a hinged leaf comes out of its largest pane."""
+    fitted = dict(leaf)
+    for key, size in (("cols", width), ("rows", height)):
+        chain = list(leaf[key])
+        largest = max(range(1, len(chain), 2), key=lambda i: chain[i])
+        chain[largest] -= sum(chain) - size * 1000
+        fitted[key] = chain
+    return fitted
+
+
 def build(details: dict) -> dict:
     """Parts, room description and overall size for one order."""
+    if details.get("plan"):
+        return build_plan(details["plan"], details.get("place") or "room")
     place, system = product(details)
     shape, side = details.get("shape") or "Прямая", details.get("shape_side") or "right"
     kind = details.get("partition_type") or "fixed"

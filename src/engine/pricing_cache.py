@@ -129,6 +129,13 @@ DEFAULT_PRICES.update({
     for family, name in _EXTRA_RATES.items()
 })
 
+# Named by the owner for estimates of design projects. The client chat does not offer them.
+DEFAULT_PRICES.update({
+    key: {"id": key, "name": name, "category": "project", "amount": amount, "currency": "USD", "metadata": {"unit": "sqm"}}
+    for key, name, amount in (("project_swing", "Проекты: распашная дверь", 150), ("project_sliding_6", "Проекты: раздвижная, 5–6 створок", 160))
+})
+
+
 def matting_addon(matting: str, style: str | None = None) -> str:
     """Price key of the matte finish. Each kind of stripes has its own rate."""
     return f"matting_{style}" if matting == "matting_stripes" and style in ("band", "lines") else matting
@@ -365,7 +372,7 @@ class PricingCache:
             lines.append(f"{label}: " + (", ".join(choices) or "нет в наличии"))
         lines.append("Действующие ставки:")
         for key, row in self._prices.items():
-            if key not in self._published or row["category"] in ("glass", "frame", "service"):
+            if key not in self._published or row["category"] in ("glass", "frame", "service", "project"):
                 continue
             meta = row.get("metadata") or {}
             if meta.get("family"):
@@ -444,6 +451,13 @@ class PricingCache:
     def get_base_rate(self, partition_type: str) -> float:
         """USD per square metre of a framed partition with clear glass."""
         return float((self._prices.get(self._base_id(partition_type)) or self._prices["base_sliding2_standard"])["amount"])
+
+    def project_rate(self, opening: str) -> float:
+        """USD per square metre in an estimate of a design project: there the owner prices showers like loft partitions."""
+        own = {"swing": "project_swing", "sliding_5": "project_sliding_6", "sliding_6": "project_sliding_6"}.get(opening)
+        if own:
+            return float(self._prices[own]["amount"])
+        return self.get_base_rate(opening) if opening in ("fixed", "sliding_2", "sliding_3", "sliding_4") else 0.0  # Nobody named it.
 
     def get_family_rate(self, family: str) -> float:
         return float(self._prices[f"rate_{family}"]["amount"])

@@ -27,7 +27,8 @@ def picture(size=(1280, 1024), kind="PNG"):
 @pytest.fixture
 async def shop(reset_integration_db, pg_pool_integration, monkeypatch, tmp_path):
     pool = pg_pool_integration
-    monkeypatch.setattr(routes_photo, "settings", SimpleNamespace(photo_worker_token=TOKEN, renders_dir=str(tmp_path)))
+    monkeypatch.setattr(routes_photo, "settings", SimpleNamespace(
+        photo_worker_token=TOKEN, renders_dir=str(tmp_path), project_inference_url=""))
     monkeypatch.setattr(photo_jobs, "settings", SimpleNamespace(waha_send_images=True))
     await postgres.create_client(pool, CHAT, "Айгерим", "")
     app = FastAPI()

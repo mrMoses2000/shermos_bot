@@ -1,0 +1,427 @@
+"""Works on design projects: fetches files, reads them, talks with the master, waits for pictures and sends the document.
+
+A service of its own, so that hours of reading never hold up a client. Start: python -m src.projects.worker
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+from src.bot.sender_common import send_and_record
+from src.bot.whatsapp_sender import WhatsAppSender
+from src.config import settings
+from src.db import postgres
+from src.engine import example
+from src.engine.business import get_policy
+from src.engine.pricing_cache import pricing_cache
+from src.llm.quota import OutOfQuota, clock, until
+from src.projects import inbox, reader, sheets, store, talk
+from src.projects.ask import Reserved
+from src.projects.estimate import price_project
+from src.projects.pdf import build, usd
+from src.projects.spec import Item
+from src.projects.words import pieces, sheets as sheets_word
+from src.utils.logger import setup_logger
+
+logger = setup_logger(__name__)
+PAUSE = 2
+MORE_FILES_SECONDS = 60      # Time to send the second file of the same project.
+PICTURE_SECONDS = 15
+PATIENCE = 3 * 3600          # After that a document goes out without the pictures that are missing.
+MAX_TRIES = 3
+_LASTING = re.compile(r"дальнейш|всегда|запомн|впредь|на\s+будущее|теперь|кажд|больше\s+(?:так\s+)?не|забудь|отмени|правил|постоянно|никогда|по\s+умолчанию", re.I)
+_MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+
+
+class Later(Exception):
+    """Nothing is wrong, the task only has to wait."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+
+
+async def say(pool, sender, project: dict, text: str, key: str) -> None:
+    """Once per key, also after a restart in the middle."""
+    try:
+        new = await send_and_record(pool, sender, "", project["chat_id"], text, bot_type="manager",
+                                    idempotency_key=f"project:{project['id']}:{key}")
+    except (RuntimeError, OSError, TimeoutError, aiohttp.ClientError) as exc:
+        logger.info("project_message_later", extra={"key": key, "error_type": type(exc).__name__})
+        new = True  # The row is in the outbox, the bot sends it itself.
+    if new:
+        await store.say(pool, project["id"], "assistant", text)
+
+
+class Closed(Exception):
+    """The master began another project, nobody needs this work any more."""
+
+
+async def _deliver(pool, task: dict, mark: str, send) -> bool:
+    """Send a picture or a document once. A failed attempt may be repeated. ``send`` makes the call."""
+    if not await _once(pool, task, mark):
+        return False
+    try:
+        await send()
+    except BaseException:
+        task["state"].pop(mark)
+        await store.keep_state(pool, task["id"], task["state"])
+        raise
+    return True
+
+
+async def _once(pool, task: dict, mark: str) -> bool:
+    """True for the first time only."""
+    if task["state"].get(mark):
+        return False
+    task["state"][mark] = True
+    await store.keep_state(pool, task["id"], task["state"])
+    return True
+
+
+# Files
+
+async def fetch(pool, sender, task: dict, project: dict) -> None:
+    document = task["payload"].get("document")
+    if not document:  # Done before a restart.
+        return None
+    folder, name = store.folder(project["id"]), f"{task['id']}.pdf"
+    try:
+        size = await inbox.fetch(document, folder / name)
+        pages = await asyncio.to_thread(sheets.texts, folder / name)
+    except ValueError as exc:
+        (folder / name).unlink(missing_ok=True)
+        logger.warning("project_file_refused", extra={"task": task["id"], "error": str(exc)[:200]})
+        reason = ("он больше 150 МБ. Разделите его на части" if "too big" in str(exc) else
+                  "в нём слишком много страниц, больше 400. Разделите его на части" if "too many pages" in str(exc) else
+                  "он не открывается. Проверьте, что это обычный PDF без пароля, и пришлите ещё раз")
+        return await say(pool, sender, project, f"Не могу взять файл «{document['title']}»: {reason}.", f"file:{task['id']}")
+    (folder / f"{name}.json").write_text(json.dumps(pages, ensure_ascii=False))
+    await store.add_file(pool, project["id"], "pdf", name, document["title"], len(pages))
+    logger.info("project_file_stored", extra={"project": project["id"], "pages": len(pages), "size": size})
+    await say(pool, sender, project, f"Открыл «{document['title']}», {sheets_word(len(pages))}. Начинаю искать перегородки и душевые.", f"file:{task['id']}")
+    # The address and the key open the file for anybody, so they do not stay in the database.
+    await pool.execute("UPDATE project_tasks SET payload=payload - 'document' WHERE id=$1", task["id"])
+    if not await pool.fetchval("""UPDATE project_tasks SET run_after=now() + $2 * interval '1 second'
+                                  WHERE project_id=$1 AND kind='read' AND status='pending' AND NOT state ? 'files'
+                                  RETURNING true""", project["id"], float(MORE_FILES_SECONDS)):
+        await store.add_task(pool, project["id"], "read", delay=MORE_FILES_SECONDS)
+
+
+async def read(pool, sender, task: dict, project: dict) -> None:
+    files = await store.files(pool, project["id"])
+    if "files" not in task["state"]:  # A file that comes later is read by a task of its own.
+        taken = {name for row in await pool.fetch("""SELECT state->'files' AS names FROM project_tasks
+                 WHERE project_id=$1 AND kind='read' AND status<>'failed' AND id<>$2""", project["id"], task["id"]) for name in row["names"] or []}
+        task["state"]["files"] = [file["name"] for file in files if file["name"] not in taken]
+        await store.keep_state(pool, task["id"], task["state"])
+    if not task["state"]["files"]:
+        return None
+    book = reader.Book(store.folder(project["id"]), files, task["state"]["files"])
+
+    async def keep(state: dict) -> None:
+        if not await store.went_on(pool, task["id"], state):
+            raise Closed
+        task["attempts"] = 1
+
+    async def tell(_key: str, total: int, groups: list[dict]) -> None:
+        places = "; ".join(dict.fromkeys(group["place"] for group in groups))
+        await say(pool, sender, project, (
+            f"Просмотрел {sheets_word(total)}. Подробно читаю: {places}. Каждое место проверяю дважды, это может занять "
+            f"{max(1, round(len(groups) * 8 / 60))}–{max(2, round(len(groups) * 16 / 60))} ч. Напишу сам."), f"sorted:{task['id']}")
+
+    rules = [rule["text"] for rule in await store.rules(pool)]
+    rules += [f"только в этом проекте: {one['text']}" for one in await store.talk(pool, project["id"]) if one["role"] == "master"][-6:]
+    found = await reader.read(book, task["state"], keep, tell, rules, bool(task["payload"].get("anyway")), project["items"])
+    if not task["state"].get("saved"):
+        async with pool.acquire() as conn, conn.transaction():
+            project = await store.locked(conn, project["id"])
+            number, entries, added, same = project["next_number"], [dict(entry) for entry in project["items"]], [], []
+            for index, item in enumerate(found["items"]):
+                twin = next((entry for entry in entries if entry["number"] == found["twins"].get(index)), None)
+                if twin and twin["number"] not in added:
+                    same.append(_same(twin, Item.model_validate(item)))
+                    continue
+                entries.append({"number": number, "item": item})
+                added.append(number)
+                number += 1
+            await store.save_items(conn, project["id"], entries, number, [*project["doubts"], *found["doubts"]])
+            if found["title"] and not project["title"]:
+                await conn.execute("UPDATE projects SET title=$2 WHERE id=$1", project["id"], found["title"])
+            task["state"].update(saved=True, added=added, same=same)
+            await store.keep_state(conn, task["id"], task["state"])
+    project = await store.get(pool, project["id"])
+    await report(pool, sender, task, project, found, book)
+
+
+def _same(entry: dict, new: Item) -> str:
+    """The same partition in another file is not counted twice. A different size becomes a question."""
+    old = Item.model_validate(entry["item"])
+    changed = "; ".join(talk.difference(old, new))
+    if changed:
+        old.ask = [*old.ask, f"В другом файле{f' (лист {new.sheets})' if new.sheets else ''} иначе: {changed}. Что верно?"[:400]]
+        entry["item"] = old.model_dump()
+    return talk.label(entry["number"], old) + (f": в новом файле {changed}" if changed else "")
+
+
+async def report(pool, sender, task: dict, project: dict, found: dict, book) -> None:
+    if not found["items"]:
+        text = "В этих файлах не нашёл ни лофта, ни душевых."
+        text += " Есть места, про которые не уверен, пришлю их картинками." if found["doubts"] else " Если они там есть, напишите, на каком листе."
+        await say(pool, sender, project, text, f"found:{task['id']}")
+    else:
+        await pricing_cache.ensure_loaded(pool)
+        rows = [f"{talk.label(number, item)} — {item.size_text()}" + (f", {item.count} шт." if item.count > 1 else "") + f", {talk.money(item, pricing_cache)}"
+                for number, item in store.positions(project) if number in task["state"]["added"]]
+        total, more = usd(sum(_totals(project))), len(project["items"]) > len(rows)
+        text = f"Нашёл {'ещё ' if more else ''}{pieces(len(rows))}:\n\n" + "\n".join(rows) if rows else "Новых изделий в этом файле нет."
+        if task["state"]["same"]:
+            text += "\n\nУже есть в проекте, второй раз не считаю:\n" + "\n".join(task["state"]["same"])
+        await say(pool, sender, project, f"{text[:3400]}\n\nВсего {'в проекте ' if more else ''}{total}. Рисую каждое и пришлю PDF с чертежами и сметой. "
+                  "Если что-то не так, пишите сразу, поправлю.", f"found:{task['id']}")
+        questions = [f"№{number}. {question}" for number, item in store.positions(project) for question in item.ask]
+        if questions:
+            await say(pool, sender, project, "Что нужно уточнить:\n\n" + "\n".join(questions)[:3500], f"ask:{task['id']}")
+        for _, item in store.positions(project):
+            await store.order_picture(pool, item)
+        await store.add_task(pool, project["id"], "document", {"key": f"read-{task['id']}"})
+    if rest := found["doubts"][8:]:
+        await say(pool, sender, project, "Ещё не уверен про эти места, напишите, если что-то из них делаем:\n\n" + "\n".join(
+            f"• {doubt['what']}" + (f" (страница {doubt['sheet']})" if doubt["sheet"] else "") for doubt in rest)[:3500], f"rest:{task['id']}")
+    for index, doubt in enumerate(found["doubts"][:8]):
+        words = f"Это мы делаем? {doubt['what']}" + (f". {doubt['why']}" if doubt["why"] else "")
+        if book.has(doubt["sheet"]):
+            image = await book.images([doubt["sheet"]], 1700, False)
+            path = store.folder(project["id"]) / f"doubt-{task['id']}-{index}.jpg"
+            path.write_bytes(image[f"{doubt['sheet']}.jpg"])
+            if await _deliver(pool, task, f"doubt{index}", lambda: sender.send_photo("", project["chat_id"], str(path), caption=words)):
+                await store.say(pool, project["id"], "assistant", f"[Страница {doubt['sheet']}] {words}")
+        else:
+            await say(pool, sender, project, words, f"doubt:{task['id']}:{index}")
+
+
+def _totals(project: dict) -> list:
+    out = []
+    for _, item in store.positions(project):
+        try:
+            out.append(price_project([item], pricing_cache)["total"])
+        except ValueError:
+            pass
+    return out
+
+
+# Talk
+
+async def converse(pool, sender, task: dict, project: dict) -> None:
+    payload = task["payload"]
+    await sender.send_chat_action("", project["chat_id"])
+    if await _once(pool, task, "heard"):
+        await store.say(pool, project["id"], "master", (payload.get("text") or "") + (" [прислал фото]" if payload.get("image") else ""))
+    if "answer" not in task["state"]:
+        await pricing_cache.ensure_loaded(pool)
+        files = await store.files(pool, project["id"])
+        book = reader.Book(store.folder(project["id"]), files) if files else None
+        photo = example.path_of(payload.get("image")) if payload.get("image") else None
+        messages = (await store.talk(pool, project["id"]))[:-1]
+        answer = await talk.turn(project, await store.rules(pool), messages, payload, await _status(pool, project), pricing_cache,
+                                       photo.read_bytes() if photo else None, book, bool(payload.get("anyway")))
+        # Together: a restart after this must not add the same partition twice. Reading may have found more in the meantime.
+        async with pool.acquire() as conn, conn.transaction():
+            done = talk.apply(await store.locked(conn, project["id"]), answer, pricing_cache)
+            await store.save_items(conn, project["id"], done["items"], done["next_number"], done["doubts"])
+            lasting = bool(_LASTING.search(payload.get("text") or ""))  # Only the master makes rules, not a sheet or a quote.
+            kept = [str(rule).strip()[:400] for rule in answer.get("rules") or [] if len(str(rule).strip()) >= 5][:3] if lasting else []
+            for rule in kept:
+                await store.add_rule(conn, rule, project["chat_id"])
+            forgotten = [text for number in (answer.get("forget") or [] if lasting else []) if isinstance(number, int) and (text := await store.forget_rule(conn, number))]
+            text = str(answer.get("reply") or "").strip() or ("Готово." if done["lines"] else "Не понял, напишите чуть подробнее.")
+            text += ("\n\n" + "\n".join(done["lines"])) if done["lines"] else ""
+            text += "".join(f"\n\nЗапомнил на все проекты: {rule}" for rule in kept) + "".join(f"\n\nБольше так не делаю: {rule}" for rule in forgotten)
+            text += "\n\nЧасть правок не получилась: " + "; ".join(done["wrong"])[:300] if done["wrong"] else ""
+            task["state"]["answer"] = {"text": text[:4000], "show": done["show"], "document": bool(answer.get("document"))}
+            await store.keep_state(conn, task["id"], task["state"])
+            by_number = {entry["number"]: Item.model_validate(entry["item"]) for entry in done["items"]}
+            for number in done["show"]:
+                await store.order_picture(conn, by_number[number])
+            if done["show"]:
+                await store.add_task(conn, project["id"], "show", {"numbers": done["show"]})
+            if answer.get("document") and done["items"]:
+                for item in by_number.values():
+                    await store.order_picture(conn, item)
+                await store.add_task(conn, project["id"], "document")
+    await say(pool, sender, project, task["state"]["answer"]["text"], f"talk:{task['id']}")
+
+
+async def _status(pool, project: dict) -> str:
+    out = []
+    row = await pool.fetchrow("""SELECT state FROM project_tasks WHERE project_id=$1 AND kind='read' AND status IN ('pending', 'running')
+                                 ORDER BY id LIMIT 1""", project["id"])
+    if row:
+        state = row["state"]
+        ready = sum("second" in one for one in state.get("read", {}).values())
+        out.append(f"читаю листы, готово мест {ready} из {len(state['groups'])}" if state.get("groups") else "просматриваю страницы проекта")
+    if await store.has_task(pool, project["id"], "show", "document"):
+        out.append("рисую картинки")
+    return ", ".join(out) or "ничего не рисую и не читаю, жду сообщений"
+
+
+# Pictures and the document
+
+async def show(pool, sender, task: dict, project: dict) -> None:
+    await pricing_cache.ensure_loaded(pool)
+    now = dict(store.positions(project))
+    waiting = 0
+    for number in task["payload"]["numbers"]:
+        if number not in now or task["state"].get(str(number)):
+            continue
+        item = now[number]
+        picture = (await store.pictures(pool, [key := store.picture_key(store.picture_job(item))])).get(key)
+        if not picture:  # Changed again in the meantime.
+            await store.order_picture(pool, item)
+            waiting += 1
+        elif picture["status"] == "ready":
+            caption = f"{talk.label(number, item)}. {item.size_text()}, {talk.money(item, pricing_cache)}"
+            if await _deliver(pool, task, str(number), lambda: sender.send_photo("", project["chat_id"], picture["path"], caption=caption)):
+                await store.say(pool, project["id"], "assistant", f"[Картинка] {caption}")
+        elif picture["status"] == "failed":
+            if await _once(pool, task, str(number)):
+                await say(pool, sender, project, f"{talk.label(number, item)}: картинку нарисовать не получилось. Размеры и смета от этого не меняются. "
+                                                 "Если нужна именно картинка, напишите разработчику.", f"show:{task['id']}:{number}")
+        else:
+            waiting += 1
+    if waiting and _age(task) < PATIENCE:
+        raise Later(PICTURE_SECONDS)
+
+
+def _age(task: dict) -> float:
+    return (datetime.now(task["created_at"].tzinfo) - task["created_at"]).total_seconds()
+
+
+NOTES = ["Размеры взяты с листов проекта. Перед изготовлением каждый проём нужно замерить.",
+         "Ручка входит в цену. Доставка и установка в смету не входят."]
+
+
+async def document(pool, sender, task: dict, project: dict) -> None:
+    if await pool.fetchval("""SELECT true FROM project_tasks WHERE project_id=$1 AND kind='document' AND status='pending' AND id > $2
+                              LIMIT 1""", project["id"], task["id"]):
+        return None  # A newer one says everything.
+    items = [item for _, item in store.positions(project)]
+    if not items:
+        return None
+    jobs = [store.picture_key(store.picture_job(item)) for item in items]
+    pictures = await store.pictures(pool, jobs)
+    missing = [index for index, key in enumerate(jobs) if key not in pictures]
+    for index in missing:
+        await store.order_picture(pool, items[index])
+    if (missing or any(one["status"] in ("pending", "rendering") for one in pictures.values())) and _age(task) < PATIENCE:
+        raise Later(PICTURE_SECONDS)
+    await pricing_cache.ensure_loaded(pool)
+    priced, left = [], []
+    for number, item in store.positions(project):
+        try:
+            priced.append((number, item, price_project([item], pricing_cache)["total"]))
+        except ValueError:
+            left.append(talk.label(number, item))
+    if not priced:
+        return await say(pool, sender, project, "Для этих изделий в прайсе нет ставок, смету собрать не из чего. Назовите цену за м² в кабинете.", f"doc:{task['id']}")
+    chosen = [item for _, item, _ in priced]
+    result = price_project(chosen, pricing_cache)
+    ready = {index: Path(pictures[key]["path"]) for index, item in enumerate(chosen, 1)
+             if (key := store.picture_key(store.picture_job(item))) in pictures and pictures[key]["status"] == "ready"}
+    today = datetime.now(ZoneInfo(settings.timezone))
+    percent, threshold = pricing_cache.get_volume_discount()
+    notes = [*NOTES, f"Цены по прайсу от {today.day} {_MONTHS[today.month - 1]} {today.year} года. "
+                     f"Скидка {round(percent * 100)} % действует на изделие больше {threshold:g} м²."]
+    if left:
+        notes.append("Без цены, в сумму не вошли: " + "; ".join(left) + ".")
+    title = project["title"] or "Перегородки по проекту"
+    target = store.folder(project["id"]) / f"result-{task['id']}.pdf"
+    cover = ready.get(max(ready, key=lambda index: chosen[index - 1].area)) if ready else None
+    await asyncio.to_thread(build, str(target), title, "Проект", f"{today.day} {_MONTHS[today.month - 1]} {today.year}", chosen, result, ready, notes,
+                            cover, (await get_policy(pool))["usd_kgs"], [number for number, _, _ in priced])
+    if not task["state"].get("sent"):
+        caption = f"{pieces(len(chosen))}, всего {usd(result['total'])}. Чертежи, как это будет выглядеть, и смета."
+        caption += f" Без картинки: {', '.join('№' + str(priced[index][0]) for index in range(len(chosen)) if index + 1 not in ready)}." if len(ready) < len(chosen) else ""
+        await _deliver(pool, task, "sent", lambda: sender.send_document(project["chat_id"], target, "Перегородки и смета.pdf", caption))
+        await store.say(pool, project["id"], "assistant", f"[PDF] {caption}")
+
+
+KINDS = {"fetch": fetch, "read": read, "talk": converse, "show": show, "document": document}
+
+
+async def once(pool, sender, long: bool) -> bool:
+    task = await store.take_task(pool, long)
+    if not task:
+        return False
+    project = await store.get(pool, task["project_id"])
+    if project["status"] == "closed":
+        await store.finish(pool, task["id"], "closed")
+        return True
+    try:
+        await KINDS[task["kind"]](pool, sender, task, project)
+        await store.finish(pool, task["id"])
+    except Closed:
+        await store.finish(pool, task["id"], "closed")
+    except Later as exc:
+        await store.later(pool, task["id"], exc.seconds)
+    except OutOfQuota as limit:
+        kept = isinstance(limit, Reserved)
+        # Look again every half hour: the owner may have bought more.
+        await store.later(pool, task["id"], min(limit.seconds + 60, 1800))
+        at = clock(until(limit.seconds))
+        if await _once(pool, task, "told_limit"):
+            await say(pool, sender, project, (
+                f"Остановился: {'недельный' if limit.name == 'Weekly' else 'пятичасовой'} лимит почти кончился, осталось {limit.left} %. Его оставляю клиентам, "
+                f"чтобы бот им отвечал. Продолжу сам около {at}. Если проект важнее, напишите «продолжай сейчас»." if kept else
+                f"У меня закончился лимит, продолжу сам около {at}. Ничего присылать заново не нужно."), f"limit:{task['id']}")
+    except Exception as exc:
+        logger.exception("project_task_failed", extra={"task": task["id"], "kind": task["kind"], "attempt": task["attempts"], "error": str(exc)[:300]})
+        if task["attempts"] < MAX_TRIES:
+            await store.later(pool, task["id"], 30 * task["attempts"], counted=True)
+        else:
+            await store.finish(pool, task["id"], f"{type(exc).__name__}: {exc}")
+            await say(pool, sender, project, {
+                "fetch": "Не получилось скачать файл из WhatsApp. Пришлите его, пожалуйста, ещё раз.",
+                "read": "Разобрать проект до конца не получилось. Разработчику видно, где остановилось, напишите ему.",
+                "talk": "Не получилось обработать последнее сообщение. Напишите его, пожалуйста, другими словами.",
+            }.get(task["kind"], "Не получилось отправить готовое. Напишите «пришли PDF», попробую ещё раз."), f"failed:{task['id']}")
+    return True
+
+
+async def lane(pool, sender, long: bool) -> None:
+    clean = False
+    while True:
+        try:
+            if not clean:
+                await store.recover(pool, long)
+                clean = True
+            if await once(pool, sender, long):
+                continue
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("project_lane_error", extra={"error": str(exc)[:300]})
+            clean = False
+            await asyncio.sleep(10)
+        await asyncio.sleep(PAUSE)
+
+
+async def main() -> None:
+    pool = await postgres.create_pool(settings)
+    sender = WhatsAppSender(role="manager")
+    await sender.start()
+    logger.info("project_worker_started")
+    try:
+        await asyncio.gather(lane(pool, sender, True), lane(pool, sender, False))
+    finally:
+        await sender.close()
+        await pool.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

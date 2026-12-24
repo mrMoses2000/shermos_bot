@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from src.config import settings
+from src.projects.inbox import document_of
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -105,15 +106,23 @@ async def normalize(event: dict) -> dict | None:
     role = "manager" if phone in settings.manager_whatsapp_numbers_list else "client"
     body = (msg.get("body") or "").strip()
     media = msg.get("media") or {}
-    file = await attachment(media) if msg.get("hasMedia") else None
-    if msg.get("hasMedia") and not file:
+    file, document = await attachment(media) if msg.get("hasMedia") else None, None
+    if role == "manager" and settings.project_inference_url and not file:
+        document = document_of((msg.get("_data") or {}).get("message") or {})
+    if msg.get("hasMedia") and not file and not document:
+        if role == "manager":  # Names only, the values hold keys.
+            logger.info("staff_file_not_understood", extra={"mimetype": str(media.get("mimetype") or "")[:60], "fields": sorted(
+                (msg.get("_data") or {}).get("message") or {})[:10]})
         body = f"{body}\n{UNREADABLE}".strip()
-    if not body and not file:
+    if document:
+        body = body if body != document["title"] else ""
+    if not body and not file and not document:
         return None
     return {
         "external_id": str(msg["id"]), "text": body[:6000], "phone_e164": phone,
         "jid": jid, "bridge_role": role,
         **({"reply_to": quote} if (quote := _quote(msg)) else {}),
+        **({"msg_type": "document", "document": document} if document else {}),
         **({"msg_type": file[0], "media_path": file[1],
             "media_mime": "image/jpeg" if file[0] == "image" else str(media["mimetype"])[:80]} if file else {}),
     }

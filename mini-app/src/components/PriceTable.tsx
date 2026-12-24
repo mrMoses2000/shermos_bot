@@ -65,6 +65,7 @@ export default function PriceTable({ initData, onPriceSaved, prices }: {
     .sort((a, b) => order.indexOf(String(metadataOf(a).partition_type)) - order.indexOf(String(metadataOf(b).partition_type)));
   const others = prices.filter((p) => p.category === "base" && metadataOf(p).family);
   const matting = prices.filter(isMatting);
+  const projects = prices.filter((p) => p.category === "project");
   const rules = prices.filter((p) => p.category === "modifier" || p.category === "discount");
 
   return (
@@ -80,6 +81,13 @@ export default function PriceTable({ initData, onPriceSaved, prices }: {
       {others.length > 0 && (
         <Section title="Душевые, цельное стекло и распашные двери" hint="Цена за м² вместе с фурнитурой. Пока её нет, бот говорит, что цену назовёт мастер после замера.">
           <PriceRows head={["Изделие", "Цена за м²"]} rows={others.map((p) => ({ key: p.id, label: p.name, cell: cell(p) }))} />
+        </Section>
+      )}
+      {projects.length > 0 && (
+        <Section title="Проекты дизайнеров" hint="Цена за м² в сметах по чертежам. Остальные изделия там считаются по таблице выше. Клиентам в чате эти ставки не видны.">
+          <PriceRows head={["Изделие", "Цена за м²"]} rows={projects.map((p) => ({
+            key: p.id, label: p.name.replace(/^Проекты: /, "").replace(/^./, (first) => first.toUpperCase()), cell: cell(p),
+          }))} />
         </Section>
       )}
       {matting.length > 0 && (

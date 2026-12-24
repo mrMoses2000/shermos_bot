@@ -1,0 +1,198 @@
+"""Partitions from a design project: size chains, drawing of the parts, prices and the document."""
+from decimal import Decimal
+from io import BytesIO
+
+import pytest
+from pydantic import ValidationError
+
+from src.engine.pricing_cache import PricingCache
+from src.projects.estimate import price_item, price_project
+from src.projects.pdf import build as build_pdf
+from src.projects.spec import Item, Leaf, Tier, Wall, problems
+from src.render.photo.layout import _tracks, build
+
+
+def item(*leaves, height=2800, tiers=None, sides=(), **extra) -> Item:
+    walls = [{"side": "front", "tiers": tiers or [{"height": height, "leaves": list(leaves)}]}]
+    walls += [{"side": side, "tiers": [{"height": height, "leaves": [{"width": width}]}]} for side, width in sides]
+    return Item(**{"kind": "loft", "name": "Пробная", "walls": walls, **extra})
+
+
+BARS = {"cols": [50, 90, 20, 480, 20, 90, 50], "rows": [50, 90, 20, 1810, 20, 650, 20, 90, 50]}
+SIX = [{"width": 800, "opens": way, **BARS} for way in ("fixed", "slide_left", "slide_left", "slide_right", "slide_right", "fixed")]
+
+
+def extent(parts, axis, *materials):
+    sizes = [(p["c"][axis] - p["s"][axis] / 2, p["c"][axis] + p["s"][axis] / 2)
+             for p in parts if p["k"] == "box" and p["m"].split(":")[0] in materials]
+    return min(a for a, _ in sizes), max(b for _, b in sizes)
+
+
+def test_a_misread_figure_is_noticed_before_anything_is_drawn():
+    assert problems(item(*SIX)) == []
+    wrong = [dict(leaf) for leaf in SIX]
+    wrong[2] = {**wrong[2], "cols": [50, 90, 20, 470, 20, 90, 50]}
+    assert problems(item(*wrong)) == ["створка 3: цепочка по ширине 50+90+20+470+20+90+50 = 790, а размер 800"]
+    assert "нет стекла 9-1" in problems(item({"width": 800, **BARS, "panes": {"9-1": "3"}}))[0]
+
+
+def test_transom_and_second_wall_have_to_agree_with_the_leaves():
+    tiers = [{"height": 400, "leaves": [{"width": 1000}]}, {"height": 2100, "leaves": [{"width": 600}, {"width": 500, "opens": "swing_left"}]}]
+    assert problems(item(tiers=tiers)) == ["фрамуга шириной 1000, а створки под ней 1100"]
+    corner = Item(kind="shower", name="Угол", walls=[
+        Wall(tiers=[Tier(height=2700, leaves=[Leaf(width=1400)])]), Wall(side="right", tiers=[Tier(height=2600, leaves=[Leaf(width=1100)])])])
+    assert problems(corner) == ["правая сторона: высота 2600, а у передней 2700"]
+    with pytest.raises(ValidationError):
+        Item(kind="shower", name="Без передней", walls=[Wall(side="left", tiers=[Tier(height=2600, leaves=[Leaf(width=1100)])])])
+
+
+def test_opening_is_the_price_group():
+    assert item(*SIX).opening == "sliding_6"
+    assert item({"width": 600, "opens": "slide_left"}).opening == "sliding_2"
+    assert item({"width": 600, "opens": "swing_right"}, {"width": 600}).opening == "swing"
+    assert item({"width": 600}).opening == "fixed"
+
+
+@pytest.mark.parametrize("ways, expected", [
+    (("fixed", "slide_left", "slide_left", "slide_right", "slide_right", "fixed"), [0, 1, 2, 2, 1, 0]),
+    (("fixed", "slide_left", "slide_right", "fixed"), [0, 1, 1, 0]),
+    (("slide_right", "fixed"), [1, 0]),
+])
+def test_leaves_that_pass_each_other_have_their_own_track(ways, expected):
+    assert _tracks([{"opens": way} for way in ways]) == expected
+
+
+def test_parts_repeat_the_sizes_of_the_sheet():
+    plan = build({"plan": item(*SIX).plan(), "place": "room"})
+    metal, glass = extent(plan["parts"], 0, "metal"), extent(plan["parts"], 0, "glass")
+    assert metal == pytest.approx((0, 4.8)) and extent(plan["parts"], 2, "metal") == pytest.approx((0, 2.8))
+    assert metal[0] <= glass[0] and glass[1] <= metal[1]
+    # Eight upright profiles 20 or 50 mm wide per leaf would be wrong: the sheet has four.
+    uprights = [p for p in plan["parts"] if p["m"] == "metal" and p["k"] == "box" and p["s"][2] == pytest.approx(2.8)]
+    assert len(uprights) == 24 and {round(p["s"][0], 3) for p in uprights} == {0.02, 0.05}
+
+
+def test_podium_ceiling_and_hinges_reach_the_picture():
+    door = item({"width": 800, "opens": "swing_right", "handle": "plate"}, height=2600, base=120, above=250)
+    plan = build({"plan": door.plan(), "place": "bathroom"})
+    assert (plan["base"], plan["top"], plan["gap"], plan["hinge"]) == (0.12, pytest.approx(2.72), 0.25, "right")
+    assert build({"plan": item({"width": 800}).plan()})["gap"] is None
+
+
+def test_price_is_the_owners_rate_with_visible_surcharges():
+    pc = PricingCache()
+    line = price_item(item(*SIX, pattern=True), pc)
+    assert line["area"] == Decimal("13.440") and line["rate"] == 163
+    assert line["discount"] == Decimal("131.44") and line["total"] == Decimal("2059.28")
+    swing = price_item(item({"width": 700, "opens": "swing_left"}, height=2400, kind="door", glass="matte", frame="4", count=3), pc)
+    assert [int(rate) for _, rate in swing["rates"]] == [150, 7]
+    assert swing["one"] == Decimal("274.31") and swing["total"] == Decimal("822.93")
+    both = price_project([item(*SIX, pattern=True), item({"width": 700, "opens": "swing_left"}, height=2400)], pc)
+    assert both["total"] == sum(line["total"] for line in both["lines"]) and both["pieces"] == 2
+
+
+def test_corner_counts_both_walls():
+    line = price_item(item({"width": 600}, {"width": 800, "opens": "slide_left"}, height=2700, sides=[("right", 1000)], frame="4", kind="shower"), PricingCache())
+    assert line["area"] == Decimal("6.480") and line["total"] == Decimal("1010.88")
+
+
+def test_project_rates_stay_out_of_the_client_chat():
+    text = PricingCache().catalog_text()
+    assert "роект" not in text and "5–6" not in text
+
+
+def test_document_has_a_page_for_every_partition(monkeypatch):
+    items = [item(*SIX, pattern=True, ask=["Проверить размер на месте"]),
+             item({"width": 700, "opens": "swing_left"}, height=2400, count=2, guess="Ставка предположительная")]
+    target = BytesIO()
+    pages = build_pdf(target, "Перегородки", "Проба", "24.12.2026", items, price_project(items, PricingCache()), {}, ["Замер обязателен"], kgs=87.45)
+    body = target.getvalue()
+    assert pages == 4 and body.startswith(b"%PDF") and body.count(b"/Type /Page\n") == 4
+
+
+def test_ordinary_orders_do_not_go_through_the_plan():
+    order = {"shape": "Прямая", "place": "room", "partition_type": "sliding_2", "height": 2.5, "width_a": 2.0, "cols": 2, "rows": 1,
+             "glass_type": "1", "frame_color": "1", "matting": "none"}
+    drawn = build(order)
+    assert "look" not in drawn and drawn.get("kind") != "plan" and build({**order, "plan": None}) == drawn
+
+
+def test_words_of_a_sheet_do_not_reach_the_drawing_computer():
+    assert item({"width": 800}, room="Санузел Анны").plan()["room"] == "" and item({"width": 800}, room="hall").plan()["room"] == "hall"
+
+
+def test_a_very_long_page_is_drawn_smaller_and_the_child_knows_no_passwords(tmp_path, monkeypatch):
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+
+    from src.projects import sheets
+    monkeypatch.setenv("POSTGRES_PASSWORD", "x")
+    page = canvas.Canvas(str(tmp_path / "long.pdf"), pagesize=(1000, 14000))
+    page.drawString(100, 400, "2400")
+    page.save()
+    run, seen = sheets.subprocess.run, []
+    monkeypatch.setattr(sheets.subprocess, "run", lambda *args, **more: seen.append(more["env"]) or run(*args, **more))
+    sheets.pictures(tmp_path / "long.pdf", tmp_path / "out", [1], 2400, True)
+    with Image.open(tmp_path / "out" / "001-1.jpg") as part:
+        assert part.width * part.height < 14_000_000
+    assert "POSTGRES_PASSWORD" not in seen[0]
+
+
+def test_special_glass_costs_only_its_own_part():
+    """One of two equal panes is fluted: half of the surcharge, and the document says so."""
+    pc = PricingCache()
+    half = {"width": 1000, "cols": [40, 440, 40, 440, 40], "rows": [40, 1920, 40]}
+    plain = price_item(item(half, height=2000), pc)
+    mixed = price_item(item({**half, "panes": {"1-2": "4"}}, height=2000), pc)
+    whole = price_item(item(half, height=2000, glass="4"), pc)
+    assert (plain["rate"], mixed["rate"], whole["rate"]) == (130, 140, 150)
+    assert mixed["rates"][1] == ("Рифлёное стекло, 50 % стекла", Decimal("10.00")) and whole["rates"][1][0] == "Рифлёное стекло"
+    frosted = price_item(item({**half, "panes": {"1-1": "matte"}}, height=2000), pc)
+    assert frosted["rate"] == Decimal("133.50")
+    assert price_item(item({**half, "panes": {"1-1": "panel"}}, height=2000), pc)["rate"] == 130
+
+
+def test_no_rate_is_invented_for_more_leaves_than_the_owner_named():
+    many = item(*[{"width": 700, "opens": "slide_left"}] * 8)
+    assert many.opening == "sliding_8"
+    with pytest.raises(ValueError):
+        price_item(many, PricingCache())
+    side = Item(kind="shower", name="Угол", walls=[
+        Wall(tiers=[Tier(height=2000, leaves=[Leaf(width=900)])]),
+        Wall(side="right", tiers=[Tier(height=2000, leaves=[Leaf(width=500, opens="slide_left"), Leaf(width=500), Leaf(width=500)])])])
+    assert side.opening == "sliding_3"
+
+
+def test_chain_has_to_begin_and_end_with_a_profile():
+    for chain in ([800], [40, 760]):
+        assert "должна идти профиль, стекло, профиль" in problems(item({"width": 800, "cols": chain}))[0]
+
+
+def test_handle_of_a_sliding_leaf_stands_on_that_leaf():
+    plan = build({"plan": item({"width": 900, "opens": "slide_left", "handle": "pull"}, {"width": 900, "opens": "slide_left", "handle": "pull"},
+                               {"width": 900, "opens": "slide_left", "handle": "pull"}).plan()})
+    depth = {round((p["a"][1] + p["b"][1]) / 2, 3) for p in plan["parts"] if p["k"] == "rod" and abs(p["a"][2] - p["b"][2]) > 0.2}
+    leaves = {round(p["c"][1], 3) for p in plan["parts"] if p["k"] == "box" and p["m"] == "metal"}
+    assert len(leaves) == 3 and all(round(at + side, 3) in depth for at in leaves for side in (-0.045, 0.045))
+
+
+def test_frosted_door_with_an_insert_stays_frosted_in_the_picture():
+    leaf = {"width": 900, "opens": "swing_left", "cols": [40, 820, 40], "rows": [40, 1000, 40, 300, 40, 940, 40], "panes": {"2-1": "panel"}}
+    parts = build({"plan": item(leaf, height=2400, kind="door", glass="matte").plan()})["parts"]
+    assert sum(p["m"] == "matte" for p in parts) == 2 and sum(p["m"] == "panel" for p in parts) == 1
+    solid = build({"plan": item({"width": 900}, height=2400, kind="door", glass="panel").plan()})["parts"]
+    assert [p["m"] for p in solid].count("panel") == 1 and not any(p["m"].startswith("glass") for p in solid)
+
+
+def test_every_question_is_on_a_page(tmp_path):
+    one = item({"width": 800}, ask=[f"Вопрос {number}: " + "сверить ширину проёма на этом листе и на плане этажа " * 4 for number in range(1, 9)])
+    build_pdf(str(tmp_path / "a.pdf"), "Дом", "Проект", "1 мая 2027", [one], price_project([one], PricingCache()), {}, [], None, None)
+    from src.projects import sheets
+    rows = [row for page in sheets.texts(tmp_path / "a.pdf") for row in page]
+    assert all(any(f"Вопрос {number}" in text and 0 < y < 985 for _, y, text in rows) for number in range(1, 9))
+
+
+def test_corrections_name_the_podium_and_the_casing():
+    from src.projects.talk import difference
+    before = item({"width": 800}, base=100)
+    assert difference(before, item({"width": 800}, base=150, casing="wood")) == ["под стеклом 100 мм → 150 мм", "поменялся наличник"]

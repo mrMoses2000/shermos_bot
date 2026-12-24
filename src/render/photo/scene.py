@@ -74,10 +74,11 @@ def catalog(kind):
     return (JOB.get("materials") or {}).get(f"{kind}_{P['glass' if kind == 'glass' else 'metal']}") or {}
 
 
-def glass():
-    tint = shade("glass", P["glass"], catalog("glass").get("color"))
+def glass(code=None):
+    own, code = code in (None, P["glass"]), code or P["glass"]
+    tint = shade("glass", code, catalog("glass").get("color") if own else None)
     m = material("glass", tint, 0.0, Transmission_Weight=1.0, IOR=1.45)
-    if P["glass"] == "4":  # Vertical flutes, about 18 mm each.
+    if code == "4":  # Vertical flutes, about 18 mm each.
         n, l, p, _ = nodes(m)
         co, sep, mul, wave, bump = (n.new(x) for x in (
             "ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeMath", "ShaderNodeMath", "ShaderNodeBump"))
@@ -98,7 +99,11 @@ def matte():
     return pass_light(m, (0.66, 0.68, 0.675))
 
 
-def metal():
+def metal(code=None):
+    if (code or P["metal"]) == "4" and P["kind"] == "plan":  # Brushed dark bronze, as designers draw it.
+        return material("metal", (0.20, 0.145, 0.10), 0.34, 1.0)
+    if code:
+        return material("metal", shade("frame", code, None), 0.28, 1.0)
     bathroom = P["place"] == "bathroom"
     finish = {"1": (0.36, 0.2), "2": (0.22, 0.0), "3": (0.10 if bathroom else 0.32, 1.0), "4": (0.30, 1.0), "5": (0.20, 1.0)}
     return material("metal", shade("frame", P["metal"], catalog("frame").get("color")), *finish.get(P["metal"], (0.35, 0.3)))
@@ -285,6 +290,20 @@ OAK = Tile((0.52, 0.35, 0.21), (0.30, 0.18, 0.10), (1.9, 0.19), rough=0.36, grou
 STONE = Tile((0.44, 0.43, 0.41), (0.30, 0.29, 0.28), (0.6, 0.6), rough=0.34, veins=0.45)
 MARBLE = Tile((0.79, 0.775, 0.75), (0.50, 0.475, 0.45), (0.6, 1.2), veins=0.55)
 SLATE = Tile((0.30, 0.285, 0.27), (0.17, 0.16, 0.155), (0.6, 1.2), rough=0.28, grout=(0.2, 0.19, 0.18), veins=0.55)
+MARBLE_DARK = Tile((0.055, 0.052, 0.05), (0.30, 0.27, 0.22), (0.9, 2.4), rough=0.14, grout=(0.05, 0.05, 0.05), veins=0.7)
+STONES = {"green": Tile((0.018, 0.062, 0.043), (0.42, 0.52, 0.45), (1.6, 3.2), rough=0.1, grout=(0.02, 0.05, 0.04), veins=0.8),
+          "black": Tile((0.020, 0.018, 0.018), (0.55, 0.43, 0.28), (1.6, 3.2), rough=0.1, grout=(0.02, 0.02, 0.02), veins=0.8),
+          "brown": Tile((0.15, 0.115, 0.08), (0.50, 0.43, 0.33), (1.6, 3.2), rough=0.12, grout=(0.1, 0.08, 0.06), veins=0.8),
+          "white": MARBLE}
+SLATE = STONES.get(P.get("stone"), SLATE)
+FLOOR = MARBLE
+DARK = P.get("look") == "dark"
+if DARK:  # Dark panels, grey and brown marble, wine-coloured chairs.
+    WHITE = material("ceiling", (0.60, 0.565, 0.52), 0.8)
+    PAINT = material("paint", (0.185, 0.152, 0.128), 0.6)
+    WOOD = material("wood", (0.085, 0.056, 0.042), 0.4)
+    FABRIC = material("fabric", (0.13, 0.032, 0.040), 0.9)
+    FLOOR = Tile((0.215, 0.188, 0.172), (0.46, 0.42, 0.385), (1.2, 2.4), rough=0.13, grout=(0.15, 0.13, 0.12), veins=0.7)
 SPOT = glow("spot", (1.0, 0.95, 0.86), 22)
 SKY = glow("sky", (0.86, 0.93, 1.0), 5.5)
 
@@ -306,15 +325,49 @@ def mspan(x0, x1, *rest, **extra):
     return span(a, b, *rest, **extra)
 
 
+def ribbed():
+    """A solid dark insert with diagonal grooves."""
+    m = material("panel", (0.022, 0.021, 0.021), 0.42)
+    n, l, p, _ = nodes(m)
+    co, sep, add, mul, wave, bump = (n.new(x) for x in (
+        "ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeMath", "ShaderNodeMath", "ShaderNodeMath", "ShaderNodeBump"))
+    add.operation, mul.operation, wave.operation = "ADD", "MULTIPLY", "SINE"
+    mul.inputs[1].default_value = 2 * pi / 0.020
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 1.0, 0.004
+    l.new(co.outputs["Object"], sep.inputs[0])
+    l.new(sep.outputs[0], add.inputs[0])
+    l.new(sep.outputs[2], add.inputs[1])
+    l.new(add.outputs[0], mul.inputs[0])
+    l.new(mul.outputs[0], wave.inputs[0])
+    l.new(wave.outputs[0], bump.inputs["Height"])
+    l.new(bump.outputs[0], p.inputs["Normal"])
+    return m
+
+
+MADE = {}
+
+
+def of_part(name):
+    """«glass:3» is a pane of another catalogue glass, «metal:5» another metal, «casing:wood» what stands around."""
+    kind, _, code = name.partition(":")
+    if not code and kind != "panel":
+        return {"glass": GLASS, "matte": MATTE}.get(kind, METAL)
+    if name not in MADE:
+        MADE[name] = (glass(code) if kind == "glass" else ribbed() if kind == "panel" else metal(code) if kind == "metal" else
+                      metal("4") if code == "bronze" else STONES.get(P.get("stone"), FLOOR if DARK else MARBLE_DARK)["y"] if code == "stone" else
+                      material("casing", (0.055, 0.034, 0.024), 0.42))
+    return MADE[name]
+
+
 def partition():
     for part in P["parts"]:
-        mat = {"glass": GLASS, "matte": MATTE}.get(part["m"], METAL)
+        mat = of_part(part["m"])
         if part["k"] == "rod":
             rod(part["a"], part["b"], part["r"], mat)
         else:
             small = min(part["s"])
             # Panes stay flat: a smoothed edge would bend everything seen through the glass.
-            box(part["s"], part["c"], mat, min(0.0012, small * 0.2) if mat is METAL else 0, part["yaw"], part["m"])
+            box(part["s"], part["c"], mat, 0 if part["m"].startswith(("glass", "matte")) else min(0.0012, small * 0.2), part["yaw"], part["m"])
 
 
 def downlights(places, z, energy, mat=SPOT):
@@ -404,10 +457,12 @@ def bathroom():
     closed = P["shape"] == "Прямая" and not P["free_end"]
     three = P["shape"] == "П-образная"
     x0, x1, front = (-0.95 if three else 0.0), W + (1.75 if CORNER else 1.3), -3.2
+    if P["kind"] == "plan":  # Up to three metres high: the camera stands further away.
+        x1, front = W + (3.4 if CORNER else 1.7), -4.6
     tub_end = max(1.7, W) if P["free_end"] and P["on_bath"] else W
     if P["free_end"] and P["on_bath"]:
         x1 = tub_end
-    ceiling = max(2.62, TOP + 0.30)
+    ceiling = max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
     mspan(x0 - 0.3, x1 + 0.3, front, D + 0.1, -0.1, 0, STONE["z"])
     mspan(x0, x1, front, D, ceiling, ceiling + 0.1, WHITE)
     mspan(x0, x1, D, D + 0.1, 0, ceiling, SLATE["y"] if closed or P["free_end"] else MARBLE["y"])
@@ -535,7 +590,97 @@ def meeting(x, y, length):
         box((0.33, 0.008, 0.22), (x + s, y + 0.13, 0.86), BLACK, 0.003)
 
 
+def bath_end():
+    """A fixed screen between the end of a bath and a washstand, both along the left wall."""
+    x1, back, front = 2.6, 2.05, -3.4
+    ceiling = max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
+    span(-0.3, x1 + 0.3, front, back + 0.1, -0.1, 0, STONE["z"])
+    span(0, x1, front, back, ceiling, ceiling + 0.1, WHITE)
+    span(0, x1, back, back + 0.1, 0, ceiling, SLATE["y"] if P.get("stone") else MARBLE["y"])
+    span(-0.1, 0, front, back, 0, ceiling, MARBLE["x"])
+    span(x1, x1 + 0.1, front, back, 0, ceiling, PAINT)
+    span(0, x1, front - 0.1, front, 0, ceiling, PAINT).visible_camera = False
+    x, y, hx, hy = 0.40, (0.0 + back) / 2, 0.42, (back + 0.02) / 2
+    if BASE < 0.3:  # No bath, the screen stands on the floor or on a low podium.
+        span(0, x1, 0.0, back, 0, max(0.004, BASE), STONE["z"])
+    else:
+        span(0, 0.80, 0.02, back, 0, BASE - 0.03, STONE["x"])
+        loft([ring(x, y, BASE - 0.03, hx, hy, 60), ring(x, y, BASE - 0.001, hx, hy, 60), ring(x, y, BASE - 0.001, hx - 0.055, hy - 0.06, 7),
+              ring(x, y, BASE - 0.02, hx - 0.075, hy - 0.08, 6), ring(x, y, BASE - 0.36, hx - 0.17, hy - 0.16, 5),
+              ring(x, y, BASE - 0.43, hx - 0.22, hy - 0.22, 4)], CERAMIC, False, True)
+    shower_set(0.0, 1, 1.0, max(BASE - 0.55, 0.0), METAL)
+    span(0, 0.55, -1.76, -0.02, 0.34, 0.86, WOOD, 0.004)
+    span(0, 0.56, -1.77, -0.02, 0.86, 0.90, MARBLE["z"], 0.003)
+    loft([ring(0.28, -0.9, 0.90, 0.13, 0.20, 3.2), ring(0.28, -0.9, 1.01, 0.17, 0.25, 3.2), ring(0.28, -0.9, 1.0, 0.155, 0.235, 3.2),
+          ring(0.28, -0.9, 0.93, 0.09, 0.14, 3)], CERAMIC, True, True)
+    span(0, 0.012, -1.45, -0.35, 1.15, 2.6, material("mirror", (0.9, 0.9, 0.9), 0.0, 1.0), 0.002)
+    downlights([(1.2, -1.6), (0.4, 1.0), (1.4, 0.6)], ceiling, 45)
+    lamp("AREA", (1.3, -1.0, ceiling - 0.05), 45, (1, 0.96, 0.91), (1.6, 2.4), (0, 0, -1))
+    return (0.72, -0.72), 1.55
+
+
+def corridor():
+    """Pairs of fluted panes along a passage, each with a lit pedestal inside."""
+    length, ceiling = 8.0, TOP + max(0.015, P["gap"] or 0)
+    dark, light = material("mdf", (0.080, 0.058, 0.046), 0.45), glow("led", (1.0, 0.72, 0.42), 9)
+    span(-0.1, W + 0.1, -1.6, length, -0.1, 0, FLOOR["z"])
+    span(-0.1, W + 0.1, -1.6, length, ceiling, ceiling + 0.1, BLACK)
+    span(-0.1, 0, -1.6, length, 0, ceiling, dark)
+    span(W, W + 0.1, -1.6, length, 0, ceiling, dark)
+    span(-0.1, W + 0.1, length - 0.1, length, 0, ceiling, garden())
+    for x in (0.0, W / 2, W):
+        span(x - 0.03, x + 0.03, length - 0.18, length - 0.1, 0, ceiling, BLACK)
+    beams = max(0.0, ceiling - TOP)
+    for k in range(int((length + 1.2) / 0.366)):
+        span(0, W, -1.2 + k * 0.366, -1.18 + k * 0.366, ceiling - beams, ceiling, dark) if beams > 0.03 else None
+    panes = sorted({(part["c"][1], part["c"][0] < W / 2) for part in P["parts"] if part["m"] == "glass"})
+    for (y, left), (other, _) in zip(panes[::2], panes[1::2]):
+        x, middle = (0.17 if left else W - 0.17), (y + other) / 2
+        span(x - 0.125, x + 0.125, middle - 0.125, middle + 0.125, 0, 0.75, MARBLE["y"], 0.003)
+        loft([ring(x, middle, 0.75, 0.05, 0.05, 2), ring(x, middle, 0.92, 0.10, 0.10, 2), ring(x, middle, 1.06, 0.03, 0.03, 2)],
+             material("vase", (0.05, 0.16, 0.06), 0.1), True, True)
+        edge = 0.006 if left else W - 0.006
+        for at in (y + 0.03, other - 0.03):
+            span(edge - 0.004, edge + 0.004, at - 0.006, at + 0.006, 0.05, TOP - 0.05, light)
+        lamp("AREA", (x, middle, TOP - 0.1), 9, (1, 0.8, 0.55), (0.2, 0.2), (0, 0, -1))
+    downlights([(W / 2, y) for y in (0.2, 2.2, 4.4, 6.4)], TOP, 26)
+    lamp("AREA", (W / 2, -1.2, 2.2), 26, (1, 0.94, 0.86), (1.4, 1.2), (0, 1, -0.2))
+
+
+def garden():
+    """Trees out of focus behind a window."""
+    m = glow("garden", (0.3, 0.45, 0.2), 1.5)
+    n, l, p, _ = nodes(m)
+    co, noise, ramp = (n.new(x) for x in ("ShaderNodeTexCoord", "ShaderNodeTexNoise", "ShaderNodeValToRGB"))
+    noise.inputs["Scale"].default_value, noise.inputs["Detail"].default_value, noise.inputs["Roughness"].default_value = 1.2, 4, 0.55
+    e = ramp.color_ramp.elements
+    e[0].position, e[1].position = 0.36, 0.68
+    e[0].color, e[1].color = (0.030, 0.048, 0.028, 1), (0.66, 0.74, 0.68, 1)
+    middle = e.new(0.52)
+    middle.color = (0.135, 0.185, 0.10, 1)
+    l.new(co.outputs["Object"], noise.inputs["Vector"])
+    l.new(noise.outputs[0], ramp.inputs[0])
+    l.new(ramp.outputs[0], p.inputs["Emission Color"])
+    return m
+
+
+def terrace(x0, x1, back, ceiling):
+    """A glazed veranda behind the partition."""
+    a, b, top = x0 + 0.12, x1 - 0.12, ceiling - 0.12
+    span(a, b, back - 0.004, back, 0.06, top, garden())
+    count = max(2, round((b - a) / 1.1))
+    for k in range(count + 1):
+        x = a + (b - a) * k / count
+        span(x - 0.03, x + 0.03, back - 0.06, back, 0.06, top, BLACK, 0.004)
+    for z in (0.06, top):
+        span(a, b, back - 0.06, back, z - 0.03, z + 0.03, BLACK, 0.004)
+    lamp("AREA", ((a + b) / 2, back - 0.10, top / 2), 30 * (b - a), (0.93, 0.98, 0.95), (b - a, top), (0, -1, -0.08))
+    meeting((x0 + x1) / 2, back * 0.55, max(1.4, min(2.6, x1 - x0 - 1.4)))
+
+
 def room():
+    if P["room"] == "screen":
+        return bath_end()
     office = P["place"] == "office"
     straight = P["shape"] == "Прямая"
     beyond = 3.6 if straight else D          # depth of the space behind the glass
@@ -546,12 +691,12 @@ def room():
     gap = P["gap"]
     front, ceiling = -5.4, TOP + (max(0.015, gap) if gap is not None else 0.015 if office else 0.30)
     carpet = material("carpet", (0.10, 0.108, 0.118), 1.0)
-    floor = STONE["z"] if office else OAK["z"]
+    floor = STONE["z"] if office else FLOOR["z"] if P["kind"] == "plan" else OAK["z"]
     mspan(x0 - 0.4, x1 + 0.4, front, beyond + 0.1, -0.1, 0, floor)
     if office:
         mspan(x0, x1 if straight else W, 0.02, beyond, 0, 0.004, carpet)
     mspan(x0, x1, front, beyond, ceiling, ceiling + 0.1, WHITE)
-    accent = PAINT if office else material("accent", (0.21, 0.25, 0.235), 0.9)
+    accent = PAINT if office or DARK else material("accent", (0.21, 0.25, 0.235), 0.9)
     mspan(x0, x1, beyond, beyond + 0.1, 0, ceiling, accent)
     mspan(x0 - 0.1, x0, front, beyond, 0, ceiling, PAINT)
     mspan(x1, x1 + 0.1, front, beyond, 0, ceiling, PAINT).visible_camera = straight
@@ -559,14 +704,20 @@ def room():
     if straight and (gap or not office):  # Finished opening between two rooms.
         for a, b in ((x0, 0.0), (W, x1)):
             span(a, b, -0.09, 0.09, 0, ceiling, PAINT)
-            span(a, b, -0.104, -0.09, 0, 0.08, WHITE, 0.003)
+            span(a, b, -0.104, -0.09, 0, 0.08, PAINT if DARK else WHITE, 0.003)
         span(0, W, -0.09, 0.09, TOP, ceiling, PAINT)
     elif not office and gap is None:
         # The partition reaches a dropped soffit.
         prism(outline(0.09), TOP, ceiling, PAINT, PAINT)
         solid("soffit", [(*p, TOP) for p in outline(0.09)], [tuple(range(len(outline(0.09))))], WHITE)
+    if P["kind"] == "plan" and BASE > 0:  # A threshold under the partition.
+        for (ax, ay), (bx, by) in zip(P["points"], P["points"][1:]):
+            mspan(min(ax, bx) - 0.05 * (ax == bx), max(ax, bx) + 0.05 * (ax == bx), min(ay, by) - 0.05 * (ay == by), max(ay, by) + 0.05 * (ay == by),
+                  0, BASE, FLOOR["z"])
     middle, wide = mx(W / 2), W + 2 * margin if straight else W
-    if P["room"] == "kitchen":
+    if P["room"] == "terrace":
+        terrace(x0, x1, beyond, ceiling)
+    elif P["room"] == "kitchen":
         kitchen(*sorted((mx(0.02), mx(W - 0.06))), beyond) if not straight else kitchen(x0, x1, beyond)
     elif P["room"] == "bedroom":
         window(middle - 0.75, middle + 0.75, beyond, 1.15, min(2.35, ceiling - 0.2))
@@ -591,7 +742,8 @@ def room():
         # Daylight from the near room.
         lamp("AREA", (x0 + 0.05 if FLIP > 0 else mx(x0) - 0.05, -2.6, 1.5), 130, (0.92, 0.96, 1.0), (1.9, 2.0), (FLIP, 0.1, -0.05))
     if straight:
-        return (0.34, -0.94) if W > 1.1 else (0.2, -0.98), 1.45
+        turn = -1 if P.get("hinge") == "right" else 1  # An open leaf is seen from the side of its free edge.
+        return (0.34 * turn, -0.94) if W > 1.1 else (0.2 * turn, -0.98), 1.45
     if SIDE_DOOR:
         return (0.80, -0.60), 1.55
     return ((0.60, -0.80) if CORNER else (0.40, -0.92)), 1.55
@@ -635,7 +787,15 @@ def camera(direction, eye):
 
 
 partition()
-camera(*(bathroom() if P["place"] == "bathroom" else room()))
+if P["room"] == "fins":
+    corridor()
+    data = bpy.data.cameras.new("cam")
+    SCENE.camera = bpy.data.objects.new("cam", data)
+    SCENE.collection.objects.link(SCENE.camera)
+    data.sensor_width, data.lens, data.shift_y = 36, 25, -0.02
+    SCENE.camera.location, SCENE.camera.rotation_euler = (W * 0.56, -1.45, 1.5), (radians(90), 0, radians(3))
+else:
+    camera(*(bathroom() if P["place"] == "bathroom" and P["room"] != "screen" else room()))
 world = bpy.data.worlds.new("w")
 SCENE.world = world
 world.use_nodes = True

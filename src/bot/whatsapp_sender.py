@@ -126,7 +126,11 @@ class WhatsAppSender:
                 raise RuntimeError(f"WhatsApp bridge {path} failed: {data}")
             return data
 
-    async def _waha_send(self, chat_id, text, path: Path | None = None) -> dict:
+    async def send_document(self, chat_id: int | str, path: Path, name: str, caption: str = "") -> dict[str, Any]:
+        """A PDF under a readable name. Larger than a picture, so it gets more time."""
+        return await self._waha_send(chat_id, caption, path, name)
+
+    async def _waha_send(self, chat_id, text, path: Path | None = None, document: str = "") -> dict:
         from src.bot.waha import audience_includes
 
         phone = str(chat_id).split("@", 1)[0].lstrip("+")
@@ -135,11 +139,11 @@ class WhatsAppSender:
         payload = {"session": "default", "chatId": f"{phone}@c.us"}
         endpoint = "sendText"
         if path:
-            endpoint = "sendImage"
+            endpoint = "sendFile" if document else "sendImage"
             payload["caption"] = text
             payload["file"] = {
                 "mimetype": mimetypes.guess_type(path.name)[0] or "image/png",
-                "filename": path.name,
+                "filename": document or path.name,
                 "data": base64.b64encode(await asyncio.to_thread(path.read_bytes)).decode(),
             }
         else:
@@ -147,6 +151,7 @@ class WhatsAppSender:
         async with self._require_session().post(
             f"{settings.waha_url}/api/{endpoint}", json=payload,
             headers={"X-Api-Key": settings.waha_api_key},
+            timeout=aiohttp.ClientTimeout(total=240 if document else 60),
         ) as response:
             if response.status in (400, 413, 415, 422):
                 raise PermanentSendError(response.status, f"WAHA {endpoint}")

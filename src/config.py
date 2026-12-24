@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = ""  # comma-separated; empty = no CORS allowed
 
     inference_url: str = ""
+    # The model for design projects has a container of its own. Empty: the masters have no project mode.
+    project_inference_url: str = ""
+    projects_dir: str = "data/projects"
     waha_url: str = ""
     waha_api_key: str = ""
     waha_phone: str = ""

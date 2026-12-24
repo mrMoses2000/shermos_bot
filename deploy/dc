@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+mkdir -p data/projects  # Docker would create it for root.
 exec docker compose --env-file .env -f deploy/compose.yml "$@"

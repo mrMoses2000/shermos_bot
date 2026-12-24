@@ -13,9 +13,9 @@ logger = setup_logger(__name__)
 AWAY_SECONDS, PAUSE_SECONDS = 60, 2
 
 
-async def ask(name: str, body: dict, seconds: float) -> dict:
-    """``name`` is infer, look or hear. ``seconds`` is the time for one answer."""
-    url = settings.inference_url.rsplit("/", 1)[0] + "/" + name
+async def ask(name: str, body: dict, seconds: float, base: str = "") -> dict:
+    """``name`` is infer, look, hear, usage or read. ``seconds`` is the time for one answer. ``base`` is another container."""
+    url = (base or settings.inference_url).rsplit("/", 1)[0] + "/" + name
     gone = None
     while True:
         try:

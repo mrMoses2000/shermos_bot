@@ -11,6 +11,7 @@ from typing import Any
 from src.config import settings
 from src.db import postgres
 from src.models import Job
+from src.projects.words import STARTS
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -151,7 +152,7 @@ async def enqueue_whatsapp_inbound(pg_pool, redis_client, payload: dict[str, Any
             logger.info("staff_on_client_number_treated_as_client", extra={"phone_e164": phone_e164})
     else:
         bot_type = "manager" if sender_is_staff else "client"
-        if sender_is_staff and staff_mode(text) is None and await redis_client.get_cached(as_client_key(phone_e164)):
+        if sender_is_staff and staff_mode(text) is None and not STARTS.match(text) and await redis_client.get_cached(as_client_key(phone_e164)):
             # This colleague asked to talk to the bot like a client.
             bot_type = "client"
         if not sender_is_staff:
@@ -173,7 +174,7 @@ async def enqueue_whatsapp_inbound(pg_pool, redis_client, payload: dict[str, Any
         chat_id,
         chat_id,
         text,
-        _raw_update(payload),
+        _raw_update({key: value for key, value in payload.items() if key != "document"}),  # It holds the key of a private file.
         channel="whatsapp",
         external_message_id=external_id,
         external_chat_id=external_chat_id,

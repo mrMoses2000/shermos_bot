@@ -7,8 +7,9 @@ x-app: &app
   <<: *common
   image: shermos:local
   env_file: ../.env
-  environment: {PYGLET_HEADLESS: "true", HOME: /tmp, RENDER_PROFILE: catalog, WAHA_SEND_IMAGES: "true"}
-  volumes: ["../data/renders:/app/data/renders", "../data/gallery:/app/data/gallery"]
+  environment: {PYGLET_HEADLESS: "true", HOME: /tmp, RENDER_PROFILE: catalog, WAHA_SEND_IMAGES: "true",
+                PROJECT_INFERENCE_URL: "http://agy-projects:8001/infer"}
+  volumes: ["../data/renders:/app/data/renders", "../data/gallery:/app/data/gallery", "../data/projects:/app/data/projects"]
   init: true
 services:
   db:
@@ -66,12 +67,12 @@ services:
     depends_on:
       api: {condition: service_healthy}
       agy: {condition: service_started}
-  agy:
+  agy: &agy
     <<: *common
     image: shermos:local
     init: true
     working_dir: /tmp
-    environment:
+    environment: &agy-env
       HOME: /home/agent
       PYTHONPATH: /app
       LLM_CLI_COMMAND: /usr/local/bin/agy
@@ -81,6 +82,23 @@ services:
     volumes: ["${HOME}/.local/bin/agy:/usr/local/bin/agy:ro", "../data/agy:/home/agent"]
     networks: [inference]
     mem_limit: 900m
+  # Design projects: hours of reading. Its own containers, and when memory ends they go first, not the clients' bot.
+  projects:
+    <<: *app
+    command: ["python", "-m", "src.projects.worker"]
+    mem_limit: 900m
+    oom_score_adj: 700
+    cpus: 1.5
+    networks: [default, inference]
+    depends_on:
+      api: {condition: service_healthy}
+      agy-projects: {condition: service_started}
+  agy-projects:
+    <<: *agy
+    oom_score_adj: 700
+    environment:
+      <<: *agy-env
+      PROJECT_WORK: "1"
 volumes:
   pg:
   redis:
