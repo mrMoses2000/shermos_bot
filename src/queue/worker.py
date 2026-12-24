@@ -348,20 +348,25 @@ async def _send_render_result(
     caption = "\n".join(lines)
 
     if settings.waha_url:
-        from src.api.portal import order_link
+        from src.api.portal import examples, order_link
 
         link = order_link(order["request_id"])
         question = _quote_question(params or {})
         version = len(order.get("versions") or [])
         picture_soon = bool(settings.waha_send_images and settings.photo_worker_token)
+        try:
+            works = await examples(pg_pool, order["details_json"])
+        except Exception as exc:
+            logger.warning("examples_not_found", extra={"error_type": type(exc).__name__})
+            works = []
+        about = {"picture_soon": picture_soon, "changed": version > 0, "works": bool(works)}
         await send_and_record(
-            pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question, picture_soon, version > 0),
+            pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question, **about),
             idempotency_key=f"quote:{order['request_id']}" + (f":{version}" if version else ""),
         )
         pictures = []
         # The picture in the interior comes from photo_jobs. The works fit every variant of one order, so they go once.
         if settings.waha_send_images and not version:
-            from src.api.portal import examples
             async def send_image(path, caption):
                 try:
                     await sender.send_photo("", job.chat_id, path, caption=caption)
@@ -370,7 +375,6 @@ async def _send_render_result(
                     logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
 
             try:
-                works = await examples(pg_pool, order["details_json"])
                 captions = ["Наша работа: " + (work["title"] or " · ".join(
                     work[k] for k in ("object_type", "shape", "glass_type", "matting") if work[k]) or name).replace("\n", " ")
                     for work in works]
@@ -383,7 +387,7 @@ async def _send_render_result(
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
         # The link opens the order without a login, so it does not go to the model.
         # The captions let the client say «как на второй картинке».
-        return quote_text(name, price, "(ссылка на страницу заказа)", question, picture_soon, version > 0) + (
+        return quote_text(name, price, "(ссылка на страницу заказа)", question, **about) + (
             f"\n[Следом отправлены картинки: {'; '.join(pictures)}]" if pictures else "")
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)

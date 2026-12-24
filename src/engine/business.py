@@ -144,7 +144,7 @@ PICTURE_SOON = "Картинку, как это будет смотреться 
 
 
 def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, picture_soon: bool = False,
-               changed: bool = False) -> str:
+               changed: bool = False, works: bool = True) -> str:
     """The message with a finished calculation: link, sum, what it consists of and one question."""
     details = price.get("details") or {}
     name = name.replace("Стационарная", "Перегородка без двери")
@@ -172,7 +172,8 @@ def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, p
         if details.get("volume_discount"):
             total += f" Скидка за объём {_number(details['volume_discount'])} $ уже учтена."
     soon = f"{PICTURE_SOON}\n\n" if picture_soon else ""
-    opening = "Готово, поменял. Новый расчёт по той же ссылке" if changed else "Готово! Расчёт и похожие работы здесь"
+    opening = "Готово, поменял. Новый расчёт по той же ссылке" if changed else (
+        "Готово! Расчёт и похожие работы здесь" if works else "Готово! Расчёт здесь")
     return f"{opening}: {link}\n\n{size} {total}\n\n{soon}{question}"
 
 

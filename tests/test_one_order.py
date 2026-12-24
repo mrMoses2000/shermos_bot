@@ -52,6 +52,7 @@ async def test_new_glass_and_handle_change_the_same_order(shop):
     await shop.ask("да, посчитайте", change={})
     first = (await shop.orders())[0]
     quote = next(text for text in shop.sent if text.startswith("Готово"))
+    assert quote.startswith("Готово! Расчёт здесь: "), "there are no works of this kind to promise"
     assert "Картинку, как это будет смотреться в интерьере, пришлю" in quote and "3D" not in "".join(shop.sent)
     shop.chat.sender.send_photo.assert_not_awaited()
     assert "Новый расчёт" in (await shop.staff())[-1]

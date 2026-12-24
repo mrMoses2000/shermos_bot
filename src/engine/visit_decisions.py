@@ -248,7 +248,8 @@ async def _audit(conn, visit, action, address=None):
 
 async def _close(conn, visit):
     # After a cancelled visit the quote stays in the dialogue, so «Хочу замер» works again.
-    forget = ["_measurement_id", "_visit_consent"]
+    # The date goes too, or the next quote offers the cancelled time again.
+    forget = ["_measurement_id", "_visit_consent", "measurement_date", "measurement_time"]
     if visit["status"] == "completed":
         forget.append("_rendered_order_id")
     await visit_alerts.resolve(conn, visit["id"])
