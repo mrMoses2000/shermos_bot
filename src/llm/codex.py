@@ -28,6 +28,7 @@ _CONFIG = [
         "shell_tool", "unified_exec", "view_image", "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
         "in_app_browser", "computer_use", "image_generation", "multi_agent", "hooks", "tool_suggest", "goals", "sleep_tool",
         "workspace_dependencies", "shell_snapshot", "skill_mcp_dependency_install", "code_mode_host"))]
+_LIMIT_TRIES = 6  # From our network about every third connection to OpenAI breaks off at once. Codex itself repeats only questions.
 _PICTURES = (".jpg", ".jpeg", ".png", ".webp")
 
 
@@ -125,16 +126,21 @@ async def limits(seconds: float = 30) -> list[dict]:
             process.stdin.write(json.dumps(message).encode() + b"\n")
 
         async def talk() -> list[dict]:
+            tries = 1
             send(id=1, method="initialize", params={"clientInfo": {"name": "shermos", "version": "1"}})
             async for line in process.stdout:
                 message = json.loads(line)
                 if message.get("id") == 1:
                     send(method="initialized")
                     send(id=2, method="account/rateLimits/read")
-                elif message.get("id") == 2:
-                    if "result" not in message:
+                elif message.get("id") == tries + 1:
+                    if "result" in message:
+                        return rows(message["result"])
+                    if tries == _LIMIT_TRIES:
                         raise RuntimeError(f"Codex does not tell its limit: {str(message.get('error'))[:200]}")
-                    return rows(message["result"])
+                    await asyncio.sleep(0.3 * tries)
+                    tries += 1
+                    send(id=tries + 1, method="account/rateLimits/read")
             raise RuntimeError("Codex stopped before it told its limit")
 
         try:

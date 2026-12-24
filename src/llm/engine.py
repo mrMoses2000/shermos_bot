@@ -17,10 +17,11 @@ from src.utils.logger import setup_logger
 logger = setup_logger(__name__)
 CHECK_SECONDS = 15 * 60
 SPENT_PERCENT = 1  # One percent is less than one answer.
+SILENT_SECONDS = 40 * 60  # Several people look at the limits, so a short break of the network is several silent looks.
 
 _codex_answers = False
 _back_at = 0.0  # When the limit of agy is due back, in seconds of the clock.
-_silent = 0  # How many looks in a row Codex did not tell its limits.
+_silent_since = 0.0  # Since when Codex does not tell its limits, in seconds of the clock.
 
 
 def current() -> str:
@@ -86,7 +87,7 @@ def _cannot(name: str, exc: Exception) -> None:
 
 async def check() -> dict:
     """Look at the limits, which is free, and let agy answer again as soon as it can."""
-    global _silent
+    global _silent_since
     from src.llm.executor import agy_limits
 
     async def left(ask) -> list[dict] | None:
@@ -106,8 +107,9 @@ async def check() -> dict:
             switch_to_codex(max(60.0, (back - datetime.now(UTC)).total_seconds()))
     elif ours:
         switch_to_agy()
-    _silent = _silent + 1 if others is None else 0
-    return {"engine": current(), "limits": ours or [], "codex": others or [], "codex_out": _silent >= 3}
+    _silent_since = (_silent_since or time.time()) if others is None else 0.0
+    return {"engine": current(), "limits": ours or [], "codex": others or [],
+            "codex_out": bool(_silent_since) and time.time() - _silent_since >= SILENT_SECONDS}
 
 
 def pause() -> float:

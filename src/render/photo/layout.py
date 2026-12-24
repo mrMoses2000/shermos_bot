@@ -490,7 +490,7 @@ def build_plan(plan: dict, place: str = "room") -> dict:
     a, base, above = width["front"], plan["base"] / 1000, plan["above"]
     top = base + height
     left, right = width.get("left", 0.0), width.get("right", 0.0)
-    fins = plan["kind"] == "fins"
+    fins, front = plan["kind"] == "fins", plan["kind"] == "front"
     if fins:  # Pairs of panes stand across a corridor, in turn on its left and right side.
         walls = [((0.0 if pair % 2 == 0 else CORRIDOR - a, 1.0 + pair * 0.9 + second * 0.366, 0.0), plan["walls"][0])
                  for pair in range(min(6, (plan["count"] + 1) // 2)) for second in range(min(2, plan["count"] - pair * 2))]
@@ -508,7 +508,7 @@ def build_plan(plan: dict, place: str = "room") -> dict:
                 u0, u, opens = u, u + leaf["width"] / 1000, leaf["opens"]
                 if opens.startswith("swing"):
                     way = 1 if opens == "swing_left" else -1
-                    turned = wall.turned(u0 if way > 0 else u, -way * 22)
+                    turned = wall.turned(u0 if way > 0 else u, 0 if front else -way * 22)
                     near, far = sorted((way * 0.003, way * (u - u0 - 0.003)))
                     _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, plan["glass"])
                     _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
@@ -531,11 +531,23 @@ def build_plan(plan: dict, place: str = "room") -> dict:
         "points": [[round(x, 4), round(y, 4)] for x, y in points], "width": CORRIDOR if fins else a,
         "depth": max(left, right) or (0.95 if place == "bathroom" else 0.0), "base": base, "top": top,
         "on_bath": False, "free_end": screen, "gap": None if above is None else above / 1000,
-        "room": "fins" if fins else "screen" if screen else plan.get("room") or place,
+        "room": "fins" if fins else "screen" if screen else "closet" if front else plan.get("room") or place,
+        **({"sections": _sections(plan["walls"][0]["tiers"][-1]["leaves"])} if front else {}),
         "look": plan.get("look") or "", "stone": plan.get("stone") or "",
         "hinge": "right" if [leaf["opens"] for leaf in plan["walls"][0]["tiers"][-1]["leaves"]] == ["swing_right"] else "",
         "glass": "1" if plan["glass"] in ("matte", "panel") else plan["glass"], "metal": plan["frame"],
     }
+
+
+def _sections(leaves: list[dict]) -> list[float]:
+    """Where the sides of a wardrobe stand: one compartment for each pair of leaves."""
+    edges = [0.0]
+    for index, leaf in enumerate(leaves):
+        if index % 2 and index > 0:
+            edges[-1] = round(edges[-1] + leaf["width"] / 1000, 4)
+        else:
+            edges.append(round(edges[-1] + leaf["width"] / 1000, 4))
+    return edges
 
 
 def _fit(leaf: dict, width: float, height: float) -> dict:

@@ -654,6 +654,45 @@ def corridor():
     lamp("AREA", (W / 2, -1.2, 2.2), 26, (1, 0.94, 0.86), (1.4, 1.2), (0, 1, -0.2))
 
 
+def closet(back):
+    """A lit wardrobe behind glass fronts: clothes, shelves and drawers."""
+    wood, light = material("carcass", (0.050, 0.031, 0.021), 0.4), glow("led", (1.0, 0.68, 0.40), 16 if P["glass"] in ("1", "4") else 34)
+    cloth = [material(f"cloth{i}", color, 0.95) for i, color in enumerate((
+        (0.62, 0.58, 0.51), (0.30, 0.23, 0.17), (0.74, 0.72, 0.68), (0.10, 0.10, 0.12), (0.45, 0.36, 0.27), (0.17, 0.20, 0.25)))]
+    if BASE > 0.004:
+        mspan(-1.35, W + 1.35, -0.03, 0.0, 0, BASE, wood)
+    span(0, W, back - 0.02, back, BASE, TOP, wood)
+    for z in (BASE + 0.002, TOP - 0.02):
+        span(0, W, 0.03, back, z, z + 0.018, wood)
+    for number, (a, b) in enumerate(zip(P["sections"], P["sections"][1:])):
+        a, b = sorted((mx(a), mx(b)))
+        for x in (a, b - 0.018):
+            span(x, x + 0.018, 0.03, back, BASE, TOP, wood)
+        low, high = BASE + (0.62 if number % 2 == 0 else 0.10), TOP - 0.42
+        for z in (high, high - 0.36, low):
+            span(a + 0.018, b - 0.018, 0.05, back, z, z + 0.020, wood)
+            span(a + 0.03, b - 0.03, back - 0.05, back - 0.035, z - 0.012, z - 0.004, light)
+        span(a + 0.03, b - 0.03, back - 0.05, back - 0.035, TOP - 0.036, TOP - 0.028, light)
+        for step in range(3 if number % 2 == 0 else 0):  # Drawers.
+            z = BASE + 0.03 + step * 0.195
+            span(a + 0.022, b - 0.022, 0.06, 0.08, z, z + 0.187, wood, 0.003)
+        for k in range(int((b - a - 0.2) / 0.30) + 1):  # Boxes and folded things on the upper shelves.
+            x = a + 0.08 + k * 0.30
+            span(x, x + 0.22, 0.14, 0.42, high + 0.020, high + 0.14 + 0.05 * (k % 2), cloth[(k + number) % 6], 0.012)
+            for fold in range(3):
+                span(x + 0.02, x + 0.21, 0.16, 0.42, high - 0.34 + fold * 0.045, high - 0.30 + fold * 0.045, cloth[(k + fold + 2) % 6], 0.014)
+        rail, middle = high - 0.43, back * 0.54
+        rod((a + 0.018, middle, rail), (b - 0.018, middle, rail), 0.011, METAL)
+        count, long = max(3, int((b - a - 0.24) / 0.085)), min(1.02, rail - low - 0.16)
+        for k in range(count):
+            if k % 6 == 4:
+                continue
+            x, drop = a + 0.13 + k * (b - a - 0.26) / (count - 1), long * (0.94 - 0.13 * ((k * 5 + number) % 3))
+            loft([ring(x, middle, rail - 0.05 - drop, 0.030, 0.225, 2.6), ring(x, middle, rail - 0.05 - drop * 0.5, 0.026, 0.215, 2.6),
+                  ring(x, middle, rail - 0.13, 0.022, 0.205, 2.4), ring(x, middle, rail - 0.05, 0.012, 0.060, 2)],
+                 cloth[(k * 2 + number) % 6], True, True)
+
+
 def garden():
     """Trees out of focus behind a window."""
     m = glow("garden", (0.3, 0.45, 0.2), 1.5)
@@ -690,7 +729,7 @@ def room():
         return bath_end()
     office = P["place"] == "office"
     straight = P["shape"] == "Прямая"
-    beyond = 3.6 if straight else D          # depth of the space behind the glass
+    beyond = 0.62 if P["room"] == "closet" else 3.6 if straight else D          # depth of the space behind the glass
     margin = 0.0 if office and straight else 1.35
     x0 = -margin if straight or P["shape"] == "П-образная" else 0.0
     x1 = W + (margin if straight else 1.9)
@@ -717,12 +756,14 @@ def room():
         # The partition reaches a dropped soffit.
         prism(outline(0.09), TOP, ceiling, PAINT, PAINT)
         solid("soffit", [(*p, TOP) for p in outline(0.09)], [tuple(range(len(outline(0.09))))], WHITE)
-    if P["kind"] == "plan" and BASE > 0:  # A threshold under the partition.
+    if P["kind"] == "plan" and BASE > 0 and P["room"] != "closet":  # A threshold under the partition.
         for (ax, ay), (bx, by) in zip(P["points"], P["points"][1:]):
             mspan(min(ax, bx) - 0.05 * (ax == bx), max(ax, bx) + 0.05 * (ax == bx), min(ay, by) - 0.05 * (ay == by), max(ay, by) + 0.05 * (ay == by),
                   0, BASE, FLOOR["z"])
     middle, wide = mx(W / 2), W + 2 * margin if straight else W
-    if P["room"] == "terrace":
+    if P["room"] == "closet":
+        closet(beyond)
+    elif P["room"] == "terrace":
         terrace(x0, x1, beyond, ceiling)
     elif P["room"] == "kitchen":
         kitchen(*sorted((mx(0.02), mx(W - 0.06))), beyond) if not straight else kitchen(x0, x1, beyond)

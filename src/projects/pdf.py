@@ -164,8 +164,11 @@ def item_page(doc: Document, number_: int, item: Item, line: dict, picture):
         y = doc.text(label, size=8.5, color=INK2, x=side_x, width=side_w, y=y)
         y = doc.text(value, "B", 10, x=side_x, width=side_w, y=y + 1) - 1.7 * mm
     top -= 101 * mm
+    notes = (["* " + item.guess] if item.guess else []) + ([] if item.profile_known else ["Толщина профиля в проекте не указана, на чертеже она условная."]) + item.ask
+    words = sum(len(wrap(note, "R", 9, W - 2 * M)) for note in notes) * 9 * 1.34
+    high = max(78 * mm, min(108 * mm, top - 3 * mm - 14 * mm - words))  # A few lines more are no reason for one more page.
     if picture:
-        doc.picture(picture, M, top, 135 * mm, 108 * mm)
+        doc.picture(picture, M, top, 135 * mm, high)
     y = top + 1 * mm
     y = doc.text("Цена", "B", 12, x=side_x, width=side_w, y=y) - 1 * mm
     rows = [(name, f"{number(rate)} $/м²") for name, rate in line["rates"]]
@@ -183,8 +186,7 @@ def item_page(doc: Document, number_: int, item: Item, line: dict, picture):
     c.setFillColor(TAPE)
     c.rect(side_x, y - 1.6 * mm, side_w, 1.2 * mm, stroke=0, fill=1)
     doc.text(usd(line["total"]) + ("*" if item.guess else ""), "B", 15, x=side_x, width=side_w + 6 * mm, y=y - 2.6 * mm)
-    doc.y = top - 111 * mm
-    notes = (["* " + item.guess] if item.guess else []) + ([] if item.profile_known else ["Толщина профиля в проекте не указана, на чертеже она условная."]) + item.ask
+    doc.y = min(top - high - 3 * mm, y - 12 * mm)
     for note in notes:
         if doc.y - len(wrap(note, "R", 9, W - 2 * M)) * 9 * 1.34 < 14 * mm:
             doc.page()

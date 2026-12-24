@@ -35,7 +35,7 @@ def rows(five_hour, weekly=60, hours=2.0):
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     engine.switch_to_agy()
-    monkeypatch.setattr(engine, "_silent", 0)
+    monkeypatch.setattr(engine, "_silent_since", 0.0)
     monkeypatch.setattr(ask, "_codex_rests_until", 0.0)
     monkeypatch.setattr(settings, "inference_url", "")
     yield
@@ -53,8 +53,10 @@ if "app-server" in sys.argv:
         if message.get("id") == 1:
             print(json.dumps({{"method": "remoteControl/status/changed"}}), flush=True)
             print(json.dumps({{"id": 1, "result": {{}}}}), flush=True)
-        if message.get("id") == 2:
-            print(json.dumps({{"id": 2, "result": {{"rateLimits": {{
+        if 2 <= message.get("id", 0) < 2 + {breaks}:
+            print(json.dumps({{"id": message["id"], "error": {{"message": "error sending request"}}}}), flush=True)
+        elif message.get("id", 0) >= 2:
+            print(json.dumps({{"id": message["id"], "result": {{"rateLimits": {{
                 "primary": {{"usedPercent": {used}, "windowDurationMins": 300, "resetsAt": {back}}},
                 "secondary": {{"usedPercent": 31, "windowDurationMins": 10080, "resetsAt": {back} + 9999}}}}}}}}), flush=True)
 else:
@@ -77,9 +79,9 @@ else:
 def program(monkeypatch, tmp_path):
     import sys
 
-    def make(spent=False, broken=False, used=20, back=None):
+    def make(spent=False, broken=False, used=20, back=None, breaks=0):
         path, seen = tmp_path / "codex", tmp_path / "seen.json"
-        path.write_text(CODEX.format(python=sys.executable, seen=str(seen), spent=spent, broken=broken, used=used,
+        path.write_text(CODEX.format(python=sys.executable, seen=str(seen), spent=spent, broken=broken, used=used, breaks=breaks,
                                      back=back or int(time.time()) + 3600))
         path.chmod(0o755)
         (tmp_path / "auth.json").write_text('{"tokens": {}}')
@@ -121,6 +123,16 @@ async def test_codex_tells_its_limits(program):
     left = await codex.limits()
     assert [(row["name"], row["left"]) for row in left] == [("Five Hour", 80), ("Weekly", 69)]
     assert datetime.fromisoformat(left[0]["resets"]) > datetime.now(UTC)
+
+
+async def test_a_broken_connection_is_not_a_signed_out_codex(program, monkeypatch):
+    waits = AsyncMock()
+    monkeypatch.setattr(codex.asyncio, "sleep", waits)
+    program(breaks=3)
+    assert len(await codex.limits()) == 2 and waits.await_count == 3
+    program(breaks=99)
+    with pytest.raises(RuntimeError, match="error sending request"):
+        await codex.limits()
 
 
 def models(agy, other):
@@ -225,9 +237,12 @@ async def test_owners_learn_that_codex_is_signed_out(two, monkeypatch):
     monkeypatch.setattr(executor, "agy_limits", AsyncMock(return_value=rows(90)))
     silent = AsyncMock(side_effect=RuntimeError("signed out"))
     monkeypatch.setattr(codex, "limits", silent)
-    for expected in (0, 0, 1):  # One silent look may be the network.
+    for _ in range(5):  # Many looks within a minute may be one break of the network.
         await quota.warn_owners(object(), await engine.check())
-        assert told.await_count == expected
+    told.assert_not_awaited()
+    engine._silent_since -= engine.SILENT_SECONDS
+    await quota.warn_owners(object(), await engine.check())
+    told.assert_awaited_once()
     assert "codex login" in told.await_args.args[2]
     silent.side_effect, silent.return_value = None, []  # It answers, but tells of windows that we do not know.
     for _ in range(4):

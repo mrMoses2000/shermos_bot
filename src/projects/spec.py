@@ -5,13 +5,34 @@ The sums must agree with the leaf, so a misread figure shows up before anything 
 """
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 Opens = Literal["fixed", "slide_left", "slide_right", "swing_left", "swing_right"]  # The hinges are on the named side.
 Pane = Literal["1", "2", "3", "4", "matte", "panel"]  # Catalogue glass, frosted glass or a solid insert.
-KINDS = {"loft": "Лофт-перегородка", "shower": "Душевая в профиле", "screen": "Экран у ванны", "door": "Лофт-дверь", "fins": "Стеклянные рёбра"}
+KINDS = {"loft": "Лофт-перегородка", "shower": "Душевая в профиле", "screen": "Экран у ванны", "door": "Лофт-дверь", "fins": "Стеклянные рёбра",
+         "front": "Стеклянный фасад шкафа"}
+
+# Names of fields and values that a model lets slip into its remarks. People read them in the document.
+_SERVICE = {
+    "slide_left": "«сдвигается влево»", "slide_right": "«сдвигается вправо»", "swing_left": "«петли слева»", "swing_right": "«петли справа»",
+    "fixed": "глухая", "none": "нет", "null": "неизвестно", "cols": "деление по ширине", "rows": "деление по высоте", "panes": "ячейки",
+    "leaves": "створки", "tiers": "ярусы", "handle": "ручка", "profile": "профиль", "frame": "профиль", "glass": "стекло", "opens": "открывание",
+    "base": "под стеклом", "above": "до потолка", "casing": "наличник", "matte": "матовое", "panel": "глухая вставка", "plate": "пластина с замком",
+    "pull": "вертикальная ручка", "bar": "длинная штанга", "knob": "кнопка", "towel": "полотенцедержатель", "width": "ширина", "height": "высота",
+}
+_SLIPS = ((re.compile(r"\b(?:cols\s*(?:/|и|,)\s*rows|rows\s*(?:/|и|,)\s*cols)\b(?:\s+(?:пуст\w+|\[\]))?"), "деление на ячейки не указано"),
+          (re.compile(r"\bручк\w+[\s:=—-]+none\b"), "без ручки"),
+          (re.compile(r"[,;]?\s*\bprofile_known\b[\s:=]*(?:true|false)?"), ""),
+          (re.compile(r"\b(" + "|".join(_SERVICE) + r")\b"), lambda found: _SERVICE[found[1]]))
+
+
+def human(text: str) -> str:
+    for slip, words in _SLIPS:
+        text = slip.sub(words, text)
+    return text
 
 
 class Leaf(BaseModel):
@@ -42,7 +63,7 @@ class Wall(BaseModel):
 
 
 class Item(BaseModel):
-    kind: Literal["loft", "shower", "screen", "door", "fins"]
+    kind: Literal["loft", "shower", "screen", "door", "fins", "front"]
     name: str = Field(min_length=2, max_length=90)
     mark: str = Field("", max_length=30)
     where: str = Field("", max_length=120)
@@ -68,6 +89,11 @@ class Item(BaseModel):
     @classmethod
     def _sheets(cls, value):
         return ", ".join(map(str, value)) if isinstance(value, list) else value
+
+    @field_validator("ask", "notes")
+    @classmethod
+    def _remarks(cls, value):
+        return [human(text) for text in value]
 
     @field_validator("room", mode="before")
     @classmethod

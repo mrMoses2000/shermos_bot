@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from src.projects import ask, sheets
-from src.projects.spec import Item
+from src.projects.spec import Item, human
 
 THUMB = 430          # Width of one page on an overview.
 PER_OVERVIEW = 12
@@ -320,7 +320,7 @@ def _dicts(raw) -> list[dict]:
 
 
 def _plain(doubt: dict) -> dict:
-    return {key: doubt[key] for key in ("what", "sheet", "why")}
+    return {**{key: human(str(doubt[key])) for key in ("what", "why")}, "sheet": doubt["sheet"]}
 
 
 def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:

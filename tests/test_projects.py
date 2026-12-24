@@ -220,3 +220,26 @@ def test_right_hinged_leaf_keeps_its_cells_from_left_to_right():
         parts = build_plan(item({**leaf, "opens": way}).plan())["parts"]
         panel, glass = (next(part for part in parts if part["m"] == kind) for kind in ("panel", "glass"))
         assert panel["c"][0] < glass["c"][0] and panel["s"][0] > glass["s"][0], way
+
+
+def test_wardrobe_front_stands_closed_with_a_side_between_the_pairs():
+    leaves = [{"width": width, "opens": way} for width, way in ((530, "swing_left"), (520, "swing_right"), (510, "swing_left"), (540, "swing_right"))]
+    plan = build({"plan": item(*leaves, kind="front", height=2500, base=100, glass="4", frame="4").plan()})
+    assert (plan["room"], plan["sections"], plan["glass"]) == ("closet", [0.0, 1.05, 2.1], "4")
+    assert all(part.get("yaw", 0) == 0 for part in plan["parts"])
+    odd = build({"plan": item(*leaves[:3], kind="front").plan()})
+    assert odd["sections"] == [0.0, 1.05, 1.56]
+    assert "sections" not in build({"plan": item(*leaves).plan()})
+
+
+def test_remarks_are_words_for_people_not_names_of_fields():
+    asked = item({"width": 800}, ask=[
+        "Взяты ручка none и профиль 20.", "Петли не отмечены, взято swing_right. Уточнить.", "Принято 20 мм, cols/rows пустые.", "Ручка knob, above null, марка Base-1"])
+    assert asked.ask == ["Взяты без ручки и профиль 20.", "Петли не отмечены, взято «петли справа». Уточнить.", "Принято 20 мм, деление на ячейки не указано.",
+                         "Ручка кнопка, до потолка неизвестно, марка Base-1"]
+
+
+@pytest.mark.parametrize(("lines", "pages"), ((2, 1), (9, 1), (30, 2)))
+def test_a_few_more_remarks_do_not_begin_a_new_page(lines, pages):
+    one = item({"width": 800}, ask=[f"Вопрос {n}: уточнить размер на замере" for n in range(lines)])
+    assert build_pdf(BytesIO(), "Дом", "", "", [one], price_project([one], PricingCache()), {}, []) == 2 + pages  # The cover and the estimate.
