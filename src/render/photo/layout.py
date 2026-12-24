@@ -422,11 +422,11 @@ def _number(details, *keys, default=0.0):
 CORRIDOR = 1.91  # Width of a passage with glass fins, in metres.
 
 
-def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, way=1, glass=""):
-    """A leaf by its size chains in millimetres: profile, glass, profile … `way` -1 counts from the right."""
+def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, glass=""):
+    """A leaf by its size chains in millimetres: profile, glass, profile …, from the left and from the top."""
     depth, solid = 0.030, leaf.get("panes") or {}
     across, down = [], []
-    for chain, start, step, out in ((leaf["cols"], u0 if way > 0 else u1, way, across), (leaf["rows"], z1, -1, down)):
+    for chain, start, step, out in ((leaf["cols"], u0, 1, across), (leaf["rows"], z1, -1, down)):
         at = start
         for size in chain:
             out.append(sorted((at, at + step * size / 1000)))
@@ -510,10 +510,10 @@ def build_plan(plan: dict, place: str = "room") -> dict:
                     way = 1 if opens == "swing_left" else -1
                     turned = wall.turned(u0 if way > 0 else u, -way * 22)
                     near, far = sorted((way * 0.003, way * (u - u0 - 0.003)))
-                    _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, way, plan["glass"])
+                    _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, plan["glass"])
                     _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
                 else:
-                    _chain_leaf(wall, u0, u, z0, z1, leaf, track * 0.042, 1, plan["glass"])
+                    _chain_leaf(wall, u0, u, z0, z1, leaf, track * 0.042, plan["glass"])
                     if leaf["handle"] != "none":
                         grip = u - 0.02 if opens == "slide_left" else u0 + 0.02
                         _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, track * 0.042)

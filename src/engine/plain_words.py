@@ -38,6 +38,11 @@ def _low(text: str) -> str:
     return text.casefold().replace("ё", "е")
 
 
+def names_time(text: str) -> bool:
+    """«давай в три часа», «завтра утром», «на 15»."""
+    return bool(_WHEN.search(_low(text)))
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", _low(text))
 

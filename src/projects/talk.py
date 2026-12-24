@@ -52,6 +52,17 @@ def _leaves(item: Item) -> list[Leaf]:
     return [leaf for wall in item.walls for tier in wall.tiers for leaf in tier.leaves]
 
 
+def _only(item: Item, field: str, empty: str, places: bool) -> list[str]:
+    """Handles or ways of opening. When leaves came or went, their places do not count, and those without any say nothing."""
+    values = [getattr(leaf, field) for leaf in _leaves(item)]
+    return values if places else sorted({value for value in values if value != empty})
+
+
+def _cells(item: Item) -> list[str]:
+    return [leaf.panes.get(f"{row}-{column}", item.glass) for leaf in _leaves(item)
+            for row in range(1, len(leaf.rows) // 2 + 1) for column in range(1, len(leaf.cols) // 2 + 1)]
+
+
 def difference(before: Item, after: Item) -> list[str]:
     """What has changed, in the words of the estimate."""
     old, new = dict(facts(before)), dict(facts(after))
@@ -60,13 +71,18 @@ def difference(before: Item, after: Item) -> list[str]:
     if not any(line.startswith("размер") for line in out) and (
             [(leaf.width, leaf.cols, leaf.rows) for leaf in _leaves(before)] != [(leaf.width, leaf.cols, leaf.rows) for leaf in _leaves(after)]):
         out.append("переставлены створки или перемычки")
-    if before.opening == after.opening and [leaf.opens for leaf in _leaves(before)] != [leaf.opens for leaf in _leaves(after)]:
+    few, many = len(_leaves(before)), len(_leaves(after))
+    if few != many and before.opening == after.opening:
+        out.append(f"створок и глухих частей {few} → {many}")
+    if [wall.side for wall in before.walls] != [wall.side for wall in after.walls] and len(before.walls) == len(after.walls):
+        out.append("угол теперь " + ("слева" if after.walls[-1].side == "left" else "справа"))
+    if before.opening == after.opening and _only(before, "opens", "fixed", few == many) != _only(after, "opens", "fixed", few == many):
         out.append("поменялась сторона открывания")
-    if [leaf.handle for leaf in _leaves(before)] != [leaf.handle for leaf in _leaves(after)]:
+    if _only(before, "handle", "none", few == many) != _only(after, "handle", "none", few == many):
         out.append("поменялась ручка")
     if before.casing != after.casing:
         out.append("поменялся наличник")
-    if before.shares() != after.shares() and not any(line.startswith(("размер", "стекло", "переставлены")) for line in out):
+    if _cells(before) != _cells(after) and few == many and not any(line.startswith(("размер", "стекло", "переставлены")) for line in out):
         out.append("поменялось стекло в ячейках")
     return out
 
@@ -131,7 +147,7 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     looked, wrong = False, ""
     for _ in range(3):
         answer = await ask.ask(_prompt(project, rules, messages, task, status, looked, wrong, looked or not book), files, "high", 420, anyway)
-        names = [name for name in map(str, answer.get("look") or []) if book and book.has(name)][:MAX_LOOK]
+        names = book.names(answer.get("look"))[:MAX_LOOK] if book else []
         if names and not looked:
             files.update(await book.images(names, 1700, True))
             looked = True

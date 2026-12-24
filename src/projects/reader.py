@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from io import BytesIO
 from pathlib import Path
 
@@ -21,6 +22,8 @@ PER_OVERVIEW = 12
 OVERVIEWS = 14       # Pictures in one question.
 MAX_GROUPS = 16
 NOT_WRITTEN = "Размеры на листе не сошлись, изделие не записано."
+NOT_CONFIRMED = "При проверке не подтвердилось, в смету не вошло."
+MAX_FILES = 26           # A letter for each.
 MAX_SHEETS, MAX_PICTURES = 5, 4
 
 
@@ -34,12 +37,17 @@ class Book:
     def __init__(self, folder: Path, files: list[dict], only: list[str] | None = None):
         """``only`` names the files that have to be read. The letters stay the same for the whole project."""
         self.folder = folder
-        self.files = {chr(ord("a") + index): file for index, file in enumerate(files[:20])}
+        self.files = {chr(ord("a") + index): file for index, file in enumerate(files[:MAX_FILES])}
         self.pages = {letter: json.loads((folder / f"{file['name']}.json").read_text()) for letter, file in self.files.items()}
         self.wanted = [letter for letter, file in self.files.items() if only is None or file["name"] in only]
 
-    def has(self, name: str) -> bool:
-        return name[:1] in self.pages and name[1:].isdigit() and 1 <= int(name[1:]) <= len(self.pages[name[0]])
+    def name(self, raw) -> str:
+        """The exact name of a page that the model wrote as «a55», «A055.jpg» or «a055». Empty: there is no such page."""
+        match = re.fullmatch(r"\W*([a-z])0*(\d{1,3})(?:-[1-4])?(?:\.\w+)?\W*", str(raw or "").lower())
+        return sheet_id(match[1], int(match[2])) if match and 1 <= int(match[2]) <= len(self.pages.get(match[1], ())) else ""
+
+    def names(self, raw) -> list[str]:
+        return list(dict.fromkeys(name for one in (raw if isinstance(raw, list) else [raw]) if (name := self.name(one))))
 
     def numbers(self, name: str) -> list[list]:
         return sheets.numbers(self.pages[name[0]][int(name[1:]) - 1])
@@ -163,33 +171,64 @@ def _doubts(raw) -> list[dict]:
     return [{key: str(one.get(key) or "")[:300] for key in ("what", "sheet", "why")} for one in raw or [] if isinstance(one, dict) and one.get("what")][:12]
 
 
+def _names(one) -> list[str]:
+    """What tells one partition from another: name, mark and place."""
+    return [" ".join(str(one.get(key) or "").casefold().split()) for key in ("name", "mark", "where")] if isinstance(one, dict) else ["?", "", ""]
+
+
+def _missing(before: list[list[str]], after: list[list[str]]) -> list[int]:
+    """Which of the partitions does the next answer not mention? One entry of it stands for one partition only."""
+    rest, free = list(range(len(before))), list(after)
+    for same in (lambda a, b: a == b, lambda a, b: a[1] and a[1:] == b[1:], lambda a, b: a[1] and a[1] == b[1],
+                 lambda a, b: not a[1] and not b[1] and (a[0] == b[0] or a[2] and a[2] == b[2])):
+        for index in list(rest):
+            match = next((other for other in free if same(before[index], other)), None)
+            if match is not None:
+                free.remove(match)
+                rest.remove(index)
+    return rest
+
+
+def _split(raw) -> tuple[list[dict], list[str], list[list[str]]]:
+    """Partitions that can be drawn, what is wrong with the others, and which ones these are."""
+    good, wrong = ask.checked(raw)
+    return [item.model_dump() for item in good], wrong, [_names(one) for one in raw or [] if ask.checked([one])[1]] if wrong else []
+
+
 async def _with_items(prompt: str, files: dict[str, bytes], level: str, anyway: bool) -> dict:
-    """An answer whose partitions can be drawn. One chance to correct the sums."""
+    """An answer whose partitions can be drawn. One chance to correct the sums, and nothing gets lost on the way."""
     answer = await ask.ask(prompt, files, level, 840, anyway)
-    good, wrong = ask.checked(answer.get("items"))
+    (good, wrong, names), doubts = _split(answer.get("items")), _doubts(answer.get("doubts"))
     if wrong:
         again = f"""{prompt}
 
 Ты уже отвечал, ответ в answer.json, но в нём ошибки:
 {chr(10).join(wrong)[:4000]}
-Вернись к листам, исправь и пришли полный ответ заново."""
-        second = await ask.ask(again, {**files, "answer.json": json.dumps(answer, ensure_ascii=False).encode()}, level, 840, anyway)
-        better, still = ask.checked(second.get("items"))
-        if len(better) >= len(good):
-            answer, good, wrong = second, better, still
-    return {"items": [item.model_dump() for item in good], "wrong": wrong, "doubts": _doubts(answer.get("doubts")),
+Вернись к листам, исправь и пришли полный ответ заново, со всеми изделиями."""
+        answer = await ask.ask(again, {**files, "answer.json": json.dumps(answer, ensure_ascii=False).encode()}, level, 840, anyway)
+        better, still, others = _split(answer.get("items"))
+        gone = _missing([_names(item) for item in good] + names, [_names(item) for item in better] + others)
+        good, lost = better + [good[index] for index in gone if index < len(good)], [index - len(good) for index in gone if index >= len(good)]
+        wrong, names = still + [wrong[index] for index in lost], others + [names[index] for index in lost]
+        said = _doubts(answer.get("doubts"))
+        doubts = said + [doubt for doubt in doubts if doubt["what"] not in {one["what"] for one in said}]
+    return {"items": good, "wrong": wrong, "names": names, "doubts": doubts,
             "changes": [str(one)[:200] for one in answer.get("changes") or []][:20]}
 
 
-def _lost(wrong: list[str], second: dict) -> list[str]:
-    """Partitions that did not add up the first time and that the check does not mention. Nothing disappears silently."""
-    seen = [item["mark"] or ask.label(item) for item in second["items"]]
-    return [words for words in wrong if not any(name in words for name in seen)
-            and not any(words.split("): ")[0].split(" (", 1)[-1] in other for other in second["wrong"])]
+def _compare(first: dict, second: dict, sheet: str) -> None:
+    """The check has to say something about every partition of the first look. Nothing disappears silently."""
+    old = first.get("names") or [[words, "", ""] for words in first["wrong"]]
+    for index in _missing([_names(item) for item in first["items"]] + old, [_names(item) for item in second["items"]] + second["names"]):
+        if index < len(first["items"]):
+            second["doubts"].append({"what": ask.label(first["items"][index])[:300], "sheet": sheet, "why": NOT_CONFIRMED})
+        else:
+            second["wrong"].append(first["wrong"][index - len(first["items"])])
+            second["names"].append(old[index - len(first["items"])])
 
 
-async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bool = False, known: list[dict] = ()) -> dict:
-    """``known`` has the partitions of earlier files with their numbers. ``keep(state)`` saves the progress, ``tell(key, text)`` writes to the master once per key."""
+async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bool = False, known=None) -> dict:
+    """``known()`` brings the partitions that are in the project by now, with their numbers. ``keep(state)`` saves the progress, ``tell(key, text)`` writes to the master once per key."""
     found = state.setdefault("found", {})
     for letter in book.wanted:
         pages = book.pages[letter]
@@ -202,8 +241,8 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
             files = await book.overviews(letter, part)
             files["words.txt"] = "\n".join(f"{sheet_id(letter, page)}: {words[page - 1]}" for page in part).encode()
             answer = await ask.ask(_sort_prompt([name for name in files if name.endswith(".jpg")]), files, "high", 840, anyway)
-            found[key] = [{"page": str(one["page"]), **{name: str(one.get(name) or "")[:160] for name in ("kind", "place", "sees")}}
-                          for one in answer.get("pages") or [] if isinstance(one, dict) and book.has(str(one.get("page")))]
+            found[key] = [{"page": page, **{name: str(one.get(name) or "")[:160] for name in ("kind", "place", "sees")}}
+                          for one in answer.get("pages") or [] if isinstance(one, dict) and (page := book.name(one.get("page")))]
             await keep(state)
     pages = [one for part in found.values() for one in part]
     if not pages:
@@ -212,9 +251,9 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
         answer = await ask.ask(_group_prompt(), {"found.json": json.dumps(pages, ensure_ascii=False).encode()}, "high", 600, anyway)
         state["groups"] = [
             {"place": str(one.get("place") or "")[:120], "look_for": str(one.get("look_for") or "")[:200], "sheets": names[:MAX_SHEETS],
-             "pictures": [name for name in map(str, one.get("pictures") or []) if book.has(name)][:MAX_PICTURES]}
+             "pictures": book.names(one.get("pictures"))[:MAX_PICTURES]}
             for one in (answer.get("groups") or [])[:MAX_GROUPS]
-            if isinstance(one, dict) and (names := [name for name in map(str, one.get("sheets") or []) if book.has(name)])]
+            if isinstance(one, dict) and (names := book.names(one.get("sheets")))]
         if not state["groups"]:
             raise ValueError("No groups")
         state["read"] = {}
@@ -234,7 +273,7 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
         if first["items"] or first["doubts"] or first["wrong"]:
             files["items.json"] = json.dumps({"items": first["items"], "doubts": first["doubts"], "not_written": first["wrong"]}, ensure_ascii=False).encode()
             done["second"] = await _with_items(_check_prompt(group, rules), files, "xhigh", anyway)
-            done["second"]["wrong"] += _lost(first["wrong"], done["second"])
+            _compare(first, done["second"], group["sheets"][0])
         else:
             done["second"] = first
         printed = {value for name in group["sheets"] for _, _, value in book.numbers(name)}
@@ -246,25 +285,38 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
     doubts = [{"what": words, "sheet": state["groups"][int(index)]["sheets"][0], "why": NOT_WRITTEN}
               for index, done in state["read"].items() for words in done["second"]["wrong"]]
     doubts += [doubt for done in state["read"].values() for doubt in done["second"]["doubts"]]
-    if len(items) + len(doubts) < 2 and not (items and known):
-        return {"items": items, "doubts": doubts, "title": "", "twins": {}}
     if "merged" not in state:
+        # Only now: in the hours of reading the master may have added or removed something.
+        known = await known() if known else []
+        state["known"] = [entry["number"] for entry in known]
+        if len(items) + len(doubts) < 2 and not (items and known):
+            return {"items": items, "doubts": doubts, "title": "", "twins": {}}
         everything = {"items": [{"id": number, **item} for number, item in enumerate(items, 1)], "doubts": doubts}
         files = {"all.json": json.dumps(everything, ensure_ascii=False).encode()}
         if known:
             files["already.json"] = json.dumps([{"number": entry["number"], **entry["item"]} for entry in known], ensure_ascii=False).encode()
-        state["merged"] = await ask.ask(_merge_prompt(bool(known)), files, "high", 600, anyway)
+        answer = await ask.ask(_merge_prompt(bool(known)), files, "high", 600, anyway)
+        merge(items, doubts, answer)  # An answer that cannot be used is not kept, the next attempt asks again.
+        state["merged"] = answer
         await keep(state)
     return merge(items, doubts, state["merged"])
+
+
+def _numbers(raw) -> list[int]:
+    return [one for one in (raw if isinstance(raw, list) else [raw]) if isinstance(one, int) and not isinstance(one, bool)]
+
+
+def _dicts(raw) -> list[dict]:
+    return [one for one in (raw if isinstance(raw, list) else [raw]) if isinstance(one, dict)]
 
 
 def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
     """The model names the doubles, the code removes them. Nothing disappears without being named."""
     left = {number: dict(item) for number, item in enumerate(items, 1)}
-    twins = {one["id"]: one["already"] for one in answer.get("twins") or [] if isinstance(one, dict)
-             and isinstance(one.get("id"), int) and isinstance(one.get("already"), int)}
-    for one in answer.get("same") or []:
-        keep, drop = one.get("keep"), [number for number in one.get("drop") or [] if number in left and number != one.get("keep")]
+    twins = {one["id"]: one["already"] for one in _dicts(answer.get("twins")) if _numbers(one.get("id")) and _numbers(one.get("already"))}
+    for one in _dicts(answer.get("same")):
+        keep = next(iter(_numbers(one.get("keep"))), None)
+        drop = [number for number in _numbers(one.get("drop")) if number in left and number != keep]
         if keep not in left:
             continue
         for number in drop:
@@ -275,7 +327,7 @@ def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
             left[keep]["sheets"] = ", ".join(dict.fromkeys(names))[:120]
         if drop and one.get("ask"):
             left[keep]["ask"] = [*left[keep]["ask"], str(one["ask"])[:200]][:6]
-    order = [number for number in dict.fromkeys(answer.get("order") or []) if number in left]
+    order = [number for number in dict.fromkeys(_numbers(answer.get("order"))) if number in left]
     order += [number for number in left if number not in order]
     stay = answer.get("doubts")
     return {"items": [left[number] for number in order], "twins": {index: twins[number] for index, number in enumerate(order) if number in twins}, "title": str(answer.get("title") or "")[:80],

@@ -112,8 +112,73 @@ async def test_short_yes_after_a_notice_about_a_visit_is_asked_again(master):
     assert "про проект или про замер" in master.said()[-1]
     assert not await store.has_task(master.pool, 1, "talk")
     assert not await master.write("про замер") and master.job.text == "да"  # The first answer goes the usual way.
+    await postgres.insert_outbound_event(master.pool, STAFF, "Хорошо", bot_type="manager", channel="whatsapp", idempotency_key="project:1:y")
     assert await master.write("да")  # Now the last message is ours.
     assert await store.has_task(master.pool, 1, "talk")
+
+
+NOTICE = "Клиент просит замер. Ответьте здесь «подтверждаю» или назовите другое время"
+
+
+async def _notice(master, text=NOTICE, key="new_measurement:7:996700000004"):
+    from src.db import postgres
+    await postgres.insert_outbound_event(master.pool, STAFF, text, bot_type="manager", channel="whatsapp", idempotency_key=key)
+
+
+@pytest.mark.parametrize("text", [
+    "принимаю", "беру", "давай на 15", "давайте к 15", "давай в три часа", "в три не могу", "давай в пятницу после обеда", "после обеда", "после 18",
+    "давай в субботу", "нет, я на выезде", "не возьму", "давай в пятнадцать ноль ноль", "да, приеду", "завтра в 3", "отказываюсь", "хорошо", "нет"])
+async def test_answer_to_a_client_is_never_taken_for_a_correction(master, text):
+    """Also when the project has written something of its own after the notice."""
+    from src.db import postgres
+    await master.write("тест визуализации")
+    await postgres.mark_update_received(master.pool, 9001)
+    await postgres.insert_inbound_event(master.pool, 9001, STAFF, STAFF, "тест визуализации", {}, channel="whatsapp")
+    await _notice(master)
+    await _notice(master, "Нашёл 3 изделия", "project:1:found:5")
+    taken = await master.write(text)
+    assert not taken or "про проект или про замер" in master.said()[-1]
+    assert not await store.has_task(master.pool, 1, "talk")
+
+
+@pytest.mark.parametrize("text", ["у второй бронзовый профиль", "раздели в 3 секции", "давай в 4 полотна", "убери пятую", "пришли PDF", "сделай темнее"])
+async def test_correction_after_a_notice_stays_in_the_project(master, text):
+    await master.write("тест визуализации")
+    await _notice(master)
+    assert await master.write(text) and await store.has_task(master.pool, 1, "talk")
+
+
+@pytest.mark.parametrize("answer,project", [("проект", True), ("второе", False), ("про выезд к клиенту", False), ("да, приеду", False), ("первое", True)])
+async def test_answer_to_our_question_goes_where_he_says(master, answer, project):
+    await master.write("тест визуализации")
+    await _notice(master)
+    assert await master.write("хорошо") and "про проект или про замер" in master.said()[-1]
+    assert await master.write(answer) is project
+    assert await store.has_task(master.pool, 1, "talk") is project
+
+
+async def test_answer_to_our_own_message_belongs_to_the_project(master):
+    await master.write("тест визуализации")
+    await _notice(master, "Готово. Картинка ниже", "project:1:talk:3")
+    await _notice(master)
+    assert await master.write("давай в 2 ряда и по замеру ширина 2950", reply_to="Готово. Картинка ниже")
+    assert await store.has_task(master.pool, 1, "talk")
+
+
+async def test_file_of_another_house_does_not_slip_into_the_old_project(master):
+    project = await store.start(master.pool, STAFF)
+    await store.save_items(master.pool, project["id"], [{"number": 1, "item": DOOR}], 2)
+    await store.leave(master.pool, project["id"])
+    document = {"path": "/x", "key": "", "size": 1, "sha256": "", "title": "Другой дом.pdf"}
+    await master.write(msg_type="document", document=document)
+    await master.write("тест визуализации")
+    assert "к нему или это другой дом" in master.said()[-1] and not await store.has_task(master.pool, 1, "fetch")
+    assert await master.write("да") and "к нему или это другой дом" in master.said()[-1]
+    await master.write("новый проект")
+    assert "Другой дом.pdf" in master.said()[-1]
+    fresh = await store.open_project(master.pool, STAFF)
+    assert fresh["id"] != project["id"] and not await store.has_task(master.pool, project["id"], "fetch")
+    assert await store.has_task(master.pool, fresh["id"], "fetch")
 
 
 @pytest.mark.parametrize("text", ["подтверждаю", "давай в 15:00", "Да, смогу", "не успею", "отклоняю", "давай в 16", "подтверди замер", "я клиент"])
@@ -171,7 +236,7 @@ async def test_second_file_during_a_pause_gets_its_own_reading(master, monkeypat
     for number in (1, 2):
         await store.add_task(master.pool, project["id"], "fetch", {"key": str(number), "document": {"title": f"{number}.pdf"}})
         assert await store.add_task(master.pool, project["id"], "fetch", {"key": str(number), "document": {}}) is None
-        await worker.once(master.pool, master.sender, True)
+        await worker.once(master.pool, master.sender, False)
         await worker.once(master.pool, master.sender, True)
     files = [row["files"] for row in await master.pool.fetch("SELECT state->'files' AS files FROM project_tasks WHERE kind='read' ORDER BY id")]
     assert len(files) == 2 and len(files[0]) == len(files[1]) == 1 and files[0] != files[1]
@@ -355,8 +420,17 @@ async def test_a_sheet_cannot_make_a_rule_and_the_file_key_does_not_stay(master,
 
     monkeypatch.setattr(inbox, "fetch", fetch)
     await store.add_task(master.pool, 1, "fetch", {"key": "7", "document": {"title": "Дом.pdf", "key": "secret"}})
-    await worker.once(master.pool, master.sender, True)
+    await worker.once(master.pool, master.sender, False)
     assert await master.pool.fetchval("SELECT payload FROM project_tasks WHERE kind='fetch'") == {"key": "7"}
+
+    async def refused(_document, target):
+        raise ValueError("too big")
+
+    monkeypatch.setattr(inbox, "fetch", refused)
+    await store.add_task(master.pool, 1, "fetch", {"key": "8", "document": {"title": "Большой.pdf", "key": "secret"}})
+    await worker.once(master.pool, master.sender, False)
+    assert "больше 150 МБ" in master.said()[-1]
+    assert await master.pool.fetchval("SELECT count(*) FROM project_tasks WHERE payload ? 'document'") == 0
 
 
 async def test_second_file_does_not_count_a_partition_twice(master, monkeypatch, pdf_file):
@@ -400,3 +474,92 @@ async def test_partition_with_wrong_sums_becomes_a_question(master, monkeypatch,
     assert "П-2" in json.loads(fake.await_args_list[4].args[1]["items.json"])["not_written"][0]
     doubts = (await store.open_project(master.pool, STAFF))["doubts"]
     assert len(doubts) == 1 and "П-2" in doubts[0]["what"] and "не записано" in doubts[0]["why"]
+
+
+def other(**changes):
+    return {**json.loads(json.dumps(DOOR)), **changes}
+
+
+def broken(**changes):
+    item = other(**changes)
+    item["walls"][0]["tiers"][0]["leaves"][0]["cols"] = [50, 700, 50]
+    return item
+
+
+@pytest.mark.parametrize("second,kept,wrong", [
+    ([other(mark="П-1"), other(mark="П-2")], ["П-1", "П-2"], ["П-3"]),                    # The wrong one was left out.
+    ([other(mark="П-1"), other(mark="П-3")], ["П-1", "П-3", "П-2"], []),                  # It was corrected, but a good one was left out.
+    ([other(mark="П-1"), other(mark="П-2"), other(mark="П-3")], ["П-1", "П-2", "П-3"], []),
+    ([], ["П-1", "П-2"], ["П-3"])])
+async def test_corrected_answer_loses_no_partition(monkeypatch, second, kept, wrong):
+    answers(monkeypatch, {"items": [other(mark="П-1"), other(mark="П-2"), broken(mark="П-3")]}, {"items": second})
+    result = await reader._with_items("?", {}, "high", False)
+    assert [item["mark"] for item in result["items"]] == kept
+    assert [mark for mark in ("П-1", "П-2", "П-3") if any(mark in line for line in result["wrong"])] == wrong == [name[1].upper() for name in result["names"]]
+
+
+@pytest.mark.parametrize("lost,returned", [
+    (("П-12", "зал"), [("П-1", "зал")]), (("Д-2", "зал"), [("2", "зал")]), (("П-2", "спальня"), [("П-2", "зал")])])
+def test_similar_marks_do_not_hide_a_lost_partition(lost, returned):
+    present = [{**DOOR, "mark": mark, "where": where} for mark, where in returned]
+    first = {"items": present, "wrong": ["Изделие 2: сумма"], "names": [["лофт-дверь, 1 створка", lost[0].casefold(), lost[1]]]}
+    second = {"items": present, "wrong": [], "names": [], "doubts": []}
+    reader._compare(first, second, "a001")
+    assert second["wrong"] == ["Изделие 2: сумма"] and second["doubts"] == []
+
+
+def test_partition_that_the_check_dropped_becomes_a_question():
+    second = {"items": [], "wrong": [], "names": [], "doubts": []}
+    reader._compare({"items": [DOOR], "wrong": []}, second, "a001")
+    assert "П-2" in second["doubts"][0]["what"] and second["doubts"][0]["why"] == reader.NOT_CONFIRMED
+
+
+def test_clumsy_answer_about_doubles_is_understood():
+    one, two = Item.model_validate(DOOR).model_dump(), Item.model_validate(SHOWER).model_dump()
+    result = reader.merge([one, two], [], {"same": {"keep": 1, "drop": 2}, "order": [{"id": 1}, 1], "twins": [[1, 2]], "doubts": None})
+    assert [item["mark"] for item in result["items"]] == ["П-2"]
+    assert len(reader.merge([one, two], [], {"same": [[1, 2], {"keep": None}], "order": 7})["items"]) == 2
+
+
+def test_page_names_are_understood_as_the_model_writes_them():
+    book = object.__new__(reader.Book)
+    book.pages = {"a": ["x"] * 60}
+    assert [book.name(raw) for raw in ("a55", "a055.jpg", "A055-2.jpg", "a061", "b001", None, 5, "лист 5")] == ["a055"] * 3 + [""] * 5
+    assert book.names("a7") == ["a007"]
+
+
+async def test_words_during_the_reading_do_not_change_the_sheets(master, monkeypatch):
+    """«Убери вторую» is about the list, not about the next file. The caption of a file is about its sheets."""
+    project = await store.start(master.pool, STAFF)
+    fetched = await store.add_task(master.pool, project["id"], "fetch", {"caption": "профиль везде бронзовый"})
+    task = {"id": await store.add_task(master.pool, project["id"], "read"), "state": {"files": [f"{fetched}.pdf"]}}
+    await store.say(master.pool, project["id"], "master", "двери не смотри")
+    assert await worker._wishes(master.pool, task, project) == ["профиль везде бронзовый", "двери не смотри"]
+    await store.say(master.pool, project["id"], "master", "убери вторую")
+    assert await worker._wishes(master.pool, task, {**project, "items": [{}]}) == ["профиль везде бронзовый", "двери не смотри"]
+
+
+def test_partition_added_in_words_during_the_reading_is_suspected():
+    new = worker._suspect(json.loads(json.dumps(DOOR)), 8, [{"number": 3, "item": SHOWER}, {"number": 5, "item": DOOR}])
+    assert "Похоже на №5" in new["ask"][-1] and "убери №8" in new["ask"][-1]
+    assert worker._suspect(DOOR, 8, [{"number": 3, "item": SHOWER}]) == DOOR
+
+
+async def test_every_pause_is_told_and_the_status_names_it(master, monkeypatch):
+    project = await store.start(master.pool, STAFF)
+    task = await store.add_task(master.pool, project["id"], "read", {})
+    await store.keep_state(master.pool, task, {"told_limit": True, "limit_at": "21:25"})
+    assert "продолжу сам около 21:25" in await worker._status(master.pool, project)
+    assert await store.go_on_anyway(master.pool, project["id"])
+    assert "просматриваю страницы" in await worker._status(master.pool, project)
+    await store.add_task(master.pool, project["id"], "fetch", {})
+    assert "открываю присланный файл" in await worker._status(master.pool, project)
+
+
+async def test_picture_that_never_comes_is_named(master, monkeypatch):
+    project = await store.start(master.pool, STAFF)
+    await store.save_items(master.pool, project["id"], [{"number": 1, "item": DOOR}], 2)
+    await store.add_task(master.pool, project["id"], "show", {"numbers": [1]})
+    monkeypatch.setattr(worker, "PATIENCE", 0)
+    await worker.once(master.pool, master.sender, False)
+    assert "Картинки №1 всё ещё нет" in master.said()[-1]

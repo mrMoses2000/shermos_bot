@@ -9,6 +9,7 @@ from src.engine.pricing_cache import PricingCache
 from src.projects.estimate import price_item, price_project
 from src.projects.pdf import build as build_pdf
 from src.projects.spec import Item, Leaf, Tier, Wall, problems
+from src.projects.talk import difference
 from src.render.photo.layout import _tracks, build
 
 
@@ -196,3 +197,26 @@ def test_corrections_name_the_podium_and_the_casing():
     from src.projects.talk import difference
     before = item({"width": 800}, base=100)
     assert difference(before, item({"width": 800}, base=150, casing="wood")) == ["под стеклом 100 мм → 150 мм", "поменялся наличник"]
+
+
+def test_changes_name_only_what_changed():
+    def door(*leaves, **more):
+        return item(*leaves, **more)
+
+    plain = {"width": 600}
+    assert not any("ручка" in line or "сторона" in line for line in difference(
+        door({"width": 600, "opens": "swing_left"}), door({"width": 600, "opens": "swing_left"}, plain)))
+    assert any("сторона" in line for line in difference(door({"width": 600, "opens": "swing_left"}), door({"width": 600, "opens": "swing_right"})))
+    left = door({"width": 600, "cols": [20, 270, 20, 270, 20], "rows": [20, 2360, 20], "panes": {"1-1": "3"}})
+    right = door({"width": 600, "cols": [20, 270, 20, 270, 20], "rows": [20, 2360, 20], "panes": {"1-2": "3"}})
+    assert difference(left, right) == ["поменялось стекло в ячейках"]
+
+
+def test_right_hinged_leaf_keeps_its_cells_from_left_to_right():
+    """The insert is on the left in the drawing, so it has to be on the left in the picture."""
+    from src.render.photo.layout import build_plan
+    leaf = {"width": 1000, "cols": [50, 600, 20, 280, 50], "rows": [50, 2300, 50], "panes": {"1-1": "panel"}}
+    for way in ("swing_left", "swing_right", "fixed"):
+        parts = build_plan(item({**leaf, "opens": way}).plan())["parts"]
+        panel, glass = (next(part for part in parts if part["m"] == kind) for kind in ("panel", "glass"))
+        assert panel["c"][0] < glass["c"][0] and panel["s"][0] > glass["s"][0], way

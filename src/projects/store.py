@@ -47,7 +47,7 @@ async def start(pool, chat_id: int) -> dict:
 async def close(pool, project_id: int) -> None:
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("UPDATE projects SET status='closed', updated_at=now() WHERE id=$1", project_id)
-        await conn.execute("""UPDATE project_tasks SET status='done', error='closed', updated_at=now()
+        await conn.execute("""UPDATE project_tasks SET status='done', error='closed', payload=payload - 'document', updated_at=now()
                               WHERE project_id=$1 AND status='pending'""", project_id)
 
 
@@ -58,7 +58,7 @@ async def leave(pool, project_id: int) -> None:
 async def go_on_anyway(pool, project_id: int) -> bool:
     """The master decided to spend the reserve that is kept for clients."""
     return bool(await pool.fetchval("""
-        WITH freed AS (UPDATE project_tasks SET payload = payload || '{"anyway": true}', run_after=now(), updated_at=now()
+        WITH freed AS (UPDATE project_tasks SET payload = payload || '{"anyway": true}', state = state - 'told_limit', run_after=now(), updated_at=now()
                        WHERE project_id=$1 AND status='pending' AND state ? 'told_limit' RETURNING id)
         SELECT count(*) > 0 FROM freed""", project_id))
 
@@ -104,9 +104,9 @@ async def take_task(pool, long: bool) -> dict | None:
     row = await pool.fetchrow("""
         UPDATE project_tasks SET status='running', attempts=attempts+1, updated_at=now()
         WHERE id = (SELECT t.id FROM project_tasks t WHERE t.run_after <= now() AND t.status='pending'
-                      AND (t.kind IN ('fetch', 'read')) = $1
+                      AND (t.kind = 'read') = $1
                       AND NOT EXISTS (SELECT FROM project_tasks o WHERE o.project_id=t.project_id AND o.status='running'
-                                      AND (o.kind IN ('fetch', 'read')) = $1)
+                                      AND (o.kind = 'read') = $1)
                       -- Corrections are applied in the order in which they were written.
                       AND NOT (t.kind='talk' AND EXISTS (SELECT FROM project_tasks o WHERE o.project_id=t.project_id AND o.kind='talk'
                                                          AND o.id < t.id AND o.status IN ('pending', 'running')))
@@ -127,7 +127,8 @@ async def went_on(pool, task_id: int, state: dict) -> bool:
 
 
 async def finish(pool, task_id: int, error: str | None = None) -> None:
-    await pool.execute("UPDATE project_tasks SET status=$2, error=$3, updated_at=now() WHERE id=$1",
+    # The address and the key of a file open it for anybody, so they do not stay, whatever became of the file.
+    await pool.execute("UPDATE project_tasks SET status=$2, error=$3, payload=payload - 'document', updated_at=now() WHERE id=$1",
                        task_id, "failed" if error else "done", (error or "")[:500] or None)
 
 
@@ -139,7 +140,7 @@ async def later(pool, task_id: int, seconds: float, counted: bool = False) -> No
 async def recover(pool, long: bool) -> None:
     """A lane runs one task at a time. At its start and after a failure of the lane itself nothing in it is running."""
     await pool.execute("""UPDATE project_tasks SET status='pending', updated_at=now()
-                          WHERE status='running' AND (kind IN ('fetch', 'read')) = $1""", long)
+                          WHERE status='running' AND (kind = 'read') = $1""", long)
 
 
 async def save_items(pool, project_id: int, items: list[dict], next_number: int, doubts: list | None = None) -> None:

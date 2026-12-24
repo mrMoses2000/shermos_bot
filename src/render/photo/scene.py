@@ -592,7 +592,10 @@ def meeting(x, y, length):
 
 def bath_end():
     """A fixed screen between the end of a bath and a washstand, both along the left wall."""
-    x1, back, front = 2.6, 2.05, -3.4
+    view = (0.72 * FLIP, -0.72), 1.55  # This room is never mirrored, and camera() turns the direction by FLIP.
+    camera(*view)
+    # A large screen moves the viewer back, so the room grows with it. Otherwise he looks at the other side of a wall.
+    x1, back, front = max(2.6, SCENE.camera.location.x + 0.35), 2.05, min(-3.4, SCENE.camera.location.y - 0.35)
     ceiling = max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
     span(-0.3, x1 + 0.3, front, back + 0.1, -0.1, 0, STONE["z"])
     span(0, x1, front, back, ceiling, ceiling + 0.1, WHITE)
@@ -616,12 +619,12 @@ def bath_end():
     span(0, 0.012, -1.45, -0.35, 1.15, 2.6, material("mirror", (0.9, 0.9, 0.9), 0.0, 1.0), 0.002)
     downlights([(1.2, -1.6), (0.4, 1.0), (1.4, 0.6)], ceiling, 45)
     lamp("AREA", (1.3, -1.0, ceiling - 0.05), 45, (1, 0.96, 0.91), (1.6, 2.4), (0, 0, -1))
-    return (0.72, -0.72), 1.55
+    return view
 
 
 def corridor():
     """Pairs of fluted panes along a passage, each with a lit pedestal inside."""
-    length, ceiling = 8.0, TOP + max(0.015, P["gap"] or 0)
+    length, ceiling = 8.0, max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
     dark, light = material("mdf", (0.080, 0.058, 0.046), 0.45), glow("led", (1.0, 0.72, 0.42), 9)
     span(-0.1, W + 0.1, -1.6, length, -0.1, 0, FLOOR["z"])
     span(-0.1, W + 0.1, -1.6, length, ceiling, ceiling + 0.1, BLACK)
@@ -634,8 +637,11 @@ def corridor():
     for k in range(int((length + 1.2) / 0.366)):
         span(0, W, -1.2 + k * 0.366, -1.18 + k * 0.366, ceiling - beams, ceiling, dark) if beams > 0.03 else None
     panes = sorted({(part["c"][1], part["c"][0] < W / 2) for part in P["parts"] if part["m"] == "glass"})
+    deep = max(part["s"][0] for part in P["parts"] if part["m"] == "glass") + 0.04
     for (y, left), (other, _) in zip(panes[::2], panes[1::2]):
         x, middle = (0.17 if left else W - 0.17), (y + other) / 2
+        if BASE > 0.004:  # The panes stand on a low podium.
+            span(0 if left else W - deep, deep if left else W, y - 0.03, other + 0.03, 0, BASE, MARBLE["y"], 0.003)
         span(x - 0.125, x + 0.125, middle - 0.125, middle + 0.125, 0, 0.75, MARBLE["y"], 0.003)
         loft([ring(x, middle, 0.75, 0.05, 0.05, 2), ring(x, middle, 0.92, 0.10, 0.10, 2), ring(x, middle, 1.06, 0.03, 0.03, 2)],
              material("vase", (0.05, 0.16, 0.06), 0.1), True, True)
