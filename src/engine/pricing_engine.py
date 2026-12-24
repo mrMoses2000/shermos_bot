@@ -50,6 +50,7 @@ def calculate_price(
     door_width: float | None = None,
     matting_style: str | None = None,
     services: dict[str, int] | None = None,
+    door_leaves: int = 1,
 ) -> dict[str, Any]:
     pc = cache or pricing_cache
     params = {"place": place, "system": system, "shape": shape, "partition_type": partition_type,
@@ -76,7 +77,8 @@ def calculate_price(
         pattern_price = area * pc.get_addon_price("complex_pattern")
 
     # The extra rates are named "with hardware", so their handle is already paid for.
-    handle_price = pc.get_addon_price("handle") if add_handle and not family else 0.0
+    # A handle is priced per piece, and a door of two leaves needs two.
+    handle_price = pc.get_addon_price("handle") * door_leaves if add_handle and not family else 0.0
 
     subtotal = base_price + glass_price + matting_price + pattern_price
 

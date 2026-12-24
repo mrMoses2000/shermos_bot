@@ -1,7 +1,7 @@
 """Owner settings and a rate snapshot for each new estimate."""
 from decimal import Decimal, ROUND_HALF_UP
 
-from src.render.photo.layout import product
+from src.render.photo.layout import door_leaves, product
 
 
 async def get_policy(pool):
@@ -23,6 +23,11 @@ _NAMES = {"fixed": "Стационарная", "swing": "Перегородка 
 
 def product_name(details: dict) -> str:
     """What the client and the master call this product."""
+    name = _name(details)
+    return name.replace("распашной", "двустворчатой распашной") if door_leaves(details) == 2 else name
+
+
+def _name(details: dict) -> str:
     place, system = product(details)
     kind = str(details.get("partition_type") or "")
     name = _NAMES.get(kind, "Перегородка")
@@ -60,10 +65,14 @@ def door_place(details: dict) -> str:
         return ""
     wall = _WALLS.get(details.get("door_wall")) if details.get("shape") in ("Г-образная", "П-образная") else None
     parts = [wall] if wall else []
-    if details.get("door_section"):
-        parts.append(f"{details['door_section']}-я створка слева, если смотреть снаружи")
+    if number := details.get("door_section"):
+        both = door_leaves(details) == 2
+        parts.append(f"{number}-я и {int(number) + 1}-я створки слева, если смотреть снаружи" if both
+                     else f"{number}-я створка слева, если смотреть снаружи")
     if details.get("door_width"):
         parts.append(f"ширина {_number(details['door_width'])} м")
+    if details.get("door_full_height"):
+        parts.append("до потолка")
     return ", ".join(parts)
 
 
@@ -95,8 +104,9 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
     if wanted.get("matting") and _matting(wanted) != _matting(details) and (
             wanted["matting"] != details.get("matting") or wanted.get("matting_style")):
         found.append(_matting(wanted))
-    if wanted.get("partition_type") and wanted["partition_type"] != details.get("partition_type"):
-        found.append(product_name({**details, "partition_type": wanted["partition_type"]}).lower())
+    door = {**details, **{key: wanted[key] for key in ("partition_type", "door_leaves") if wanted.get(key)}}
+    if (door.get("partition_type"), door_leaves(door)) != (details.get("partition_type"), door_leaves(details)):
+        found.append(product_name(door).lower())
     for key, label in (("width_a", "ширина"), ("width_b", "боковая стена"), ("width_c", "вторая боковая стена"),
                        ("height", "высота")):
         try:
@@ -104,7 +114,7 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
                 found.append(f"{label} {_number(wanted[key])} м")
         except (TypeError, ValueError):
             continue
-    named = {key: wanted[key] for key in ("door_wall", "door_section") if wanted.get(key)}
+    named = {key: wanted[key] for key in ("door_wall", "door_section", "door_full_height") if wanted.get(key)}
     place = door_place({**details, **named})
     if named and place != door_place(details):
         found.append(f"дверь {place}")

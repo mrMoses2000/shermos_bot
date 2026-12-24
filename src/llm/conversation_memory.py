@@ -41,6 +41,8 @@ _FACT_KEYS = (
     "matting_style",
     "door_width",
     "pane_width",
+    "door_leaves",
+    "door_full_height",
     "shape",
     "shape_side",
     "height",

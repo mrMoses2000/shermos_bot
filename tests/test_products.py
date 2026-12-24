@@ -282,3 +282,80 @@ def test_drawn_picture_waits_for_the_site(monkeypatch):
     with pytest.raises(HTTPError):
         worker["deliver"]("PUT", "a/1", b"png", pause=0)
     assert len(answers) == 1
+
+
+def _leaves(plan):
+    """Hinged leaves as (left edge, right edge, top), closed."""
+    straight = {0.0, 90.0, -90.0, 180.0}
+    return [p for p in plan["parts"] if p["m"] == "glass" and p["yaw"] not in straight]
+
+
+LOFT = {"shape": "Прямая", "partition_type": "swing", "height": 2.5, "width_a": 1.5, "rows": 2, "cols": 4, "add_handle": True}
+
+
+def test_door_of_two_leaves_opens_from_the_middle():
+    """24 December: a client asked four times for two hinged leaves up to the ceiling."""
+    left, right = _leaves(build(details("room", **LOFT, door_leaves=2, door_full_height=True)))
+    assert left["yaw"] == -right["yaw"] < 0  # Hinges on the outer edges, both leaves open towards the viewer.
+    assert left["s"] == right["s"] and left["c"][1] == right["c"][1] < 0
+    assert left["c"][0] + right["c"][0] == pytest.approx(1.5)
+    assert left["c"][2] + left["s"][2] / 2 > 2.4
+    # One vertical and one horizontal bar on each leaf.
+    turned = [p for p in build(details("room", **LOFT, door_leaves=2))["parts"] if p.get("yaw") == left["yaw"] and p["m"] == "metal"]
+    assert sum(p["s"][0] == 0.018 for p in turned) == 1 and sum(p["s"][2] == 0.018 for p in turned) == 1
+
+
+@pytest.mark.parametrize("place,system,more,top", [
+    ("room", "framed", {}, 2.1), ("room", "framed", {"door_full_height": True}, 2.7),
+    ("office", "frameless", {}, 2.25), ("office", "frameless", {"door_full_height": "да"}, 2.7),
+])
+@pytest.mark.parametrize("count", [1, 2])
+def test_door_reaches_the_ceiling_only_when_asked(place, system, more, top, count):
+    order = details(place, system=system, shape="Прямая", partition_type="swing", width_a=4, height=2.7,
+                    rows=1, cols=4, door_leaves=count, **more)
+    plan = build(order)
+    leaves = _leaves(plan)
+    assert len(leaves) == count
+    assert all(top - 0.08 < p["c"][2] + p["s"][2] / 2 <= top for p in leaves)
+    above = [p for p in plan["parts"] if p["m"] == "glass" and p["c"][2] - p["s"][2] / 2 > 2.0]
+    assert bool(above) is (top < 2.7)
+
+
+def test_double_door_takes_the_named_panes_or_the_middle():
+    order = details("office", **OFFICE, door_leaves=2, door_section=2, pane_width=1, door_wall="front")
+    left, right = _leaves(build(order))
+    assert (left["c"][0] + right["c"][0]) / 2 == pytest.approx(2.0) and left["s"][0] == pytest.approx(0.99)
+    assert door_place(order) == "на передней стене, 2-я и 3-я створки слева, если смотреть снаружи"
+    # «Посередине» comes from the model as the second pane.
+    for system, width, named in (("frameless", 4, {}), ("frameless", 2.6, {"door_section": 2}), ("framed", 2.6, {"cols": 4, "door_section": 2})):
+        left, right = _leaves(build(details("office", system=system, shape="Прямая", partition_type="swing", width_a=width,
+                                            door_leaves=2, **named)))
+        assert left["c"][0] + right["c"][0] == pytest.approx(width)
+    side = _leaves(build(details("office", **OFFICE, door_leaves=2, door_wall="left")))
+    assert len(side) == 2
+
+
+def test_shower_may_have_two_hinged_leaves():
+    for width, panes in ((1.4, 0), (2.4, 2)):
+        plan = build(details(**{**SHOWERS["swing"], "width_a": width}, door_leaves=2))
+        assert len(_leaves(plan)) == 2
+        assert sum(p["m"] == "glass" for p in plan["parts"]) == 2 + panes
+    assert "door_full_height" not in details(**SHOWERS["swing"], door_full_height=True)
+    # A cut corner and a sliding partition have no second hinged leaf.
+    for kind in ("pentagon", "niche"):
+        assert "door_leaves" not in details(**SHOWERS[kind], door_leaves=2)
+
+
+def test_double_door_is_named_priced_and_kept():
+    for name in ("распашная 2 створки", "swing_2"):
+        assert (details("room", **{**LOFT, "partition_type": name})["partition_type"], details("room", **{**LOFT, "partition_type": name})["door_leaves"]) == ("swing", 2)
+    assert details("room", **{**LOFT, "partition_type": "раздвижная 2 створки"})["partition_type"] == "sliding_2"
+    one, two = details("room", **LOFT, door_leaves=1, door_full_height=False), details("room", **LOFT, door_leaves="2", door_full_height="true", door_width=0.75)
+    assert not {"door_leaves", "door_full_height"} & one.keys() and one == details("room", **LOFT)
+    assert two["door_width"] == 1.5 and normalize_render_params(two) == two
+    assert RenderPartitionAction(**two).door_leaves == 2
+    assert product_name(two) == "Перегородка с двустворчатой распашной дверью" and "до потолка" in door_place(two)
+    assert "двустворчатой" in difference(one, {}, two, {}) and "до потолка" in difference(one, {}, two, {})
+    wishes = changed_wishes({"details_json": one}, {"door_leaves": 2, "door_full_height": True}, {})
+    assert "двустворчатой" in wishes and "до потолка" in wishes
+    assert price_args(two)["door_leaves"] == 2 and price_args(one)["door_leaves"] == 1

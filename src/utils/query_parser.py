@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from src.render.photo.layout import LEAVES, product
+from src.render.photo.layout import LEAVES, door_leaves, product
 
 SHAPE_ALIASES = {
     "прямая": "Прямая",
@@ -94,6 +94,10 @@ PARTITION_TYPE_ALIASES = {
     "дверь на петлях": "swing",
     "swing": "swing",
 }
+
+# «Распашная, 2 створки» is one hinged door of two leaves, not a sliding partition.
+DOUBLE_SWING = {"swing_2", "swing2", "распашная 2", "распашная 2 створки", "распашная двустворчатая", "двустворчатая",
+                "двустворчатая распашная", "две распашные створки"}
 
 MATTING_ALIASES = {
     "нет": "none",
@@ -205,7 +209,20 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     if "shape_side" in normalized:
         normalized["shape_side"] = normalize_shape_side(normalized.get("shape_side"))
     normalized["handle_position"] = normalize_handle_position(normalized.get("handle_position"))
+    if str(normalized.get("partition_type") or "").strip().lower() in DOUBLE_SWING:
+        normalized["partition_type"] = "swing"
+        normalized["door_leaves"] = 2
     normalized["partition_type"] = normalize_partition_type(normalized.get("partition_type"))
+    if str(normalized.get("door_leaves") or "").strip().lower() in ("2", "2.0", "две", "двустворчатая"):
+        normalized["door_leaves"] = 2
+    # One leaf and the usual height are not written down, so old orders stay equal to the new ones.
+    if door_leaves(normalized) == 1:
+        normalized.pop("door_leaves", None)
+    tall = str(normalized.get("door_full_height") or "").strip().lower() in ("true", "1", "yes", "да", "до потолка")
+    if tall and normalized["partition_type"] == "swing" and product(normalized)[0] != "bathroom":
+        normalized["door_full_height"] = True
+    else:
+        normalized.pop("door_full_height", None)
     normalized["matting"] = normalize_matting(normalized.get("matting"))
     if "handle_wall" in normalized:
         normalized["handle_wall"] = normalize_wall(normalized.get("handle_wall"))
@@ -228,6 +245,10 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
             width = width / 1000 if width >= 400 else width / 100 if width >= 40 else width
             # An impossible width is left to the usual proportions, the master measures the opening anyway.
             normalized[key] = width if 0.4 <= width <= widest else None
+    if normalized.get("door_leaves") == 2 and normalized.get("door_width"):
+        # The width is that of the whole door. Less than a metre can only be the width of one leaf.
+        width = normalized["door_width"]
+        normalized["door_width"] = None if width < 0.5 else width * 2 if width < 1 else width
     if "door_section" in normalized:
         try:
             normalized["door_section"] = int(normalized["door_section"]) or None

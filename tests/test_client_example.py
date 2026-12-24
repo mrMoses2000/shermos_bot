@@ -274,3 +274,14 @@ def test_place_of_the_door_on_the_photo_becomes_the_place_in_the_order():
     for other in ({"opening": "sliding_2"}, {"place": "bathroom"}):
         assert "door_" not in told(door_wall="main", door_leaf=2, **other)
     assert look.parse('{"subject":"partition","opening":"swing","door_wall":"unknown","door_leaf":"unknown"}').door_leaf is None
+
+
+def test_two_leaves_and_a_tall_door_are_read_from_the_photo():
+    def told(**seen):
+        return look.describe(look.Seen(**{"subject": "partition", "place": "room", "shape": "straight", "opening": "swing", **seen}))
+
+    text = told(door_leaves=2, door_top="full")
+    assert "две створки" in text and "door_leaves=2" in text and "door_full_height=true" in text
+    assert "door_" not in told(door_leaves=1, door_top="transom")
+    assert "door_leaves=2" in told(place="bathroom", door_leaves=2) and "door_full_height" not in told(place="bathroom", door_top="full")
+    assert "door_" not in told(opening="sliding_2", door_leaves=2, door_top="full")

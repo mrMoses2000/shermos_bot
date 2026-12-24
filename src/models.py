@@ -46,6 +46,8 @@ class RenderPartitionAction(BaseModel):
     corner_entry: bool = False
     door_width: Optional[float] = None
     pane_width: Optional[float] = None
+    door_leaves: Optional[Union[int, str]] = None
+    door_full_height: Optional[Union[bool, str]] = None
     complex_pattern: bool = False
     rows: int = 1
     cols: int = 2

@@ -20,6 +20,13 @@ def product(details: dict) -> tuple[str, str]:
     return place, "frameless" if place == "bathroom" or details.get("shape") == PENTAGON else system
 
 
+def door_leaves(details: dict) -> int:
+    """How many hinged leaves the door has. A cut corner and a bath screen have room for one."""
+    double = (str(details.get("door_leaves") or 1) == "2" and details.get("partition_type") == "swing"
+              and details.get("shape") != PENTAGON and not details.get("on_bath"))
+    return 2 if double else 1
+
+
 def draws_from_layout(details: dict) -> bool:
     """The older catalogue renderer knows framed walls and straight sliding leaves. The rest is drawn from here."""
     kind, shape = details.get("partition_type") or "", details.get("shape")
@@ -172,36 +179,48 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, corner=None, meets=Fal
             _knob(wall, grip, z0 + min(1.02, (z1 - z0) * 0.5), n)
 
 
-def _hinge(wall, u, z, both):
-    wall.box("metal", u - (0.055 if both else 0.012), u + 0.055, z - 0.045, z + 0.045, 0, 0.030)
+def _hung(wall, u, door, leaves, angle):
+    """Every hinged leaf as (its own frame, direction from the hinge, width). Two leaves hang on the outer edges."""
+    hung = [(wall.turned(u, -angle), 1, door / leaves)]
+    if leaves == 2:
+        hung.append((wall.turned(u + door, angle), -1, door / leaves))
+    return hung
 
 
-def _swing(wall, z0, z1, zones, at_wall, handle, door=None, angle=24.0, tie=True):
-    """Fixed pane plus one hinged door. The door hangs on the wall when there is no fixed pane."""
+def _swing(wall, z0, z1, zones, at_wall, handle, door=None, angle=24.0, tie=True, leaves=1):
+    """Hinged door beside a fixed pane, a door of two leaves between two panes. It hangs on the wall without them."""
     length = wall.length
-    door = door or (length if length <= 0.85 else min(0.70, max(0.60, length * 0.55)))
-    start = length - door
-    if start > 0.08:
-        _fixed_pane(wall, 0, start, z0, z1, zones, (at_wall[0], False))
+    if leaves == 2:
+        door = door or (length if length <= 1.70 else 1.40)
+        start = after = (length - door) / 2
     else:
-        start, door = 0.0, length
+        door = door or (length if length <= 0.85 else min(0.70, max(0.60, length * 0.55)))
+        start, after = length - door, 0.0
+    if start <= (0.15 if leaves == 2 else 0.08):
+        start, after, door = 0.0, 0.0, length
+    if start:
+        _fixed_pane(wall, 0, start, z0, z1, zones, (at_wall[0], False))
+    if after:
+        _fixed_pane(wall, length - after, length, z0, z1, zones, (False, at_wall[1]))
     # Hinges sit on the fixed glass (or on the wall), the grip is at the far edge.
-    leaf = wall.turned(start, -angle)
-    leaf.glass(0.004, door - 0.006, z0 + 0.010, z1 - 0.004, zones)
-    for u, side in ((0.004, 1), (door - 0.006, -1)):
-        leaf.box("metal", u, u + side * 0.011, z0 + 0.010, z1 - 0.004, 0, 0.014)
-    leaf.box("metal", 0.004, door - 0.006, z0 + 0.004, z0 + 0.016, 0, 0.012)
-    for z in (z0 + 0.26, z1 - 0.26):
-        _hinge(leaf, 0.0, z, False)
-        if start > 0.08:
-            wall.box("metal", start - 0.055, start, z - 0.045, z + 0.045, 0, 0.030)
-    wall.box("metal", start, length, z0 - 0.012, z0 + 0.002, 0, 0.020)
+    for leaf, way, width in _hung(wall, start, door, leaves, angle):
+        near, far = way * 0.004, way * (width - 0.006)
+        leaf.glass(near, far, z0 + 0.010, z1 - 0.004, zones)
+        for u, side in ((near, way), (far, -way)):
+            leaf.box("metal", u, u + side * 0.011, z0 + 0.010, z1 - 0.004, 0, 0.014)
+        leaf.box("metal", near, far, z0 + 0.004, z0 + 0.016, 0, 0.012)
+        for z in (z0 + 0.26, z1 - 0.26):
+            leaf.box("metal", way * -0.012, way * 0.055, z - 0.045, z + 0.045, 0, 0.030)
+            if start:
+                u = start if way > 0 else start + door
+                wall.box("metal", u - way * 0.055, u, z - 0.045, z + 0.045, 0, 0.030)
+        if handle and leaves == 2:
+            _knob(leaf, way * (width - 0.065), z0 + min(1.02, (z1 - z0) * 0.5), 0)
+        elif handle:
+            _towel_handle(leaf, width - 0.075, -1, z0 + min(0.90, (z1 - z0) * 0.45), 0)
+    wall.box("metal", start, start + door, z0 - 0.012, z0 + 0.002, 0, 0.020)
     if tie:
         wall.box("metal", 0, length, z1, z1 + 0.018, 0, 0.018)
-    if handle == "tall":
-        _pull(leaf, door - 0.07, 0.62, min(1.52, z1 - 0.3), 0, 0.0125, 0.055)
-    elif handle:
-        _towel_handle(leaf, door - 0.075, -1, z0 + min(0.90, (z1 - z0) * 0.45), 0)
 
 
 def _framed_leaf(wall, u0, u1, z0, z1, rows, cols, zones, n=0.0, stile=0.032, depth=0.026, bar=0.018):
@@ -218,22 +237,27 @@ def _framed_leaf(wall, u0, u1, z0, z1, rows, cols, zones, n=0.0, stile=0.032, de
         wall.box("metal", u - bar / 2, u + bar / 2, z0 + stile, z1 - stile, n, depth * 0.8)
 
 
-def _door_width(length, asked, alone):
-    """The ordered width, or 0.9 m. A door takes the whole opening when no useful pane is left beside it."""
-    door = asked or (length if length < alone else 0.90)
-    return door if length - door >= 0.25 else length
+def _door_width(length, asked, alone, leaves=1):
+    """The ordered width, or 0.9 m, 1.6 m for two leaves. A door takes the whole opening when no useful pane is left."""
+    usual, alone, rest = (1.60, 2.05, 0.40) if leaves == 2 else (0.90, alone, 0.25)
+    door = asked or (length if length < alone else usual)
+    return door if length - door >= rest else length
 
 
-def _line_up(length, door, section, pane, usual=1.25):
+def _line_up(length, door, section, pane, usual=1.25, leaves=1):
     """Fixed panes before the door, after the door, and the width of one. `section` is the door's number from the left."""
     glazed = length - door
     if glazed < 0.01:
         return 0, 0, 0.0
     count = max(1, round(glazed / pane)) if pane else ceil(glazed / usual - 1e-9)
+    if leaves == 2 and section != 1 and not pane:
+        count += count % 2  # A double door usually stands in the middle, with a pane on each side.
     if door and section:
         if not pane:
             count = max(count, min(section - 1, int(glazed / 0.4)))
         before = min(section - 1, count)
+    elif leaves == 2:
+        before = (count + 1) // 2
     else:
         # The door stands after the first panes, not in the corner, when the wall is long enough.
         before = count if count < 3 else count - 1
@@ -241,7 +265,7 @@ def _line_up(length, door, section, pane, usual=1.25):
 
 
 def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(), position=None, door=0, section=0,
-            angle=28):
+            angle=28, doors=1, full=False):
     length = wall.length
     if kind == "fixed":
         _framed_leaf(wall, 0, length, 0, z1, rows, cols, zones)
@@ -256,21 +280,33 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
                 _pull(wall, grip, 0.96, 1.18, 0.006, 0.007, 0.050)
         return
     if kind == "swing":
-        door = _door_width(length, door, 1.25)
-        top = z1 if z1 <= 2.45 else 2.10
+        door = _door_width(length, door, 1.25, doors)
+        top = z1 if full or z1 <= 2.45 else 2.10
         side, after = length - door, 0
-        if section and side:
-            before, after, step = _line_up(length, door, section, (length - door) / (cols - 1) if cols > 1 else 0, 0.95)
+        # Bars are counted across the whole wall, so without panes beside the door all of them are in its leaves.
+        bars = 1 if side else max(1, round(cols / doors))
+        if side and (section or doors == 2):
+            before, after, step = _line_up(length, door, section, (length - door) / (cols - doors) if cols > doors else 0,
+                                           0.95, doors)
             side = before * step
         for start, end, panes in ((0, side, before if after else round(side / 0.95)), (side + door, length, after)):
             if end - start > 0.01:
                 _framed_leaf(wall, start, end, 0, z1, rows, max(1, panes), zones)
         if top < z1:
             _framed_leaf(wall, side, side + door, top, z1, 1, 1, zones)
-        leaf = wall.turned(side, -angle)
-        _framed_leaf(leaf, 0.004, door - 0.004, 0.008, top - 0.004, rows, 1, zones, stile=0.045)
-        if handle:
-            _pull(leaf, door - 0.024, 0.98, 1.16, 0, 0.007, 0.05)
+        # Where no pane is beside or above the door, its own frame holds it.
+        jambs = [0.022 if edge < 0.01 else 0.0 for edge in (side, length - side - door)]
+        head = 0.022 if top == z1 else 0.0
+        for start, end in ((side, side + jambs[0]), (side + door - jambs[1], side + door)):
+            if end > start:
+                wall.box("metal", start, end, 0, top, 0, 0.05)
+        if head:
+            wall.box("metal", side, side + door, top - head, top, 0, 0.05)
+        for leaf, way, width in _hung(wall, side + jambs[0], door - sum(jambs), doors, angle):
+            near, far = sorted((way * 0.004, way * (width - 0.004)))
+            _framed_leaf(leaf, near, far, 0.008, top - head - 0.004, rows, bars, zones, stile=0.045)
+            if handle:
+                _pull(leaf, way * (width - 0.024), 0.98, 1.16, 0, 0.007, 0.05)
         return
     leaves = LEAVES[kind] if corner is None else 2
     overlap, head = 0.032, 0.075
@@ -294,29 +330,31 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
         start = end - (0.0 if leaves == 4 and index == 1 else overlap)
 
 
-def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32):
+def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=False):
     length = wall.length
     if kind == "swing":
-        # «Каждая створка метровая»: the door is one of these panes.
-        door = _door_width(length, door or (pane if 0.6 <= pane <= 1.2 else 0), 1.3)
+        # «Каждая створка метровая»: the door is one of these panes, or two of them.
+        door = _door_width(length, door or (pane * doors if 0.6 <= pane <= 1.2 else 0), 1.3, doors)
     else:
-        door = 0
-    top = z1 if z1 <= 2.4 else 2.25
-    before, after, step = _line_up(length, door, section, pane)
+        door, doors = 0, 1
+    full = full or z1 <= 2.4
+    top = z1 - 0.034 if full else 2.25  # A door up to the ceiling ends under the upper profile.
+    before, after, step = _line_up(length, door, section, pane, leaves=doors)
     u = 0.0
     for index in range(before + after + (1 if door else 0)):
         if door and index == before:
-            if top < z1:
+            if not full:
                 wall.glass(u + 0.002, u + door - 0.002, top + 0.004, z1 - 0.01, zones)
-            leaf = wall.turned(u, -angle)
-            leaf.glass(0.004, door - 0.006, 0.012, top, zones)
-            for z0, z in ((0.012, 0.075), (top - 0.063, top)):
-                leaf.box("metal", 0.0, 0.165, z0, z, 0, 0.030)
-            leaf.box("metal", door - 0.17, door - 0.006, 0.012, 0.075, 0, 0.030)
-            if top < z1:
-                wall.box("metal", u, u + 0.165, top + 0.004, top + 0.060, 0, 0.030)
-            if handle:
-                _pull(leaf, door - 0.085, 0.60, 1.55, 0, 0.0125, 0.055)
+            for leaf, way, width in _hung(wall, u, door, doors, angle):
+                leaf.glass(way * 0.004, way * (width - 0.006), 0.012, top, zones)
+                for z0, z in ((0.012, 0.075), (top - 0.063, top)):
+                    leaf.box("metal", 0.0, way * 0.165, z0, z, 0, 0.030)
+                leaf.box("metal", way * (width - 0.17), way * (width - 0.006), 0.012, 0.075, 0, 0.030)
+                if not full:
+                    hinge = u if way > 0 else u + door
+                    wall.box("metal", hinge, hinge + way * 0.165, top + 0.004, top + 0.060, 0, 0.030)
+                if handle:
+                    _pull(leaf, way * (width - 0.085), 0.60, 1.55, 0, 0.0125, 0.055)
             # The floor profile stops at the opening: a glass door has no threshold.
             for start, end in ((0, u), (u + door, length)):
                 if end > start:
@@ -408,6 +446,8 @@ def build(details: dict) -> dict:
     section, pane = int(_number(details, "door_section")), _number(details, "pane_width")
     # A half-open door in the left wall would show the viewer its edge only.
     wide_open = {"angle": 60} if main < front else {}
+    doors = door_leaves(details)
+    look = {**wide_open, "doors": doors, "full": bool(details.get("door_full_height"))}
     free_end = shape == "Прямая" and place == "bathroom" and (kind == "fixed" or (on_bath and kind == "swing" and a < 1.3))
     corner_entry = bool(details.get("corner_entry")) and shape == "Г-образная" and kind.startswith("sliding")
 
@@ -426,17 +466,18 @@ def build(details: dict) -> dict:
             place_of_grip = int(asked[0]) if asked and 1 < cols >= int(asked[0]) else 0
             _framed(wall, top, zones, kind if opens else "fixed", rows, cols, handle, corner if corner_entry else None,
                     [int(k) for k in asked] if opens else (), details.get("handle_position"), _number(details, "door_width"),
-                    section or place_of_grip, **wide_open)  # The handle is on the door.
+                    section or (place_of_grip if doors == 1 else 0), **look)  # The handle is on the door.
         elif place != "bathroom" and not (opens and kind.startswith("sliding")):
             _frameless_office(wall, top, zones, kind if opens else "fixed", handle, at_wall, _number(details, "door_width"),
-                              section, pane, **wide_open)
+                              section, pane, **look)
         elif not opens or kind == "fixed":
             _fixed_pane(wall, 0, wall.length, base, top, zones, at_wall)
             if shape != "Прямая" and not kind.startswith("sliding"):
                 wall.box("metal", 0, wall.length, top, top + 0.018, 0, 0.018)
         elif kind == "swing":
             door = wall.length if shape == PENTAGON else _number(details, "door_width") or None
-            _swing(wall, base, top, zones, at_wall, handle and not (on_bath and free_end), door, tie=not (on_bath and free_end))
+            _swing(wall, base, top, zones, at_wall, handle and not (on_bath and free_end), door,
+                   tie=not (on_bath and free_end), leaves=doors)
         else:
             _sliding(wall, base, top, zones, 2 if corner_entry else LEAVES[kind], at_wall, handle, corner, corner_entry)
     if free_end and kind == "fixed":
