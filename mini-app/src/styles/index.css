@@ -462,17 +462,12 @@ img {
   background-color: #dfeaec;
   --matte: #fbfdfd;
 }
-.glass-look-gray { background-color: #59636a; }
-.glass-look-bronze { background-color: #a9774b; }
-.glass-look-fluted { background-image: repeating-linear-gradient(90deg, #f7fbfb 0 2px, #a9bdc1 2px 4px); }
 .glass-look-solid { background-color: var(--matte); }
 .glass-look-band { background-image: linear-gradient(transparent 25%, var(--matte) 25% 75%, transparent 75%); }
 .glass-look-fade { background-image: linear-gradient(transparent 12%, var(--matte) 12% 14%, transparent 14% 19%, var(--matte) 19% 23%, transparent 23% 28%, var(--matte) 28% 72%, transparent 72% 77%, var(--matte) 77% 81%, transparent 81% 86%, var(--matte) 86% 88%, transparent 88%); }
 .glass-look-lines { background-image: linear-gradient(var(--matte) 30%, transparent 30% 36%, var(--matte) 36% 47%, transparent 47% 53%, var(--matte) 53% 64%, transparent 64% 70%, var(--matte) 70%); }
 .glass-look-pattern { background-image: conic-gradient(from 45deg at 50% 50%, var(--matte) 0 25%, transparent 0 50%, var(--matte) 0 75%, transparent 0); background-size: 17px 22px; }
 .price-edit-table .inline-edit-button > span:first-child { white-space: nowrap; }
-.glass-included { font-family: var(--font-family); font-size: var(--text-xs); white-space: normal; }
-
 /* ─── Spinner ────────────────────────────────────────────────────────── */
 
 .spinner-wrap {
@@ -552,44 +547,12 @@ img {
 
 /* ─── Materials page ─────────────────────────────────────────────────── */
 
-.materials-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-3);
-}
-
 .form-checkbox {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   color: var(--text-muted);
   font-size: 0.95rem;
-}
-
-.color-swatch {
-  display: inline-block;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-strong);
-  vertical-align: middle;
-}
-
-.row-disabled td {
-  opacity: 0.65;
-  color: var(--text-secondary);
-}
-
-.add-material-form {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-sm);
-  padding: var(--space-4);
-  margin-bottom: var(--space-4);
 }
 
 .form-grid {
@@ -607,89 +570,6 @@ img {
   border-radius: var(--radius-md);
   margin: var(--space-2) 0;
   font-size: var(--text-sm);
-}
-
-.codegen-pending {
-  background: var(--color-warning-bg);
-  border: 1px solid var(--color-warning-border);
-  color: var(--text-primary);
-  border-radius: var(--radius-xl);
-  padding: var(--space-4);
-  margin-bottom: var(--space-4);
-}
-
-.codegen-pending summary {
-  cursor: pointer;
-  font-weight: var(--font-semibold);
-  color: var(--color-warning);
-}
-
-.codegen-list {
-  list-style: none;
-  padding: 0;
-  margin: var(--space-2) 0 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.codegen-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  flex-wrap: wrap;
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--backdrop);
-  backdrop-filter: blur(var(--blur-sm));
-  -webkit-backdrop-filter: blur(var(--blur-sm));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  padding: var(--space-3);
-}
-
-.modal {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg);
-  padding: var(--space-4);
-  max-width: 720px;
-  width: 100%;
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.modal-textarea {
-  flex: 1;
-  min-height: 360px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.85rem;
-  white-space: pre;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .visit-actions, .visit-actions form {
@@ -731,9 +611,18 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .material-list{ display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,250px),1fr)); gap: 16px; align-items: start; }
 .material-tile { grid-template-columns: 58px minmax(0,1fr); }
 .material-info { color: var(--text-secondary); font-size: 13px; }
-.material-info h3 { margin: 3px 0 7px; color: var(--text-primary); font-size: 16px; overflow-wrap: anywhere; }
 .material-look { width: 58px; height: 76px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background-image: linear-gradient(125deg,rgba(255,255,255,0.42) 33%,rgba(255,255,255,0.14) 33% 54%,transparent 54%); }
-.material-tile > .btn, .material-tile > details { grid-column: 1/-1; }
+.material-info h4 { margin: 0 0 7px; color: var(--text-primary); font-size: 16px; overflow-wrap: anywhere; }
+.material-tile > details, .material-prices { grid-column: 1/-1; min-width: 0; }
+.material-tile.is-off .material-look, .material-tile.is-off .material-prices, .service-row.is-off strong { opacity: 0.5; }
+.material-price { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin: 0; padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; color: var(--text-secondary); }
+.material-form { display: grid; gap: 10px; margin-top: 12px; }
+.material-form input[type=color] { width: 100%; }
+.service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px var(--space-4); }
+.service-row strong { flex: 1 1 160px; overflow-wrap: anywhere; }
+.service-row .form-select { width: auto; flex: 0 1 200px; }
+.preview-sum { grid-column: 1/-1; }
+.preview-sum ul { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); }
 .material-tile summary { cursor: pointer; text-align: center; color: var(--accent); font-size: 14px; font-weight: var(--font-medium); }
 .visit-actions details { min-width: 0; }
 

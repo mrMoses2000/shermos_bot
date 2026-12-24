@@ -9,6 +9,10 @@ from src.bot import whatsapp_ingress
 class FakeRedis:
     def __init__(self):
         self.jobs = []
+        self.as_client = None
+
+    async def get_cached(self, key):
+        return self.as_client if key.startswith("staff_as_client:") else None
 
     async def enqueue_job(self, queue_name, job):
         self.jobs.append((queue_name, job))

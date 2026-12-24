@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 from src.bot.errors import PermanentSendError
+from src.config import settings
 from src.db import postgres
+from src.llm.translate import in_client_language
 from src.bot.whatsapp_sender import WhatsAppSender, whatsapp_sender, manager_whatsapp_sender
 from src.utils.logger import setup_logger
 
@@ -22,8 +24,13 @@ async def send_and_record(
     reply_markup: dict | None = None,
     inbound_event_id: int | None = None,
     idempotency_key: str | None = None,
+    sent_text: str | None = None,
 ) -> int:
-    """Send message and record it in outbound_events table."""
+    """Send message and record it in outbound_events table.
+
+    ``text`` is Russian or an answer of the model. Pass ``sent_text`` when it is already in the client's language.
+    Otherwise a ready-made message is translated for a client who writes in another language.
+    """
     channel = getattr(sender, "channel", "telegram")
     if channel == "whatsapp" and not idempotency_key:
         idempotency_key = str(uuid4())
@@ -35,6 +42,9 @@ async def send_and_record(
         numeric_chat_id = int(chat_id)
     except (TypeError, ValueError):
         numeric_chat_id = 0
+    if sent_text is None and bot_type == "client" and settings.waha_url:
+        translated = await in_client_language(pg_pool, numeric_chat_id, text)
+        sent_text = translated if translated != text else None
     event_id = await postgres.insert_outbound_event(
         pg_pool,
         numeric_chat_id,
@@ -46,7 +56,9 @@ async def send_and_record(
         inbound_event_id=inbound_event_id,
         sending=True,
         idempotency_key=idempotency_key,
+        **({"sent_text": sent_text} if sent_text and sent_text != text else {}),
     )
+    text = sent_text or text
 
     if event_id is None:
         return 0  # Already queued by an earlier attempt.

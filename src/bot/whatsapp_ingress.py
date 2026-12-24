@@ -51,6 +51,16 @@ def _bridge_role(payload: dict[str, Any]) -> str:
     return "manager" if role == "manager" else "client"
 
 
+def as_client_key(phone_e164: str) -> str:
+    return f"staff_as_client:{_digits(phone_e164)}"
+
+
+def staff_mode(text: str) -> str | None:
+    """«Я клиент» lets a colleague try the bot from their own phone, «я мастер» ends it."""
+    match = re.fullmatch(r"\W*я\s+(клиент|мастер)\W*", text.casefold())
+    return {"клиент": "client", "мастер": "staff"}[match[1]] if match else None
+
+
 def _is_allowed_manager_phone(phone_e164: str) -> bool:
     allowed = set(settings.manager_whatsapp_numbers_list)
     return bool(allowed) and _digits(phone_e164) in allowed
@@ -141,6 +151,9 @@ async def enqueue_whatsapp_inbound(pg_pool, redis_client, payload: dict[str, Any
             logger.info("staff_on_client_number_treated_as_client", extra={"phone_e164": phone_e164})
     else:
         bot_type = "manager" if sender_is_staff else "client"
+        if sender_is_staff and staff_mode(text) is None and await redis_client.get_cached(as_client_key(phone_e164)):
+            # This colleague asked to talk to the bot like a client.
+            bot_type = "client"
         if not sender_is_staff:
             logger.info("whatsapp_client_on_manager_number", extra={"phone_e164": phone_e164})
     queue_name = "queue:manager" if bot_type == "manager" else "queue:incoming"

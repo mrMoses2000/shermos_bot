@@ -14,71 +14,40 @@ from src.utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 _CACHE_TTL = 300
+SERVICE_UNITS = {"piece": "/шт.", "sqm": "/м²", "order": " за заказ"}
 
 DEFAULT_PRICES: dict[str, dict[str, Any]] = {
     "base_fixed_standard": {
         "id": "base_fixed_standard",
-        "name": "Стационарная — стандартное стекло",
+        "name": "Стационарная",
         "category": "base",
         "amount": 130,
         "currency": "USD",
-        "metadata": {"partition_type": "fixed", "glass_category": "standard", "unit": "sqm"},
-    },
-    "base_fixed_textured": {
-        "id": "base_fixed_textured",
-        "name": "Стационарная — рифлёное стекло",
-        "category": "base",
-        "amount": 150,
-        "currency": "USD",
-        "metadata": {"partition_type": "fixed", "glass_category": "textured", "unit": "sqm"},
+        "metadata": {"partition_type": "fixed", "unit": "sqm"},
     },
     "base_sliding2_standard": {
         "id": "base_sliding2_standard",
-        "name": "Раздвижная 2 ств. — стандартное",
+        "name": "Раздвижная 2 створки",
         "category": "base",
         "amount": 150,
         "currency": "USD",
-        "metadata": {"partition_type": "sliding_2", "glass_category": "standard", "unit": "sqm"},
-    },
-    "base_sliding2_textured": {
-        "id": "base_sliding2_textured",
-        "name": "Раздвижная 2 ств. — рифлёное",
-        "category": "base",
-        "amount": 170,
-        "currency": "USD",
-        "metadata": {"partition_type": "sliding_2", "glass_category": "textured", "unit": "sqm"},
+        "metadata": {"partition_type": "sliding_2", "unit": "sqm"},
     },
     "base_sliding3_standard": {
         "id": "base_sliding3_standard",
-        "name": "Раздвижная 3 ств. — стандартное",
+        "name": "Раздвижная 3 створки",
         "category": "base",
         "amount": 160,
         "currency": "USD",
-        "metadata": {"partition_type": "sliding_3", "glass_category": "standard", "unit": "sqm"},
-    },
-    "base_sliding3_textured": {
-        "id": "base_sliding3_textured",
-        "name": "Раздвижная 3 ств. — рифлёное",
-        "category": "base",
-        "amount": 180,
-        "currency": "USD",
-        "metadata": {"partition_type": "sliding_3", "glass_category": "textured", "unit": "sqm"},
+        "metadata": {"partition_type": "sliding_3", "unit": "sqm"},
     },
     "base_sliding4_standard": {
         "id": "base_sliding4_standard",
-        "name": "Раздвижная 4 ств. — стандартное",
+        "name": "Раздвижная 4 створки",
         "category": "base",
         "amount": 160,
         "currency": "USD",
-        "metadata": {"partition_type": "sliding_4", "glass_category": "standard", "unit": "sqm"},
-    },
-    "base_sliding4_textured": {
-        "id": "base_sliding4_textured",
-        "name": "Раздвижная 4 ств. — рифлёное",
-        "category": "base",
-        "amount": 180,
-        "currency": "USD",
-        "metadata": {"partition_type": "sliding_4", "glass_category": "textured", "unit": "sqm"},
+        "metadata": {"partition_type": "sliding_4", "unit": "sqm"},
     },
     "addon_matting_solid": {
         "id": "addon_matting_solid",
@@ -136,14 +105,6 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
         "currency": "USD",
         "metadata": {"unit": "piece", "addon_type": "handle"},
     },
-    "mod_frame_nonblack": {
-        "id": "mod_frame_nonblack",
-        "name": "Наценка за цвет рамки",
-        "category": "modifier",
-        "amount": 4,
-        "currency": "%",
-        "metadata": {"description": "% к итогу за рамку не чёрного цвета"},
-    },
     "mod_volume_discount": {
         "id": "mod_volume_discount",
         "name": "Скидка за объём",
@@ -167,16 +128,6 @@ DEFAULT_PRICES.update({
                        "metadata": {"family": family, "unit": "sqm"}}
     for family, name in _EXTRA_RATES.items()
 })
-
-# Surcharge over clear glass for the products above. The printed list already has its own columns for glass.
-# "unset" is not zero: until the owner names a price, the client hears it after the visit.
-_TINTS = {"2": ("glass_gray", "Серое (графит)"), "3": ("glass_bronze", "Бронза"), "4": ("glass_fluted", "Рифлёное")}
-DEFAULT_PRICES.update({
-    key: {"id": key, "name": name, "category": "glass", "amount": 0, "currency": "USD",
-          "metadata": {"glass_type": code, "unit": "sqm", "unset": True}}
-    for code, (key, name) in _TINTS.items()
-})
-
 
 def matting_addon(matting: str, style: str | None = None) -> str:
     """Price key of the matte finish. Each kind of stripes has its own rate."""
@@ -268,6 +219,35 @@ DEFAULT_MATERIALS: dict[str, dict[str, Any]] = {
 }
 
 
+def material_prices(material: dict[str, Any], framed: float | None = None, frameless: float | None = None,
+                    percent: float | None = None) -> list[dict[str, Any]]:
+    """Price rows that belong to one glass or profile colour.
+
+    Glass: a surcharge per square metre over clear glass, separately for framed partitions and for showers and frameless
+    glass. "unset" is not zero: until the owner names a price, the client hears it after the visit.
+    """
+    code, name = material["id"].split("_", 1)[1], material["name"]
+    if material["kind"] == "frame":
+        return [{"id": f"frame_price_{code}", "name": f"{name}, профиль", "category": "frame", "amount": percent or 0,
+                 "currency": "%", "metadata": {"material": material["id"]}}]
+    if material["kind"] != "glass" or code == "1":
+        return []
+    old_ids = {"2": "glass_gray", "3": "glass_bronze", "4": "glass_fluted"}
+    return [
+        {"id": key, "name": f"{name}, {label}", "category": "glass", "amount": amount or 0, "currency": "USD",
+         "metadata": {"material": material["id"], "scope": scope, "unit": "sqm", **({"unset": True} if amount is None else {})}}
+        for key, label, scope, amount in (
+            (f"glass_framed_{code}", "в профиле", "framed", framed),
+            (old_ids.get(code, f"glass_frameless_{code}"), "душевые и цельное стекло", "frameless", frameless))]
+
+
+# The printed list: gray and bronze cost as clear glass, fluted is 20 USD/m² more, white, bronze and gold profiles +4%.
+for _material in DEFAULT_MATERIALS.values():
+    DEFAULT_PRICES.update({row["id"]: row for row in material_prices(
+        _material, framed=20 if _material["id"] == "glass_4" else 0,
+        percent=0 if _material["price_modifier"] == 1.0 else 4)})
+
+
 def _default_prices() -> dict[str, dict[str, Any]]:
     return deepcopy(DEFAULT_PRICES)
 
@@ -297,7 +277,7 @@ class PricingCache:
         materials_rows = await postgres.get_materials(pool)
         self._prices = _default_prices()
         self._prices.update({row["id"]: row for row in prices_rows})
-        self._published = {row["id"] for row in prices_rows}
+        self._published = {row["id"] for row in prices_rows if row.get("is_active", True)}
         # A missing default may have been deliberately archived in the CMS.
         self._materials = {
             row["id"]: row for row in materials_rows
@@ -332,18 +312,15 @@ class PricingCache:
         if self.is_on_request(params):
             return
         required = {self.rate_id(params), "mod_volume_discount"}
-        if self.is_frame_nonblack(params["frame_color"]):
-            required.add("mod_frame_nonblack")
         if matting != "none":
             required.add(f"addon_{matting_addon(matting, params.get('matting_style'))}")
         if params.get("add_handle") and not self.family(params):
             required.add("addon_handle")
-        if self.family(params) and str(params["glass_type"]) in _TINTS:
-            required.add(_TINTS[str(params["glass_type"])][0])
         if params.get("complex_pattern"):
             required.add("addon_complex_pattern")
-        if any(key not in self._published or self._prices[key]["currency"] != DEFAULT_PRICES[key]["currency"]
-               for key in required):
+        if self.frame_percent(params["frame_color"]) is None or any(
+                key not in self._published or self._prices[key]["currency"] != DEFAULT_PRICES[key]["currency"]
+                for key in required):
             raise ValueError("На этот вариант у меня сейчас нет цены, её нужно уточнить у мастера. Посчитать пока похожий?")
 
     @property
@@ -367,46 +344,52 @@ class PricingCache:
     def catalog_text(self) -> str:
         """Only public, available options. Do not expose notes or arbitrary CMS metadata."""
         lines = []
-        categories = set()
         for kind, label in (("glass", "Типы стекла"), ("frame", "Цвета профиля")):
             choices = []
             for key, item in self._materials.items():
                 if item["kind"] != kind:
                     continue
                 code = key.split("_", 1)[1]
-                if kind == "glass":
-                    note = "textured" if code == "4" else "standard"
-                    categories.add(note)
-                    if code != "1":
-                        extra = self.glass_surcharge(code)
-                        note += "; душевые, цельное стекло и распашные двери: " + (
-                            "цену мастер называет после замера" if extra is None else
-                            f"доплата {extra:g} USD/м²" if extra else "без доплаты")
+                if kind == "frame":
+                    percent = self.frame_percent(code)
+                    note = "цену мастер называет после замера" if percent is None else f"+{percent:g}% к цене" if percent else "без наценки"
+                elif code == "1":
+                    note = "входит в цену"
                 else:
-                    note = "с наценкой" if self.is_frame_nonblack(code) else "без наценки"
+                    note = "; ".join(f"{where}: " + (
+                        "цену мастер называет после замера" if extra is None else
+                        f"доплата {extra:g} USD/м²" if extra else "без доплаты") for where, extra in (
+                            ("в профиле", self.glass_surcharge(code, framed=True)),
+                            ("душевые, цельное стекло и распашные двери", self.glass_surcharge(code, framed=False))))
                 choices.append(f"{code} — {json.dumps(item['name'], ensure_ascii=False)} ({note})")
             lines.append(f"{label}: " + (", ".join(choices) or "нет в наличии"))
         lines.append("Действующие ставки:")
         for key, row in self._prices.items():
-            if key not in self._published:
+            if key not in self._published or row["category"] in ("glass", "frame", "service"):
                 continue
             meta = row.get("metadata") or {}
-            if row["category"] == "glass":
-                continue
             if meta.get("family"):
                 price = f"{row['amount']} {row['currency']}/м² с фурнитурой" if float(row["amount"]) else (
                     "цену мастер называет после замера")
                 lines.append(f"{row['name']} — {price}")
                 continue
-            if row["category"] == "base" and meta.get("glass_category") not in categories:
-                continue
             unit = {"piece": "/шт.", "sqm": "/м²"}.get(meta.get("unit"), "")
-            note = " (отдельная услуга, мастер считает вручную)" if meta.get("manual") else ""
-            if key == "mod_volume_discount":
-                note = f" (только при площади > {self.get_volume_discount()[1]:g} м²)"
+            note = f" (только при площади > {self.get_volume_discount()[1]:g} м²)" if key == "mod_volume_discount" else ""
             name = json.dumps(row["name"], ensure_ascii=False)
             lines.append(f"{key} {name} — {row['amount']} {row['currency']}{unit}{note}")
+        services = self.services()
+        if services:
+            lines.append("Услуги:")
+            for row in services:
+                meta = row.get("metadata") or {}
+                lines.append(f"{row['id']} {json.dumps(row['name'], ensure_ascii=False)} — {float(row['amount']):g} USD"
+                             f"{SERVICE_UNITS.get(meta.get('unit'), '')}, "
+                             + ("входит в каждый расчёт" if meta.get("mode") == "always" else "только если клиент попросит"))
         return "\n".join(lines)
+
+    def services(self) -> list[dict[str, Any]]:
+        """What the owner added to the price list and has not switched off."""
+        return [row for key, row in self._prices.items() if row["category"] == "service" and key in self._published]
 
     @staticmethod
     def family(params: dict) -> str | None:
@@ -420,42 +403,46 @@ class PricingCache:
 
     def rate_id(self, params: dict) -> str:
         family = self.family(params)
-        return f"rate_{family}" if family else self._base_id(
-            params.get("partition_type"), params.get("glass_type"))
+        return f"rate_{family}" if family else self._base_id(params.get("partition_type"))
 
     def is_on_request(self, params: dict) -> bool:
         """The owner has not set the rate of the product or of its glass yet."""
-        if not self.family(params):
+        family = self.family(params)
+        if self.glass_surcharge(params.get("glass_type"), framed=not family) is None:
+            return True
+        if not family:
             return False
         row = self._prices.get(self.rate_id(params)) or {}
         return (self.rate_id(params) not in self._published or row.get("currency") != "USD"
-                or not float(row.get("amount") or 0)
-                or self.glass_surcharge(params.get("glass_type")) is None)
+                or not float(row.get("amount") or 0))
 
-    def glass_surcharge(self, glass_type) -> float | None:
-        """USD per square metre over clear glass outside the printed list. None: not set."""
+    def _of_material(self, material_id: str, scope: str | None = None) -> dict[str, Any] | None:
+        return next((row for key, row in self._prices.items() if key in self._published
+                     and (row.get("metadata") or {}).get("material") == material_id
+                     and (row["metadata"].get("scope") == scope)), None)
+
+    def glass_surcharge(self, glass_type, framed: bool = False) -> float | None:
+        """USD per square metre over clear glass. None: the owner has not named it."""
         code = str(glass_type or "1")
         if code == "1":
             return 0.0
-        key = _TINTS.get(code, ("",))[0]
-        row = self._prices.get(key)
-        if not row or key not in self._published or row["currency"] != "USD" or (row.get("metadata") or {}).get("unset"):
+        row = self._of_material(f"glass_{code}", "framed" if framed else "frameless")
+        if not row or row["currency"] != "USD" or row["metadata"].get("unset"):
             return None
         return float(row["amount"])
 
-    @staticmethod
-    def _base_id(partition_type: str, glass_type: str) -> str:
-        glass_cat = "textured" if str(glass_type) == "4" else "standard"
-        normalized_partition = (partition_type or "sliding_2").replace("_", "")
-        return f"base_{normalized_partition}_{glass_cat}"
+    def frame_percent(self, frame_color) -> float | None:
+        """Surcharge of a profile colour in percent of the sum. None: no price row."""
+        row = self._of_material(f"frame_{frame_color or '1'}")
+        return float(row["amount"]) if row and row["currency"] == "%" else None
 
-    def get_base_rate(self, partition_type: str, glass_type: str) -> float:
-        """Get base rate from price matrix. glass_type "4" = textured, others = standard."""
-        row = self._prices.get(self._base_id(partition_type, glass_type))
-        if row:
-            return float(row["amount"])
-        fallback = self._prices.get("base_sliding2_standard")
-        return float(fallback["amount"]) if fallback else 150.0
+    @staticmethod
+    def _base_id(partition_type: str) -> str:
+        return f"base_{(partition_type or 'sliding_2').replace('_', '')}_standard"
+
+    def get_base_rate(self, partition_type: str) -> float:
+        """USD per square metre of a framed partition with clear glass."""
+        return float((self._prices.get(self._base_id(partition_type)) or self._prices["base_sliding2_standard"])["amount"])
 
     def get_family_rate(self, family: str) -> float:
         return float(self._prices[f"rate_{family}"]["amount"])
@@ -468,11 +455,6 @@ class PricingCache:
                 return float(row["amount"])
         return 0.0
 
-    def get_frame_modifier_pct(self) -> float:
-        """Returns frame non-black modifier as decimal, e.g. 0.04."""
-        row = self._prices.get("mod_frame_nonblack")
-        return float(row["amount"]) / 100.0 if row else 0.04
-
     def get_volume_discount(self) -> tuple[float, float]:
         """Returns (rate_decimal, threshold_sqm)."""
         row = self._prices.get("mod_volume_discount")
@@ -481,13 +463,6 @@ class PricingCache:
             threshold = float((row.get("metadata") or {}).get("threshold_sqm", 8))
             return rate, threshold
         return 0.06, 8.0
-
-    def is_frame_nonblack(self, frame_color: str) -> bool:
-        """Check if frame color has a price modifier > 1.0."""
-        row = self._materials.get(f"frame_{frame_color}")
-        if row and row.get("price_modifier") is not None:
-            return float(row["price_modifier"]) > 1.001
-        return str(frame_color) not in {"1", "3"}
 
     def get_glass_color(self, glass_type: str) -> list[float]:
         row = self._materials.get(f"glass_{glass_type}")

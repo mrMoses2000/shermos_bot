@@ -1,6 +1,7 @@
 """The whole conversation with one client, written out for the model."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 from src.config import settings
 from src.db import postgres
 from src.engine.business import describe, price_label
+from src.models import RenderPartitionAction
 from src.utils.datetime_format import fmt_date
 
 # The end of the conversation goes to the model as a separate part, next to the new message.
@@ -38,7 +40,7 @@ def with_quote(text: str, quote: str) -> str:
 
 def without_quote(text: str) -> str:
     """Only the client's own words."""
-    return re.sub(r"^\[Клиент отвечает на сообщение «.*»\]\n", "", text, flags=re.M)
+    return re.sub(r"^\[(?:Клиент отвечает на сообщение «.*»|Голосовое сообщение, записано словами)\]\n", "", text, flags=re.M)
 
 
 def transcript(messages: list[dict]) -> tuple[str, str]:
@@ -75,10 +77,26 @@ def _order_line(order: dict) -> str:
             f"{_STATUS.get(order['status'], order['status'])}")
 
 
+def _earlier_variants(order: dict) -> list[str]:
+    """Variants that this order had before, with the values that bring each of them back."""
+    now, lines = order["details_json"], []
+    for number, version in enumerate(order.get("versions") or [], 1):
+        old = version["details"]
+        codes = {key: old.get(key, field.default) for key, field in RenderPartitionAction.model_fields.items()
+                 if old.get(key, field.default) != now.get(key, field.default)}
+        lines.append(f"   Вариант {number}: {describe({'details_json': old, 'price': version['price']})}. "
+                     f"Цена: {price_label(version['price'])}. Потом поменяли: {version.get('change') or '—'}. "
+                     f"Чтобы вернуть его, передай {json.dumps(codes, ensure_ascii=False)}")
+    if lines:
+        lines.append(f"   Сейчас в заказе вариант {len(lines) + 1}.")
+    return lines
+
+
 async def past(pool, chat_id: int) -> str:
     """What this client has already calculated and booked."""
     orders, visits = await postgres.get_client_past(pool, chat_id)
-    lines = [f"{number}. {_order_line(order)}" for number, order in enumerate(orders, 1)]
+    lines = [line for number, order in enumerate(orders, 1)
+             for line in (f"{number}. {_order_line(order)}", *_earlier_variants(order))]
     lines += [f"Замер {fmt_date(visit['scheduled_time'], time=True)}: {_VISIT.get(visit['status'], visit['status'])}"
               for visit in visits]
     return "\n".join(lines)

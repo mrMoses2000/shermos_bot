@@ -7,7 +7,7 @@ import json
 from typing import Literal
 
 import aiohttp
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from src.config import settings
 from src.llm.executor import look_at_file
@@ -31,7 +31,14 @@ frame: frameless (стекло без рамы), framed (в металличес
 glass: clear, gray, bronze, fluted или unknown
 matting: none, solid (всё стекло матовое), band (ровная широкая матовая полоса), fade (матовая полоса, которая переходит в \
 тонкие линии сверху и снизу), lines (матовое стекло с несколькими прозрачными полосами), pattern (рисунок) или unknown
-metal: black, white, chrome, bronze, gold или unknown — цвет фурнитуры или профиля"""
+metal: black, white, chrome, bronze, gold или unknown — цвет фурнитуры или профиля
+leaves: сколько створок или частей стоит в ряд на главной стене. Их разделяет толстый профиль или стык. Число или unknown
+bars_vertical: сколько тонких вертикальных перемычек внутри ОДНОЙ створки, без её рамы. 0, если их нет
+bars_horizontal: сколько горизонтальных перемычек внутри ОДНОЙ створки, без верхнего и нижнего профиля. Посчитай линии \
+сверху вниз. 0, если их нет
+handle: yes, no или unknown — видна ли ручка
+handle_leaf: номер створки с ручкой, считая слева, или unknown
+handle_edge: left, right, center или unknown — у какого края этой створки ручка"""
 
 
 class Seen(BaseModel):
@@ -45,12 +52,20 @@ class Seen(BaseModel):
     glass: Literal["clear", "gray", "bronze", "fluted"] | None = None
     matting: Literal["none", "solid", "band", "fade", "lines", "pattern"] | None = None
     metal: Literal["black", "white", "chrome", "bronze", "gold"] | None = None
+    leaves: int | None = Field(default=None, ge=1, le=12)
+    bars_vertical: int | None = Field(default=None, ge=0, le=12)
+    bars_horizontal: int | None = Field(default=None, ge=0, le=12)
+    handle: Literal["yes", "no"] | None = None
+    handle_leaf: int | None = Field(default=None, ge=1, le=12)
+    handle_edge: Literal["left", "right", "center"] | None = None
 
     @field_validator("*", mode="before")
     @classmethod
     def _unknown(cls, value, info):
         if value in ("unknown", "", None):
             return False if info.field_name in ("corner_entry", "on_bath") else None
+        if info.field_name == "handle" and isinstance(value, bool):
+            return "yes" if value else "no"
         return value
 
 
@@ -58,14 +73,42 @@ _PLACES = {"bathroom": "ванная", "room": "комната", "office": "оф
 _SHAPES = {"straight": "Прямая", "corner": "Г-образная", "three_walls": "П-образная", "pentagon": "Пятиугольная"}
 _GLASS = {"clear": ("прозрачное", "1"), "gray": ("серое (графит)", "2"), "bronze": ("бронза", "3"), "fluted": ("рифлёное", "4")}
 _MATTING = {
-    "none": ("без матировки", "matting=none"),
+    "none": ("", "matting=none"),
     "solid": ("сплошная", "matting=matting_solid"),
     "band": ("широкая матовая полоса", "matting=matting_stripes, matting_style=band"),
     "fade": ("матовая полоса с переходом", "matting=matting_stripes, matting_style=fade"),
     "lines": ("матовое с прозрачными полосами", "matting=matting_stripes, matting_style=lines"),
     "pattern": ("матовый рисунок", "matting=matting_logo"),
 }
+_EDGES = {"left": ("у левого края", "Лево"), "right": ("у правого края", "Право"), "center": ("посередине", "Центр")}
 _METAL = {"black": "чёрный", "white": "белый", "chrome": "хром", "bronze": "бронза", "gold": "золото"}
+
+
+def _bars_and_handle(seen: Seen) -> tuple[list[str], list[str]]:
+    """The master draws bars and the handle only in a metal profile. What is absent gets a code but no words."""
+    words, codes = [], []
+    if seen.frame == "framed":
+        across, down = seen.bars_vertical, seen.bars_horizontal
+        if across or down:
+            words.append("перемычки на стекле — " + ", ".join(
+                f"{label} в каждой створке {count}" for label, count in (("вертикальных", across), ("горизонтальных", down)) if count))
+        if down is not None:
+            codes += [f"{key}={down + 1}" for key in {
+                "straight": ("rows",), "corner": ("rows_front", "rows_side"),
+                "three_walls": ("rows_front", "rows_left", "rows_right")}.get(seen.shape, ())]
+        leaves = int(seen.opening[-1]) if (seen.opening or "").startswith("sliding") else seen.leaves
+        if seen.shape == "straight" and across is not None and leaves:
+            codes.append(f"cols={leaves * (across + 1)}")
+    if seen.handle == "yes":
+        edge = _EDGES.get(seen.handle_edge or "")
+        words.append("ручка" + (f" на {seen.handle_leaf}-й створке слева" if seen.handle_leaf else "") + (f", {edge[0]}" if edge else ""))
+        if seen.frame == "framed":
+            codes.append("add_handle=true")
+            codes += [f"handle_sections=[{seen.handle_leaf}]"] if seen.handle_leaf else []
+            codes += [f"handle_position={edge[1]}"] if edge else []
+    elif seen.handle == "no" and seen.frame == "framed":
+        codes.append("add_handle=false")
+    return words, codes
 
 
 def describe(seen: Seen) -> str:
@@ -101,11 +144,16 @@ def describe(seen: Seen) -> str:
         words.append(f"стекло — {_GLASS[seen.glass][0]}")
         codes.append(f"glass_type={_GLASS[seen.glass][1]}")
     if seen.matting:
-        words.append(f"матировка — {_MATTING[seen.matting][0]}")
+        if seen.matting != "none":
+            words.append(f"матировка — {_MATTING[seen.matting][0]}")
         codes.append(_MATTING[seen.matting][1])
     if seen.metal:
         words.append(f"цвет металла — {_METAL[seen.metal]}")
-    return f"[Картинка клиента. Видно: {'; '.join(words)}. Коды: {', '.join(codes)}.]" if words else describe(Seen(subject="other"))
+    more = _bars_and_handle(seen)
+    words, codes = words + more[0], codes + more[1]
+    if not words:
+        return describe(Seen(subject="other"))
+    return f"[Картинка клиента. Видно: {'; '.join(words)}. Коды: {', '.join(codes)}.]"
 
 
 def parse(text: str) -> Seen:

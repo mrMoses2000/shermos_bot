@@ -86,6 +86,42 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
     return ", ".join(found)
 
 
+_BARS = ("rows", "cols", *(f"{kind}_{side}" for side in ("front", "side", "left", "right") for kind in ("rows", "cols")))
+_HANDLE = ("handle_sections", "handle_wall", "handle_position", "handle_side")
+
+
+def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
+    """What changed inside one order, for the master: «стекло прозрачное → серое, добавили ручку»."""
+    found = []
+    before, after = product_name(old), product_name(new)
+    if before != after:
+        found.append(f"{before.lower()} → {after.lower()}")
+    if old.get("shape") != new.get("shape"):
+        found.append(f"форма {str(old.get('shape') or '—').lower()} → {str(new.get('shape') or '—').lower()}")
+    for key, label in (("width_a", "ширина"), ("width_b", "боковая стена"), ("width_c", "вторая боковая стена"), ("height", "высота")):
+        a, b = float(old.get(key) or 0), float(new.get(key) or 0)
+        if abs(a - b) > 0.001:
+            found.append(f"{label} {_number(a)} → {_number(b)} м" if a and b else f"{label} {_number(b)} м" if b else f"без {label}")
+    for key, kind, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
+        names = [str(((price.get("materials") or {}).get(f"{kind}_{details.get(key)}") or {}).get("name") or details.get(key)).lower()
+                 for details, price in ((old, old_price), (new, new_price))]
+        if str(old.get(key)) != str(new.get(key)):
+            found.append(f"{label} {names[0]} → {names[1]}")
+    if _matting(old) != _matting(new):
+        found.append(f"{_matting(old)} → {_matting(new)}")
+    if bool(old.get("add_handle")) != bool(new.get("add_handle")):
+        found.append("добавили ручку" if new.get("add_handle") else "убрали ручку")
+    elif new.get("add_handle") and any(old.get(key) != new.get(key) for key in _HANDLE):
+        found.append("ручка в другом месте")
+    if before == after and any((old.get(key) or None) != (new.get(key) or None) for key in _BARS):
+        found.append("другие перемычки")
+    services = [{line["name"]: line["amount"] for line in (price.get("details") or {}).get("services") or []}
+                for price in (old_price, new_price)]
+    found += [f"добавили «{name}»" for name in services[1] if name not in services[0]]
+    found += [f"убрали «{name}»" for name in services[0] if name not in services[1]]
+    return ", ".join(found) or "пересчитали по нынешним ценам"
+
+
 def price_label(price):
     if price.get("on_request"):
         return "мастер назовёт после замера"
@@ -104,7 +140,11 @@ def _number(value) -> str:
 VISIT_OFFER = "Если нравится, пришлём мастера на замер. Когда вам удобно?"
 
 
-def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER) -> str:
+PICTURE_SOON = "Картинку, как это будет смотреться в интерьере, пришлю сюда через несколько минут."
+
+
+def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, picture_soon: bool = False,
+               changed: bool = False) -> str:
     """The message with a finished calculation: link, sum, what it consists of and one question."""
     details = price.get("details") or {}
     name = name.replace("Стационарная", "Перегородка без двери")
@@ -124,12 +164,16 @@ def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER) -
                            ("handle_price", "ручка")):
             if details.get(key):
                 parts.append(f"{label} {_number(details[key])} $")
+        parts += [f"{line['name'][:1].lower()}{line['name'][1:]} {_number(line['amount'])} $"
+                  for line in details.get("services") or [] if line.get("amount")]
         total += "."
         if len(parts) > 1:
             total += f" Сюда входит: {', '.join(parts)}."
         if details.get("volume_discount"):
             total += f" Скидка за объём {_number(details['volume_discount'])} $ уже учтена."
-    return f"Готово! Здесь 3D и похожие работы: {link}\n\n{size} {total}\n\n{question}"
+    soon = f"{PICTURE_SOON}\n\n" if picture_soon else ""
+    opening = "Готово, поменял. Новый расчёт по той же ссылке" if changed else "Готово! Расчёт и похожие работы здесь"
+    return f"{opening}: {link}\n\n{size} {total}\n\n{soon}{question}"
 
 
 async def due_followups(pool):

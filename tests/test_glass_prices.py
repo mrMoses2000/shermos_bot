@@ -91,3 +91,50 @@ async def test_first_saved_rate_clears_unset_even_when_it_is_zero(monkeypatch):
     await routes_pricing._change_price(Conn(), "glass_gray", {"amount": 0}, request)
     await routes_pricing._change_price(Conn(), "glass_gray", {"amount": 9}, request)
     assert history == [(None, 0.0), (0, 9.0)]
+
+
+def test_added_glass_and_profile_have_their_own_prices():
+    from src.engine.pricing_cache import material_prices
+
+    cache = PricingCache()
+    for material, rates in (({"id": "glass_ab", "kind": "glass", "name": "Синее", "color": [0, 0, 1, 0.3]}, {"framed": 15}),
+                            ({"id": "frame_cd", "kind": "frame", "name": "Графит", "color": [0.2, 0.2, 0.2, 1]}, {"percent": 10})):
+        cache._materials[material["id"]] = material
+        for row in material_prices(material, **rates):
+            cache._prices[row["id"]] = row
+            cache._published.add(row["id"])
+    set_rate(cache, "rate_shower_sliding", 100)
+    price = quote(cache, glass_type="ab", frame_color="cd")
+    assert (price["details"]["glass_price"], price["details"]["frame_surcharge"], price["total_price"]) == (60, 66, 726)
+    # The owner has not named this price for showers yet.
+    assert quote(cache, SHOWER, glass_type="ab")["on_request"]
+    text = cache.catalog_text()
+    assert "Синее" in text and "доплата 15 USD/м²" in text and "+10% к цене" in text
+
+
+def test_services_of_the_owner_are_in_the_sum():
+    from src.engine.business import quote_text
+
+    cache = PricingCache()
+    for code, name, amount, unit, mode in (("a", "Монтаж", 50, "order", "always"), ("b", "Доставка", 10, "piece", "ask"),
+                                           ("c", "Защитная плёнка", 3, "sqm", "ask"), ("d", "Старая", 99, "order", "always")):
+        cache._prices[f"service_{code}"] = {"id": f"service_{code}", "name": name, "category": "service", "amount": amount,
+                                            "currency": "USD", "metadata": {"unit": unit, "mode": mode}}
+        if code != "d":
+            cache._published.add(f"service_{code}")
+    assert quote(cache)["total_price"] == 650
+    price = quote(cache, services={"service_b": 2, "service_c": 1, "service_d": 1})
+    assert [line["amount"] for line in price["details"]["services"]] == [50, 20, 12]
+    assert price["total_price"] == 682
+    text = quote_text("Раздвижная", price, "link")
+    assert "монтаж 50 $, доставка 20 $, защитная плёнка 12 $" in text
+    assert "Старая" not in cache.catalog_text()
+
+
+@pytest.mark.parametrize("given, kept", [
+    ("service_a", {"service_a": 1}), (["service_a", "service_b"], {"service_a": 1, "service_b": 1}),
+    ({"service_a": 2, "service_b": 0, "other": 1}, {"service_a": 2}), ({}, None), (5, None)])
+def test_model_may_name_services_in_different_ways(given, kept):
+    from src.models import RenderPartitionAction
+
+    assert RenderPartitionAction(shape="Прямая", height=2, width_a=2, services=given).services == kept

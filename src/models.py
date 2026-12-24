@@ -5,7 +5,7 @@ All Pydantic models for the system.
 from datetime import UTC, datetime
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Job(BaseModel):
@@ -67,6 +67,21 @@ class RenderPartitionAction(BaseModel):
     rows_right: Optional[int] = None
     cols_right: Optional[int] = None
     mullion_positions: Optional[dict] = None
+    services: Optional[dict[str, int]] = None
+
+    @field_validator("services", mode="before")
+    @classmethod
+    def _asked_services(cls, value):
+        """The model writes one service as a name, several as a list, or with a number of pieces."""
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, (list, tuple)):
+            value = {str(item): 1 for item in value}
+        if not isinstance(value, dict):
+            return None
+        counts = {str(key): min(100, int(count)) for key, count in value.items()
+                  if str(count).isdigit() and int(count) > 0 and str(key).startswith("service_")}
+        return counts or None
 
 
 class ScheduleMeasurementAction(BaseModel):

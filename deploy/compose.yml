@@ -38,7 +38,7 @@ services:
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
       WAHA_EVENTS_DOWNLOAD_MEDIA: "true"
-      WAHA_EVENTS_DOWNLOAD_MEDIA_MIMETYPES: image
+      WAHA_EVENTS_DOWNLOAD_MEDIA_MIMETYPES: image,audio
       WAHA_API_DOWNLOAD_MEDIA: "false"
       WHATSAPP_RESTART_ALL_SESSIONS: "true"
     volumes: ["sessions:/app/.sessions"]
@@ -76,7 +76,7 @@ services:
       PYTHONPATH: /app
       LLM_CLI_COMMAND: /usr/local/bin/agy
       LLM_CLI_FLAGS: "--no-server --disable-slash-commands --model gemini-helium-medium -p"
-      MAX_LLM_CONCURRENCY: "1"
+      MAX_LLM_CONCURRENCY: "2"
     command: ["uvicorn", "src.llm.sidecar:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     volumes: ["${HOME}/.local/bin/agy:/usr/local/bin/agy:ro", "../data/agy:/home/agent"]
     networks: [inference]

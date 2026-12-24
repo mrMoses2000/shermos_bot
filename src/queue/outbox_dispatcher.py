@@ -8,6 +8,7 @@ from src.bot.errors import PermanentSendError
 from src.bot.whatsapp_sender import manager_whatsapp_sender, whatsapp_sender
 from src.config import settings
 from src.db import postgres
+from src.llm.translate import in_client_language
 from src.utils.logger import setup_logger
 from src.utils.metrics import outbound_events_total
 
@@ -31,6 +32,10 @@ async def dispatch_once(pg_pool) -> int:
             await postgres.mark_outbound_dead(pg_pool, int(event["id"]), "telegram_decommissioned", generation=event.get("send_generation", 0))
             outbound_events_total.labels(channel=channel, status="dead").inc()
             continue
+        text = event.get("reply_text") or " "
+        if settings.waha_url and event.get("bot_type") != "manager":
+            # Before the claim, because the lease is short.
+            text = event.get("sent_text") or await in_client_language(pg_pool, event["chat_id"], text)
         generation = await postgres.claim_outbound(pg_pool, int(event["id"]))
         if generation is None:
             continue
@@ -46,7 +51,7 @@ async def dispatch_once(pg_pool) -> int:
             msg_id = await active_sender.send_message(
                 token,
                 chat_id,
-                event.get("reply_text") or " ",
+                text,
                 reply_markup=event.get("reply_markup"),
                 idempotency_key=event.get("idempotency_key"),
             )
@@ -57,6 +62,8 @@ async def dispatch_once(pg_pool) -> int:
             )
             outbound_events_total.labels(channel=channel, status="sent").inc()
             sent += 1
+            if text != (event.get("reply_text") or " ") and not event.get("sent_text"):
+                await postgres.keep_translation(pg_pool, int(event["id"]), text)
         except PermanentSendError as exc:
             await postgres.mark_outbound_dead(pg_pool, int(event["id"]), str(exc), generation=generation)
             outbound_events_total.labels(channel=channel, status="dead").inc()

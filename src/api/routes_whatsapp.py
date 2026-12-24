@@ -12,6 +12,7 @@ from src.utils.logger import setup_logger
 
 router = APIRouter()
 logger = setup_logger(__name__)
+MESSAGES_PER_HOUR = 90
 
 
 async def _get_redis_client(request: Request) -> RedisClient:
@@ -62,6 +63,12 @@ async def waha_inbound(request: Request):
     if not payload:
         return {"queued": False}
     redis = await _get_redis_client(request)
+    if payload["bridge_role"] == "client":
+        # The chat is open to everybody, and every message costs the model some seconds.
+        allowed, count = await redis.rate_limit_check(f"inbound:{payload['phone_e164']}", MESSAGES_PER_HOUR, 3600)
+        if not allowed:
+            logger.warning("client_writes_too_much", extra={"phone_end": payload["phone_e164"][-4:], "count": count})
+            return {"queued": False}
     async with request.app.state.pg_pool.acquire() as conn, conn.transaction():
         # A failed Redis write must roll back dedup so WAHA can retry.
         return await enqueue_whatsapp_inbound(conn, redis, payload)

@@ -138,7 +138,7 @@ def test_prompt_asks_for_short_speech_and_knows_the_moment():
     assert "Рендерить?" not in prompt.replace("рендерить?", "") and "до 35 слов" in prompt
     now = datetime(2026, 12, 23, 14, 5)
     assert "среда, 2026-12-23 14:05" in whatsapp_rules(None, 996, now)
-    assert "после 3D и цены" in whatsapp_rules({"collected_params": {}}, 996, now)
+    assert "только после расчёта" in whatsapp_rules({"collected_params": {}}, 996, now)
     params = {"_rendered_order_id": "a"}
     assert "«Записать вас на замер?»" in whatsapp_rules({"collected_params": params}, 996, now)
     agreed = whatsapp_rules({"collected_params": {**params, "_visit_consent": "a"}}, 996, now)
@@ -352,7 +352,7 @@ async def test_consent_in_other_words_books_and_tells_the_master_about_new_glass
     visit = await pool.fetchrow("SELECT status, notes FROM measurements")
     assert visit["status"] == "scheduled" and "стекло серое" in visit["notes"]
     told = await visits.last_said(pool, 70000000002, "manager")
-    assert "Что: Раздвижная, 2 створки, 3 на 2,7 м" in told and "После 3D клиент выбрал другое: стекло серое" in told
+    assert "Что: Раздвижная, 2 створки, 3 на 2,7 м" in told and "После расчёта клиент выбрал другое: стекло серое" in told
     assert "Клиент просит: взять образцы серого стекла." in told and "Клиент просит" in visit["notes"]
 
 

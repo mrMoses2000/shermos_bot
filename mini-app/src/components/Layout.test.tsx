@@ -56,7 +56,6 @@ describe("Layout navigation", () => {
       "orders",
       "clients",
       "pricing",
-      "materials",
       "gallery",
       "settings",
     ]);
@@ -93,7 +92,7 @@ describe("Layout navigation", () => {
     expect(getMoreSheet()).toBeNull();
   });
 
-  it("opens the Ещё menu with 4 remaining routes and moves focus to the first link", () => {
+  it("opens the Ещё menu with 3 remaining routes and moves focus to the first link", () => {
     renderLayout("dashboard", false);
 
     const moreBtn = getMoreButton();
@@ -109,14 +108,12 @@ describe("Layout navigation", () => {
     const links = Array.from(sheet!.querySelectorAll("a"));
     expect(links.map((a) => a.textContent?.trim())).toEqual([
       "Клиенты",
-      "Цены",
-      "Материалы",
+      "Материалы и цены",
       "Настройки",
     ]);
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
       "#clients",
       "#pricing",
-      "#materials",
       "#settings",
     ]);
     expect(document.activeElement).toBe(links[0]);
@@ -194,8 +191,8 @@ describe("Layout navigation", () => {
     expect(getMoreButton().getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("highlights Ещё trigger when current page is one of the 4 secondary routes", () => {
-    for (const page of ["clients", "pricing", "materials", "settings"] as const) {
+  it("highlights Ещё trigger when current page is one of the 3 secondary routes", () => {
+    for (const page of ["clients", "pricing", "settings"] as const) {
       renderLayout(page, false);
       const moreBtn = getMoreButton();
       expect(moreBtn.getAttribute("data-active")).toBe("true");

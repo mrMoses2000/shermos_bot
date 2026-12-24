@@ -238,7 +238,7 @@ def _views_html(token: str, keys: list[str], straight: bool, works=()) -> str:
         notes.append("Фото с пометкой «Пример работы» — наши готовые перегородки похожего типа.")
     if notes:
         strip += f'<p class="hint views-note">{" ".join(notes)}</p>'
-    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="3D и примеры работ">'
+    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="Картинки и примеры работ">'
             f'{"".join(inputs)}{"".join(shots)}{strip}</section>')
 
 

@@ -58,7 +58,7 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     assert "_visit_consent = есть" in build_prompt("да", None, state, [], catalog=catalog)
     prices["base_fixed_standard"]["amount"] = Decimal("157.33")
     prices["service_demo"] = {
-        "id": "service_demo", "category": "addon", "name": "Доставка", "metadata": {"unit": "piece", "manual": True},
+        "id": "service_demo", "category": "service", "name": "Доставка", "metadata": {"unit": "piece", "mode": "ask"},
         "currency": "USD", "amount": 47,
     }
     materials["glass_4"]["is_active"] = False
@@ -68,7 +68,7 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     state, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
     prompt = build_prompt("цена?", None, state, [], catalog=catalog)
     assert "157.33 USD/м²" in prompt and "130 USD/м²" not in prompt
-    assert "ручную" in prompt and "47 USD/шт." in prompt
+    assert "47 USD/шт., только если клиент попросит" in prompt
     assert "Рифлёное" not in prompt and "_textured" not in prompt
     assert "Белый глянцевый" not in prompt and "Медь" in prompt
     assert "Бишкек" in prompt and "88.1 KGS" in prompt

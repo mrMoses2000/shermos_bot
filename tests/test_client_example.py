@@ -58,11 +58,8 @@ async def test_picture_is_taken_only_from_our_whatsapp_server(pilot, monkeypatch
             pilot["payload"]["media"]["url"] = url
             result = await waha.normalize(pilot)
             assert "media_path" not in result and result["text"].endswith(waha.UNREADABLE)
-        # Staff pictures and other files are not downloaded.
-        pilot["payload"]["media"]["url"] = "http://x/api/files/default/a1.jpeg"
-        pilot["payload"]["from"] = "70000000002@c.us"
-        assert "media_path" not in await waha.normalize(pilot)
-        pilot["payload"].update({"from": "70000000003@c.us", "media": {"url": "http://x/api/files/default/v.mp4", "mimetype": "video/mp4"}})
+        # Other files are not downloaded.
+        pilot["payload"].update({"media": {"url": "http://x/api/files/default/v.mp4", "mimetype": "video/mp4"}})
         assert "media_path" not in await waha.normalize(pilot)
         assert len(asked) == 1
 
@@ -233,3 +230,29 @@ async def test_worker_does_not_change_the_job_that_the_queue_removes(monkeypatch
     before = voice.model_dump_json()
     await worker.process_client_job(voice, AsyncMock(), AsyncMock(), AsyncMock())
     assert heard == ["расшифровка"] and voice.model_dump_json() == before
+
+
+def test_bars_and_handle_of_the_photo_reach_the_order():
+    """The photo from the evening of 23 December: a black framed partition, bars in every leaf, a handle on the last one."""
+    seen = look.parse(
+        '{"subject":"partition","place":"room","shape":"straight","opening":"sliding_3","frame":"framed","glass":"clear",'
+        '"matting":"none","metal":"black","leaves":3,"bars_vertical":1,"bars_horizontal":4,"handle":true,"handle_leaf":3,'
+        '"handle_edge":"left"}')
+    text = look.describe(seen)
+    words, codes = text.split("Коды:")
+    assert "вертикальных в каждой створке 1, горизонтальных в каждой створке 4" in words
+    assert "ручка на 3-й створке слева, у левого края" in words
+    assert "матов" not in words and "matting=none" in codes, "nobody has to hear about what is absent"
+    for code in ("cols=6", "rows=5", "add_handle=true", "handle_sections=[3]", "handle_position=Лево"):
+        assert code in codes
+    plain = look.describe(seen.model_copy(update={"bars_vertical": 0, "bars_horizontal": 0, "handle": "no"}))
+    words, codes = plain.split("Коды:")
+    assert "перемыч" not in words and "ручк" not in words
+    assert "cols=3" in codes and "rows=1" in codes and "add_handle=false" in codes
+
+
+def test_the_model_is_told_to_name_only_what_is_there():
+    from src.llm.prompt_builder import build_prompt
+
+    prompt = build_prompt("Хочу такую", None, None, [], catalog="каталог")
+    assert "Называй только то, что в перегородке есть" in prompt and "Перемычки и ручку назови обязательно" in prompt

@@ -44,21 +44,28 @@ async def get(path: str) -> dict:
             return await resp.json()
 
 
-async def picture(media: dict) -> str | None:
-    """Take a client's picture from WAHA. The address in the event only gives the file name."""
-    from src.engine import example
+async def attachment(media: dict) -> tuple[str, str] | None:
+    """Take a picture or a voice message from WAHA. The address in the event only gives the file name.
 
+    Return the message type and the name of the stored file.
+    """
+    from src.engine import example, voice
+
+    mimetype = str(media.get("mimetype") or "")
+    sound = voice.kind_of(mimetype)
     path = urlsplit(str(media.get("url") or "")).path
-    if not _FILE.fullmatch(path) or ".." in path:
+    if not (sound or mimetype.startswith("image/")) or not _FILE.fullmatch(path) or ".." in path:
         return None
     headers = {"X-Api-Key": settings.waha_api_key}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(settings.waha_url + path, headers=headers, allow_redirects=False) as resp:
                 resp.raise_for_status()
-                return await example.store(await example.read_limited(resp))
-    except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-        logger.warning("client_picture_not_loaded", extra={"error_type": type(exc).__name__})
+                if sound:
+                    return "voice", await voice.store(await example.read_limited(resp, voice.MAX_BYTES), sound)
+                return "image", await example.store(await example.read_limited(resp))
+    except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as exc:
+        logger.warning("attachment_not_loaded", extra={"mimetype": mimetype[:40], "error_type": type(exc).__name__})
         return None
 
 
@@ -91,22 +98,22 @@ async def normalize(event: dict) -> dict | None:
             raise ValueError("Unresolved WhatsApp LID")
     phone = phone_of(jid)
     if not audience_includes(phone) or phone == me:
+        if phone and phone != me:
+            # Without this line nobody can tell a silent bot from a closed one.
+            logger.warning("waha_sender_not_in_audience", extra={"phone_end": phone[-4:]})
         return None
     role = "manager" if phone in settings.manager_whatsapp_numbers_list else "client"
     body = (msg.get("body") or "").strip()
     media = msg.get("media") or {}
-    name = None
-    if msg.get("hasMedia"):
-        kind = str(media.get("mimetype") or "")
-        if role == "client" and kind.startswith("image/"):
-            name = await picture(media)
-        if name is None:
-            body = f"{body}\n{UNREADABLE}".strip()
-    if not body and not name:
+    file = await attachment(media) if msg.get("hasMedia") else None
+    if msg.get("hasMedia") and not file:
+        body = f"{body}\n{UNREADABLE}".strip()
+    if not body and not file:
         return None
     return {
         "external_id": str(msg["id"]), "text": body[:6000], "phone_e164": phone,
         "jid": jid, "bridge_role": role,
         **({"reply_to": quote} if (quote := _quote(msg)) else {}),
-        **({"msg_type": "image", "media_path": name, "media_mime": "image/jpeg"} if name else {}),
+        **({"msg_type": file[0], "media_path": file[1],
+            "media_mime": "image/jpeg" if file[0] == "image" else str(media["mimetype"])[:80]} if file else {}),
     }

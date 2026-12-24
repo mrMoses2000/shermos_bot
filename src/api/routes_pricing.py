@@ -2,8 +2,10 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
+
+import asyncpg
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -13,9 +15,17 @@ from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
 from src.engine.pricing_cache import pricing_cache
+from src.engine.pricing_engine import calculate_price
+from src.llm.live_catalog import price_args
+from src.models import RenderPartitionAction
 from src.utils.json_tools import ensure_json_object
+from src.utils.query_parser import normalize_render_params
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"], dependencies=[Depends(require_auth)])
+
+
+Amount = Annotated[float, Field(ge=0, le=99999999, allow_inf_nan=False)]
+Color = Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=3, max_length=4)]
 
 
 class PricePatch(BaseModel):
@@ -29,8 +39,8 @@ class PricePatch(BaseModel):
 
 class MaterialPatch(BaseModel):
     kind: str | None = None
-    name: str | None = None
-    color: list[float] | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    color: Color | None = None
     roughness: float | None = None
     price_modifier: float | None = None
     metadata: dict | None = None
@@ -42,11 +52,15 @@ class MaterialActiveBody(BaseModel):
 
 class MaterialCreate(BaseModel):
     kind: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    color: list[float] | None = None
+    name: str = Field(min_length=1, max_length=100)
+    color: Color | None = None
     roughness: float | None = None
     price_modifier: float | None = None
     metadata: dict | None = None
+    # Prices of the new material. An empty price of glass means that the master names it after the visit.
+    framed: Amount | None = None
+    frameless: Amount | None = None
+    percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 class CodegenResolveBody(BaseModel):
@@ -66,29 +80,64 @@ def _actor_phone(request: Request) -> str | None:
 
 @router.get("/prices")
 async def get_prices(pool=Depends(get_pool)):
-    return {"items": await postgres.get_prices(pool)}
+    """Rows that take part in calculations, and services, even switched off."""
+    return {"items": [row for row in await postgres.get_prices(pool)
+                      if row.get("is_active", True) or row["category"] == "service"]}
 
 
-class AddOn(BaseModel):
+class Service(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    amount: float = Field(ge=0, le=99999999, allow_inf_nan=False)
-    unit: Literal["sqm", "piece"]
+    amount: Amount
+    unit: Literal["sqm", "piece", "order"]
+    # "always": in every calculation. "ask": only when the client asks for it.
+    mode: Literal["always", "ask"] = "ask"
 
 
 @router.post("/prices")
-async def add_price(item: AddOn, request: Request, pool=Depends(get_pool)):
+async def add_service(item: Service, request: Request, pool=Depends(get_pool)):
     if not item.name.strip():
         raise HTTPException(422, "Введите название услуги")
     async with pool.acquire() as conn, conn.transaction():
         price = await conn.fetchrow(
             """INSERT INTO prices(id,name,category,amount,currency,metadata)
-               VALUES($1,$2,'addon',$3,'USD',$4) RETURNING *""",
-            "service_" + uuid4().hex, item.name.strip(), Decimal(str(item.amount)),
-            {"unit": item.unit, "manual": True},
+               VALUES($1,$2,'service',$3,'USD',$4) RETURNING *""",
+            "service_" + uuid4().hex[:8], item.name.strip(), Decimal(str(item.amount)),
+            {"unit": item.unit, "mode": item.mode},
         )
         await _record(conn, price, None, request)
     pricing_cache._loaded_at = 0
     return dict(price)
+
+
+class ServicePatch(BaseModel):
+    unit: Literal["sqm", "piece", "order"] | None = None
+    mode: Literal["always", "ask"] | None = None
+    is_active: bool | None = None
+
+
+@router.patch("/services/{price_id}")
+async def change_service(price_id: str, patch: ServicePatch, pool=Depends(get_pool)):
+    rules = patch.model_dump(exclude_none=True, exclude={"is_active"})
+    row = await pool.fetchrow("""
+        UPDATE prices SET metadata = metadata || $2::jsonb, is_active = coalesce($3, is_active)
+        WHERE id=$1 AND category='service' RETURNING *
+    """, price_id, rules, patch.is_active)
+    if not row:
+        raise HTTPException(404, "Услуга не найдена.")
+    pricing_cache._loaded_at = 0
+    return dict(row)
+
+
+@router.post("/preview")
+async def preview(details: RenderPartitionAction, pool=Depends(get_pool)):
+    """The same calculation that the client gets. Nothing is saved."""
+    await pricing_cache.reload(pool)
+    params = normalize_render_params(details.model_dump(exclude_none=True))
+    try:
+        pricing_cache.require_quotable(params)
+        return calculate_price(**price_args(params))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "Для такого набора не хватает цены.") from exc
 
 
 async def _record(conn, price, previous, request):
@@ -144,7 +193,7 @@ async def price_history(pool=Depends(get_pool)):
     rows = await pool.fetch("""
         SELECT h.id,h.price_id,h.name,h.old_amount,h.new_amount,h.currency,h.created_at,
             CASE WHEN h.actor IS NOT NULL THEN '••• ' || right(h.actor,4) END AS actor,
-            (h.old_amount IS NOT NULL AND h.price_version=p.updated_at
+            (h.old_amount IS NOT NULL AND p.is_active AND h.price_version=p.updated_at
              AND p.amount=h.new_amount AND h.currency=p.currency) AS can_restore
         FROM price_history h JOIN prices p ON p.id=h.price_id ORDER BY h.id DESC LIMIT 100
     """)
@@ -204,6 +253,8 @@ async def create_material(body: MaterialCreate, request: Request, pool=Depends(g
             price_modifier=body.price_modifier,
             metadata=body.metadata,
             actor_phone=_actor_phone(request),
+            prices={"percent": body.percent} if body.kind == "frame" else
+                   {"framed": body.framed, "frameless": body.frameless},
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -213,7 +264,11 @@ async def create_material(body: MaterialCreate, request: Request, pool=Depends(g
 
 @router.patch("/materials/{material_id}")
 async def update_material(material_id: str, patch: MaterialPatch, pool=Depends(get_pool)):
-    result = await postgres.update_material(pool, material_id, **patch.model_dump(exclude_none=True))
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            result = await postgres.update_material(conn, material_id, **patch.model_dump(exclude_none=True))
+    except asyncpg.UniqueViolationError as exc:
+        raise HTTPException(409, "Материал с таким названием уже есть.") from exc
     pricing_cache._loaded_at = 0
     return result
 

@@ -232,7 +232,9 @@ async def take_following_messages(pool, chat_id: int, update_id: int) -> list[di
     taken = []
     for row in rows:
         picture = row["msg_type"] == "image" and row["media_path"]
-        if (not picture and row["msg_type"] != "text") or (picture and any(t["media_path"] for t in taken)):
+        voice = row["msg_type"] == "voice" and row["media_path"]
+        if (not picture and not voice and row["msg_type"] != "text") or (
+                picture and any(t["msg_type"] == "image" for t in taken)):
             break
         if re.match(r"\s*(/|отмен|отклоня|соглас|адрес)", row["text"], re.I):
             break
@@ -283,6 +285,7 @@ async def insert_outbound_event(
     external_chat_id: str | None = None,
     idempotency_key: str | None = None,
     sending: bool = False,
+    sent_text: str | None = None,
 ) -> int | None:
     return await pool.fetchval(
         """
@@ -294,10 +297,10 @@ async def insert_outbound_event(
             inbound_event_id,
             channel,
             external_chat_id,
-            idempotency_key, reserved_until
+            idempotency_key, reserved_until, sent_text
         )
         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8,
-                CASE WHEN $9 THEN clock_timestamp() + interval '90 seconds' END)
+                CASE WHEN $9 THEN clock_timestamp() + interval '90 seconds' END, $10)
         ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
         DO NOTHING
         RETURNING id
@@ -311,7 +314,20 @@ async def insert_outbound_event(
         external_chat_id,
         idempotency_key,
         sending,
+        sent_text,
     )
+
+
+async def keep_translation(pool, event_id: int, sent_text: str) -> None:
+    """``reply_text`` stays Russian for the staff and for the rules. This is what the client got."""
+    await pool.execute("UPDATE outbound_events SET sent_text=$2 WHERE id=$1", event_id, sent_text)
+
+
+async def original_text(pool, chat_id: int, sent_text: str) -> str:
+    """Our Russian text behind a message that the client quotes in their own language."""
+    return await pool.fetchval(
+        "SELECT reply_text FROM outbound_events WHERE chat_id=$1 AND left(sent_text, 1000)=$2 ORDER BY id DESC LIMIT 1",
+        chat_id, sent_text) or sent_text
 
 
 async def revive_failed_outbound_by_key(pool, idempotency_key: str) -> int:
@@ -506,10 +522,11 @@ async def get_dialogue(pool, chat_id: int, after_message_id: int = 0) -> list[di
 async def get_client_past(pool, chat_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The latest calculations and visits of this client, oldest first."""
     orders = await pool.fetch(
-        "SELECT created_at, status, details_json, price FROM orders WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 8", chat_id)
+        "SELECT created_at, status, details_json, price, versions FROM orders WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 8", chat_id)
     visits = await pool.fetch(
         "SELECT scheduled_time, status FROM measurements WHERE client_chat_id=$1 ORDER BY id DESC LIMIT 5", chat_id)
-    return _rows_to_dicts(reversed(orders), object_fields=("details_json", "price")), _rows_to_dicts(reversed(visits))
+    return _rows_to_dicts(
+        reversed(orders), object_fields=("details_json", "price"), array_fields=("versions",)), _rows_to_dicts(reversed(visits))
 
 
 async def clear_chat_messages(pool, chat_id: int) -> None:
@@ -767,6 +784,10 @@ async def get_client_by_chat_id(pool, chat_id: int) -> dict[str, Any] | None:
     return _row_to_dict(await pool.fetchrow("SELECT * FROM clients WHERE chat_id=$1", chat_id))
 
 
+async def set_client_language(pool, chat_id: int, language: str) -> None:
+    await pool.execute("UPDATE clients SET language=$2, updated_at=now() WHERE chat_id=$1", chat_id, language)
+
+
 async def create_client(pool, chat_id: int, first_name: str = "", username: str = "") -> dict[str, Any]:
     row = await pool.fetchrow(
         """
@@ -864,6 +885,26 @@ async def create_order(
         ensure_json_object(price),
     )
     return _row_to_dict(row, object_fields=("details_json", "render_paths", "price")) or {}
+
+
+async def revise_order(
+    pool, request_id: str, details_json: dict, render_paths: dict, price: dict, change: str
+) -> dict[str, Any] | None:
+    """Put a changed design into the same order and keep the previous variant. None: the order is closed or in work.
+
+    An order that the master has already agreed becomes new again, because it is about something else now.
+    """
+    row = await pool.fetchrow(
+        """
+        UPDATE orders SET
+            versions = versions || jsonb_build_object(
+                'at', now(), 'details', details_json, 'price', price, 'change', $5::text),
+            details_json=$2::jsonb, render_paths=$3::jsonb, price=$4::jsonb, status='new', updated_at=now()
+        WHERE request_id=$1 AND status IN ('new', 'confirmed') RETURNING *
+        """,
+        request_id, ensure_json_object(details_json), ensure_json_object(render_paths), ensure_json_object(price), change,
+    )
+    return _row_to_dict(row, object_fields=("details_json", "render_paths", "price"), array_fields=("versions",))
 
 
 async def get_order(pool, request_id: str) -> dict[str, Any] | None:
@@ -1167,8 +1208,9 @@ async def create_material_with_codegen(
     price_modifier: float | None,
     metadata: dict[str, Any] | None,
     actor_phone: str | None,
+    prices: dict[str, float | None] | None = None,
 ) -> dict[str, Any]:
-    """Insert a new material from the master CMS.
+    """Insert a new material from the master CMS together with its price rows.
 
     Behavior:
       - If canonical_key collides with an existing row, we restore that row
@@ -1177,6 +1219,7 @@ async def create_material_with_codegen(
       - Otherwise INSERT with pending_codegen=true and queue a codegen_task.
     """
     from src.config import settings
+    from src.engine.pricing_cache import material_prices
     direct = bool(settings.waha_url and kind in {"frame", "glass"} and color and len(color) == 4)
     canonical_key = canonicalize_material_key(kind, name)
     async with pool.acquire() as conn:
@@ -1207,6 +1250,7 @@ async def create_material_with_codegen(
                 )
                 result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
                 result["_restored"] = True
+                await _add_prices(conn, material_prices(result, percent=None), actor_phone)
                 return result
 
             new_id = f"{kind}_{uuid4().hex[:8]}"
@@ -1263,7 +1307,29 @@ async def create_material_with_codegen(
                 )
             result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
             result["_restored"] = False
+            await _add_prices(conn, material_prices(result, **(prices or {})), actor_phone)
             return result
+
+
+async def _add_prices(conn, rows: list[dict[str, Any]], actor_phone: str | None) -> None:
+    """Price rows that a material needs. Existing ones keep their amounts."""
+    for item in rows:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO prices (id, name, category, amount, currency, metadata)
+            VALUES ($1, $2, $3, $4::text::numeric, $5, $6::jsonb)
+            ON CONFLICT (id) DO NOTHING RETURNING *
+            """,
+            item["id"], item["name"], item["category"], str(item["amount"]), item["currency"], item["metadata"],
+        )
+        if row and not item["metadata"].get("unset"):
+            await conn.execute(
+                """
+                INSERT INTO price_history (price_id, name, old_amount, new_amount, currency, actor, price_version)
+                VALUES ($1, $2, NULL, $3, $4, $5, $6)
+                """,
+                row["id"], row["name"], row["amount"], row["currency"], actor_phone, row["updated_at"],
+            )
 
 
 async def list_codegen_tasks(
@@ -1310,6 +1376,9 @@ async def mark_codegen_task(
 async def update_material(pool, material_id: str, **fields: Any) -> dict[str, Any]:
     allowed = {"kind", "name", "color", "roughness", "metadata", "price_modifier"}
     updates = {key: value for key, value in fields.items() if key in allowed and value is not None}
+    if updates.get("name"):
+        kind = updates.get("kind") or material_id.split("_", 1)[0]
+        updates["canonical_key"] = canonicalize_material_key(kind, updates["name"])
     values: list[Any] = []
     fragments: list[str] = []
     for key, value in updates.items():
@@ -1331,7 +1400,12 @@ async def update_material(pool, material_id: str, **fields: Any) -> dict[str, An
         )
     if row is None:
         raise ValueError(f"Material not found: {material_id}")
-    return _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
+    result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
+    if updates.get("name"):
+        from src.engine.pricing_cache import material_prices
+        for item in material_prices({"kind": kind, **result, "id": material_id, "name": updates["name"]}):
+            await pool.execute("UPDATE prices SET name=$2 WHERE id=$1", item["id"], item["name"])
+    return result
 
 
 async def seed_default_materials(pool) -> None:

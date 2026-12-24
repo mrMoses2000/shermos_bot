@@ -17,6 +17,18 @@ def _area(shape: str, height: float, width_a: float, width_b: float = 0, width_c
     return round(total_width * height, 3)
 
 
+def service_lines(pc: PricingCache, area: float, asked: dict[str, int] | None) -> list[dict[str, Any]]:
+    """Services in this calculation: the constant ones and those that the client asked for."""
+    lines = []
+    for row in pc.services():
+        meta = row.get("metadata") or {}
+        count = (asked or {}).get(row["id"]) or (1 if meta.get("mode") == "always" else 0)
+        if count:
+            times = area if meta.get("unit") == "sqm" else count if meta.get("unit") == "piece" else 1
+            lines.append({"id": row["id"], "name": row["name"], "amount": round(float(row["amount"]) * times, 2)})
+    return lines
+
+
 def calculate_price(
     shape: str,
     height: float,
@@ -37,6 +49,7 @@ def calculate_price(
     shape_side: str | None = None,
     door_width: float | None = None,
     matting_style: str | None = None,
+    services: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     pc = cache or pricing_cache
     params = {"place": place, "system": system, "shape": shape, "partition_type": partition_type,
@@ -49,10 +62,10 @@ def calculate_price(
                 "details": {"area_sq_m": area, "partition_type": partition_type, "matting": matting}}
 
     family = pc.family(params)
-    base_rate = pc.get_family_rate(family) if family else pc.get_base_rate(partition_type, glass_type)
+    base_rate = pc.get_family_rate(family) if family else pc.get_base_rate(partition_type)
     base_price = area * base_rate
 
-    glass_price = area * pc.glass_surcharge(glass_type) if family else 0.0
+    glass_price = area * (pc.glass_surcharge(glass_type, framed=not family) or 0.0)
 
     matting_price = 0.0
     if matting != "none":
@@ -67,14 +80,14 @@ def calculate_price(
 
     subtotal = base_price + glass_price + matting_price + pattern_price
 
-    frame_surcharge = 0.0
-    if pc.is_frame_nonblack(frame_color):
-        frame_surcharge = subtotal * pc.get_frame_modifier_pct()
+    frame_surcharge = subtotal * (pc.frame_percent(frame_color) or 0.0) / 100
 
     subtotal_with_frame = subtotal + frame_surcharge
     discount_rate, discount_threshold = pc.get_volume_discount()
     discount = subtotal_with_frame * discount_rate if area > discount_threshold else 0.0
-    total = subtotal_with_frame - discount + handle_price
+    # The volume discount is for the partition itself, not for delivery and other services.
+    extra = service_lines(pc, area, services)
+    total = subtotal_with_frame - discount + handle_price + sum(line["amount"] for line in extra)
 
     return {
         "total_price": round(total, 2),
@@ -91,6 +104,7 @@ def calculate_price(
             "frame_surcharge": round(frame_surcharge, 2),
             "volume_discount": round(discount, 2),
             "handle_price": handle_price,
+            "services": extra,
             "rows": rows,
             "cols": cols,
         },

@@ -268,7 +268,7 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
         end = start + width
         _framed_leaf(wall, start, end, 0.006, z1 - head, rows, max(1, round(cols / leaves)), zones, n)
         if handle and index in gripped:
-            left = index == 0 or (leaves == 4 and index == 2)
+            left = index == 0 or (leaves == 4 and index == 2) or position == "Лево"
             _pull(wall, start + 0.016 if left else end - 0.016, 0.96, 1.18, n, 0.006, 0.040)
         start = end - (0.0 if leaves == 4 and index == 1 else overlap)
 
@@ -329,6 +329,27 @@ def glass_width(details: dict) -> float:
     a, b, c = (_number(details, k) for k in ("width_a", "width_b", "width_c"))
     points = _path(details.get("shape"), details.get("shape_side"), a, b, c, _number(details, "door_width"))
     return round(sum(hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip(points, points[1:])), 3)
+
+
+# The look of the first catalogue colours was tuned by eye: (catalogue colour, colour in the room picture).
+_TUNED = {
+    "glass": {"1": ((0.85, 0.95, 1.0), (0.93, 0.975, 0.955)), "2": ((0.45, 0.5, 0.55), (0.36, 0.385, 0.40)),
+              "3": ((0.65, 0.45, 0.28), (0.56, 0.41, 0.28)), "4": ((0.8, 0.9, 0.95), (0.94, 0.975, 0.96))},
+    "frame": {"1": ((0.05, 0.05, 0.05), (0.012, 0.012, 0.013)), "2": ((0.95, 0.95, 0.92), (0.86, 0.86, 0.84)),
+              "3": ((0.65, 0.65, 0.62), (0.80, 0.81, 0.82)), "4": ((0.5, 0.32, 0.18), (0.34, 0.20, 0.105)),
+              "5": ((0.95, 0.72, 0.25), (0.83, 0.58, 0.24))},
+}
+_POWER = {"glass": 1.28, "frame": 2.2}
+
+
+def shade(kind: str, code: str, color) -> tuple[float, float, float]:
+    """Colour of glass or metal in the room picture. A colour changed by the owner moves the tuned look by the same step."""
+    first, look = _TUNED[kind].get(str(code), (None, None))
+    color = tuple(float(c) for c in (color or first or (0.8, 0.8, 0.8))[:3])
+    if first is None:
+        first = look = (0.0, 0.0, 0.0)
+    power = _POWER[kind]
+    return tuple(round(min(0.98, max(0.005, base + c ** power - f ** power)), 4) for c, f, base in zip(color, first, look))
 
 
 def _number(details, *keys, default=0.0):

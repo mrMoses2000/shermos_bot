@@ -1,0 +1,179 @@
+"""A changed design stays in the same order. Real database, no renderer and no model."""
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.config import settings
+from src.db import postgres
+from src.engine import photo_jobs
+from src.engine import visit_decisions as visits
+from src.llm import actions_applier, dialogue, translate
+from src.queue import worker
+from tests.test_natural_chat import CHAT, _workday, chat  # noqa: F401
+
+pytestmark = pytest.mark.integration
+OWNER = 70000000002
+DESIGN = {"place": "room", "system": "framed", "shape": "Прямая", "partition_type": "sliding_3", "height": 2.7, "width_a": 3,
+          "glass_type": "1", "frame_color": "1", "matting": "none", "rows": 5, "cols": 6, "add_handle": True,
+          "handle_position": "Лево", "handle_sections": [3], "handle_side": "both"}
+
+
+@pytest.fixture
+async def shop(chat, monkeypatch, tmp_path):  # noqa: F811
+    for key, value in {"photo_worker_token": "t" * 40, "waha_send_images": True, "jwt_secret": "s" * 40,
+                       "mini_app_url": "https://x.kg", "renders_dir": str(tmp_path)}.items():
+        monkeypatch.setattr(settings, key, value)
+    await postgres.seed_default_prices(chat.pool)
+    await postgres.seed_default_materials(chat.pool)
+    monkeypatch.setattr(actions_applier, "render_partition", AsyncMock(
+        side_effect=lambda params, folder, _settings: {"render_paths": {"0deg": f"{tmp_path}/{folder}/0.png"}}))
+
+    async def ask(text, reply="Считаю", **actions):
+        change = actions.pop("change", None)
+        if change is not None:
+            actions |= {"render_partition": {**DESIGN, **change},
+                        "state_patch": {"mode": "rendering", "step": "confirm", "collected_params": {**DESIGN, **change}}}
+        chat.model.return_value = json.dumps({"reply_text": reply, "actions": actions})
+        await chat.handle(await chat.arrive(text))
+
+    async def orders():
+        return await chat.pool.fetch("SELECT * FROM orders WHERE chat_id=$1 ORDER BY created_at", CHAT)
+
+    async def staff():
+        return [row["reply_text"] for row in await chat.pool.fetch(
+            "SELECT reply_text FROM outbound_events WHERE bot_type='manager' ORDER BY id")]
+
+    return SimpleNamespace(chat=chat, pool=chat.pool, sent=chat.sent, ask=ask, orders=orders, staff=staff)
+
+
+async def test_new_glass_and_handle_change_the_same_order(shop):
+    await shop.ask("да, посчитайте", change={})
+    first = (await shop.orders())[0]
+    quote = next(text for text in shop.sent if text.startswith("Готово"))
+    assert "Картинку, как это будет смотреться в интерьере, пришлю" in quote and "3D" not in "".join(shop.sent)
+    shop.chat.sender.send_photo.assert_not_awaited()
+    assert "Новый расчёт" in (await shop.staff())[-1]
+
+    await shop.ask("давайте серое и без ручки", change={"glass_type": "2", "add_handle": False})
+    rows = await shop.orders()
+    assert [row["request_id"] for row in rows] == [first["request_id"]], "a second request for the same partition"
+    assert rows[0]["details_json"]["glass_type"] == "2" and len(rows[0]["versions"]) == 1
+    assert "Готово, поменял. Новый расчёт по той же ссылке" in shop.sent[-1]
+    news = (await shop.staff())[-1]
+    assert f"Клиент изменил заказ {first['request_id'].split('-')[0]}" in news
+    assert "→ серое" in news and "убрали ручку" in news
+
+    past = await dialogue.past(shop.pool, CHAT)
+    assert "Вариант 1:" in past and '"glass_type": "1"' in past and '"add_handle": true' in past
+    await shop.ask("верните первый вариант", change={})
+    rows = await shop.orders()
+    assert len(rows) == 1 and rows[0]["details_json"]["glass_type"] == "1" and len(rows[0]["versions"]) == 2
+
+    calls = len(shop.sent)
+    await shop.ask("спасибо", reply="Пожалуйста", change={})
+    assert shop.sent[calls:] == ["Пожалуйста"] and len((await shop.orders())[0]["versions"]) == 2
+
+
+async def test_agreed_order_can_be_changed_and_booked(shop):
+    await shop.ask("посчитайте", change={})
+    rid = (await shop.orders())[0]["request_id"]
+    await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    # The evening of 23 December: a visit for an agreed order was refused.
+    await postgres.insert_outbound_event(shop.pool, CHAT, "Записать вас на замер?", channel="whatsapp", external_chat_id=str(CHAT))
+    day = f"{_workday(2):%Y-%m-%d}"
+    params = {"measurement_date": day, "measurement_time": "17:00", "measurement_name": "Айбек",
+              "measurement_phone": f"+{CHAT}", "measurement_address": "Манаса 1"}
+    await shop.ask("могу после обеда, часов в 5 вечера", schedule_measurement={
+        "date": day, "time": "17:00", "client_name": "Айбек", "phone": f"+{CHAT}", "address": "Манаса 1"},
+        state_patch={"mode": "scheduling", "step": "measurement", "collected_params": params})
+    assert shop.sent[-1].startswith("Записал вас на"), shop.sent[-1]
+
+    await shop.ask("поменяйте стекло на бронзу", change={"glass_type": "3"})
+    order = (await shop.orders())[0]
+    assert order["request_id"] == rid and order["status"] == "new"
+    assert "Вы его уже согласовали" in (await shop.staff())[-1]
+
+
+async def test_order_in_work_and_another_partition_stay_apart(shop):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]["request_id"]
+    await shop.ask("нужна ещё одна такая же в спальню", reply="Какая там ширина?", another_partition=True,
+                   state_patch={"mode": "collecting", "step": "dims", "collected_params": {"object_type": "Спальня"}})
+    await shop.ask("такая же", change={})
+    rows = await shop.orders()
+    assert len(rows) == 2 and [row["status"] for row in rows] == ["new", "new"] and rows[0]["request_id"] == first
+    assert not rows[0]["versions"]
+    # From here on changes belong to the second partition.
+    await shop.ask("вторую сделайте серой", change={"glass_type": "2"})
+    rows = await shop.orders()
+    assert len(rows) == 2 and [len(row["versions"]) for row in rows] == [0, 1]
+
+    await shop.pool.execute("UPDATE orders SET status='in_progress'")
+    await shop.ask("а сделайте бронзу", change={"glass_type": "3"})
+    rows = await shop.orders()
+    assert len(rows) == 3 and rows[1]["details_json"]["glass_type"] == "2", "the master already builds this one"
+
+
+async def test_changed_order_gets_a_new_picture_and_the_late_old_one_is_refused(shop, tmp_path):
+    await shop.ask("посчитайте", change={})
+    task = await photo_jobs.claim(shop.pool)
+    await shop.ask("серое", change={"glass_type": "2", "services": {"service_a": 1}})
+    assert not await photo_jobs.is_current(shop.pool, task["id"], task["attempt"])
+    again = await photo_jobs.claim(shop.pool)
+    assert (again["id"], again["attempt"]) == (task["id"], 2)
+    assert again["job"]["details"]["glass_type"] == "2" and "services" not in again["job"]["details"]
+    for attempt in (2, 3, 4):
+        await photo_jobs.fail(shop.pool, task["id"], attempt, "нет памяти")
+        await photo_jobs.claim(shop.pool)
+    assert await shop.pool.fetchval("SELECT status FROM photo_jobs") == "failed"
+    assert await photo_jobs.admit_delay(shop.pool) == 1 and await photo_jobs.admit_delay(shop.pool) == 0
+    assert "нарисовать не получилось" in await visits.last_said(shop.pool, CHAT)
+    assert "Нарисовать её не удалось" in (await shop.staff())[-1]
+
+
+async def test_question_about_something_else_goes_to_the_master_with_phones_once(shop, monkeypatch):
+    monkeypatch.setattr(settings, "manager_whatsapp_numbers", "77010203040,996700000004")
+    await shop.ask("у меня в окне стекло треснуло", reply="Это подскажет мастер, передал ему.",
+                   ask_master="Треснуло стекло в окне, можно ли заменить")
+    assert shop.sent[-1] == ("Это подскажет мастер, передал ему.\n\nМожно написать или позвонить и напрямую: "
+                             "+996 700 000 004 или +7 701 020 30 40.")
+    news = await shop.staff()
+    assert len(news) == 2 and "«Треснуло стекло в окне, можно ли заменить»" in news[0] and f"wa.me/{CHAT}" in news[0]
+    await shop.ask("а зеркала делаете?", reply="Тоже передал мастеру.", ask_master="Делаете ли зеркала")
+    assert shop.sent[-1] == "Тоже передал мастеру." and len(await shop.staff()) == 4
+
+
+async def test_kyrgyz_client_gets_kyrgyz_and_the_rules_stay_russian(shop, monkeypatch):
+    translate._done.clear()
+    monkeypatch.setattr(translate, "call_llm", AsyncMock(side_effect=lambda prompt: "KY " + prompt.split("\n\n", 1)[1]))
+    await shop.ask("эсептеп бериңиз", reply="Азыр эсептейм", language="ky", change={})
+    assert shop.sent[0] == "Азыр эсептейм" and shop.sent[1].startswith("KY Готово!")
+    assert (await visits.last_said(shop.pool, CHAT)).startswith("Готово!")
+    assert not any(text.startswith("KY") for text in await shop.staff())
+    # The client quotes our translated message, the rules look at its Russian original.
+    assert (await postgres.original_text(shop.pool, CHAT, shop.sent[1])).startswith("Готово!")
+    when = _workday(2)
+    await shop.pool.execute("INSERT INTO measurements(client_chat_id, scheduled_time, status, address) "
+                            "VALUES ($1,$2,'confirmed','Манаса 1')", CHAT, when)
+    question = visits.cancel_question({"scheduled_time": when})
+    await shop.ask("келбей эле коюңуз", reply=f"Түшүндүм. {question}", language="ky")
+    assert shop.sent[-1] == f"Түшүндүм. KY {question}"
+    await shop.ask("ооба")
+    assert await shop.pool.fetchval("SELECT status FROM measurements") == "cancelled"
+
+
+async def test_two_voice_messages_get_one_answer(shop, monkeypatch):
+    from src.engine import voice
+
+    monkeypatch.setattr(voice, "words", AsyncMock(side_effect=["Нужна перегородка", "Три на два семьдесят"]))
+    first = await shop.chat.arrive("голосовое", msg_type="voice", media_path="a.ogg")
+    await shop.chat.arrive("голосовое", msg_type="voice", media_path="b.ogg")
+    await shop.chat.handle(first.model_copy(update={"media_path": "a.ogg"}))
+    prompt = shop.chat.model.await_args.args[0]
+    assert f"{voice.MARK}\nНужна перегородка\n{voice.MARK}\nТри на два семьдесят" in prompt
+    assert shop.sent == ["Ответ"]
+    voice.words.side_effect = RuntimeError
+    await shop.chat.handle((await shop.chat.arrive("голосовое", msg_type="voice")).model_copy(update={"media_path": "c.ogg"}))
+    assert "Не получилось расслышать" in shop.sent[-1]

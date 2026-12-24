@@ -17,8 +17,9 @@ from pathlib import Path
 from src.bot.transcribe import TranscriptionError, extract_voice_file_id, transcribe_voice
 from src.bot.whatsapp_sender import WhatsAppSender, manager_whatsapp_sender, whatsapp_sender
 from src.bot.sender_common import send_and_record
+from src.bot.whatsapp_ingress import as_client_key, staff_mode
 from src.config import settings
-from src.engine import order_stages, photo_jobs
+from src.engine import order_stages, photo_jobs, voice
 from src.engine.business import price_label, product_name, quote_text
 from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
 from src.db import postgres
@@ -29,8 +30,10 @@ from src.llm.conversation_memory import refresh_conversation_memory_if_needed
 from src.llm.dialogue import past, pause_note, quoted, with_quote, without_quote
 from src.llm.executor import call_llm
 from src.llm.health_check import run_gemini_health_check
+from src.llm.hear import ATTEMPTS as HEAR_ATTEMPTS, SECONDS as HEAR_SECONDS
 from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
+from src.llm.translate import CODE as LANGUAGE, in_client_language
 from src.models import Job
 from src.queue.outbox_dispatcher import run_outbox_dispatcher
 from src.utils.logger import setup_logger
@@ -41,13 +44,18 @@ logger = setup_logger(__name__)
 CLIENT_QUEUE = "queue:incoming"
 CLIENT_PROCESSING_QUEUE = "queue:processing:client"
 CLIENT_DELAYED_QUEUE = "queue:delayed:incoming"
+# A colleague who tries the bot as a client becomes a master again by the next day.
+AS_CLIENT_SECONDS = 12 * 3600
 MANAGER_QUEUE = "queue:manager"
 MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
 # Reading a client's picture comes on top of the usual answer. An unreadable answer is asked for twice.
 # The answer is thought over again while the client keeps writing, but only during the first seconds.
 RETHINK_SECONDS = 60
 CLIENT_LOCK_TTL_SECONDS = (
-    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LOOK_ATTEMPTS * LOOK_SECONDS)
+    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LOOK_ATTEMPTS * LOOK_SECONDS
+    + 2 * HEAR_ATTEMPTS * HEAR_SECONDS)
+# So many clients get their answers side by side. The rest wait for their turn.
+CLIENT_LOOPS = 3
 
 
 def _lock_retry_delay(attempt: int) -> int:
@@ -150,7 +158,7 @@ def _start_render_progress_watchdog(
                 sender,
                 "",
                 chat_id,
-                "Ещё рисую, осталось минуты две. Пришлю сюда, как будет готово.",
+                "Ещё считаю, осталось совсем немного. Пришлю сюда, как будет готово.",
             )
         except asyncio.CancelledError:
             raise
@@ -340,16 +348,19 @@ async def _send_render_result(
     caption = "\n".join(lines)
 
     if settings.waha_url:
-        from src.api.portal import order_link, views
+        from src.api.portal import order_link
 
         link = order_link(order["request_id"])
         question = _quote_question(params or {})
+        version = len(order.get("versions") or [])
+        picture_soon = bool(settings.waha_send_images and settings.photo_worker_token)
         await send_and_record(
-            pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question),
-            idempotency_key=f"quote:{order['request_id']}",
+            pg_pool, sender, "", job.chat_id, quote_text(name, price, link, question, picture_soon, version > 0),
+            idempotency_key=f"quote:{order['request_id']}" + (f":{version}" if version else ""),
         )
         pictures = []
-        if settings.waha_send_images:
+        # The picture in the interior comes from photo_jobs. The works fit every variant of one order, so they go once.
+        if settings.waha_send_images and not version:
             from src.api.portal import examples
             async def send_image(path, caption):
                 try:
@@ -358,22 +369,21 @@ async def _send_render_result(
                 except Exception as exc:
                     logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
 
-            for view in views(order):
-                await send_image(render_paths[view], "3D-визуализация")
             try:
-                for work in await examples(pg_pool, order["details_json"]):
-                    description = " · ".join(work[k] for k in (
-                        "object_type", "shape", "glass_type", "matting"
-                    ) if work[k])
-                    await send_image(
-                        str(Path(settings.gallery_dir) / work["file_path"]),
-                        caption="Реальная работа: " + (work["title"] or description or name),
-                    )
+                works = await examples(pg_pool, order["details_json"])
+                captions = ["Наша работа: " + (work["title"] or " · ".join(
+                    work[k] for k in ("object_type", "shape", "glass_type", "matting") if work[k]) or name).replace("\n", " ")
+                    for work in works]
+                translated = (await in_client_language(pg_pool, job.chat_id, "\n".join(captions))).split("\n")
+                if len(translated) == len(captions):
+                    captions = translated
+                for work, caption in zip(works, captions):
+                    await send_image(str(Path(settings.gallery_dir) / work["file_path"]), caption=caption)
             except Exception as exc:
                 logger.warning("quote_media_failed", extra={"error_type": type(exc).__name__})
         # The link opens the order without a login, so it does not go to the model.
         # The captions let the client say «как на второй картинке».
-        return quote_text(name, price, "(ссылка на страницу заказа)", question) + (
+        return quote_text(name, price, "(ссылка на страницу заказа)", question, picture_soon, version > 0) + (
             f"\n[Следом отправлены картинки: {'; '.join(pictures)}]" if pictures else "")
     if len(paths) == 1:
         await sender.send_photo("", job.chat_id, paths[0], caption=caption)
@@ -425,6 +435,17 @@ async def _read_example(job: Job) -> str | None:
         example.remove(name)
         return None
     return name
+
+
+async def _write_down(job: Job) -> bool:
+    """Put the words of a voice message into the job. False when nobody could make them out."""
+    try:
+        said = await voice.words(job.media_path)
+    except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError, OSError) as exc:
+        logger.warning("voice_not_heard", extra={"chat_id": job.chat_id, "error_type": type(exc).__name__})
+        said = ""
+    job.text, job.msg_type, job.media_path = f"{voice.MARK}\n{said}" if said else voice.UNCLEAR, "text", None
+    return bool(said)
 
 
 async def _resolve_voice_text(
@@ -580,11 +601,16 @@ async def _join_following(job: Job, pg_pool, sender: WhatsAppSender, after: int)
     following = await postgres.take_following_messages(pg_pool, job.chat_id, after)
     joined = []
     for message in following:
-        if message["media_path"]:
+        words = message["text"]
+        if message.get("msg_type") == "voice":
+            spoken = job.model_copy(update={"media_path": message["media_path"]})
+            await _write_down(spoken)
+            words = spoken.text
+        elif message["media_path"]:
             if job.msg_type == "image":
                 break
             job.msg_type, job.media_path = "image", message["media_path"]
-        job.text += "\n" + with_quote(message["text"], message.get("reply_to") or "")
+        job.text += "\n" + with_quote(words, message.get("reply_to") or "")
         joined.append(message["update_id"])
     if joined:
         await sender.mark_read(job.chat_id, *(message["external_message_id"] for message in following))
@@ -606,6 +632,16 @@ def _other_answers(parsed, job: Job) -> str:
     parts = re.split(r"(?<=[.!?])\s+", parsed.reply_text.strip())
     parts = [part for part in parts if not re.search(r"запис|запиш|^(хорошо|отлично|договорились)[.!]?$", part.casefold())]
     return "\n\n" + " ".join(parts) if parts else ""
+
+
+async def _keep_language(pg_pool, client: dict[str, Any], parsed) -> str:
+    """The model names the language of the client. Ready-made messages follow it."""
+    known, spoken = client.get("language") or "ru", str((parsed.actions or {}).get("language") or "").strip().lower()
+    if spoken == known or not LANGUAGE.fullmatch(spoken):
+        return known
+    await postgres.set_client_language(pg_pool, client["chat_id"], spoken)
+    client["language"] = spoken
+    return spoken
 
 
 async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
@@ -708,8 +744,16 @@ async def process_client_job(
 
         if settings.waha_url:
             from src.engine.visit_decisions import accept_proposal, as_command, client_change, open_question
+            if job.msg_type == "voice" and not await _write_down(job):
+                sorry = "Не получилось расслышать голосовое. Запишите, пожалуйста, ещё раз или напишите словами."
+                await send_and_record(pg_pool, sender, "", job.chat_id, sorry)
+                await _remember(pg_pool, job, sorry)
+                await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                return
+            if quote := quoted(job.raw_update):
+                job.raw_update = {**job.raw_update, "reply_to": await postgres.original_text(pg_pool, job.chat_id, quote)}
             question = await open_question(pg_pool, job.chat_id, quoted(job.raw_update))
-            command = as_command(question, job.text)
+            command = as_command(question, without_quote(job.text))
             changed = await client_change(pg_pool, job.chat_id, command)
             if isinstance(changed, str):
                 await send_and_record(pg_pool, sender, "", job.chat_id, changed)
@@ -756,6 +800,9 @@ async def process_client_job(
             joined += added
             picture = await _read_example(late) or picture
             job.text += "\n" + late.text.strip()
+        language = await _keep_language(pg_pool, client, parsed) if settings.waha_url else "ru"
+        # The model writes in the language of the client. Texts that replace its answer are Russian.
+        own_words = parsed.reply_text
         if question and (parsed.actions or {}).get("answer_yes") is True and may_mean_yes(without_quote(job.text)):
             # The answer goes to the client as a notice, see visit_decisions.
             if (await client_change(pg_pool, job.chat_id, question["yes"])
@@ -790,6 +837,13 @@ async def process_client_job(
                     logger.warning("wish_without_visit", extra={"chat_id": job.chat_id})
                     parsed.reply_text = "Запомнил, передам мастеру вместе с записью. На какой день вас записать?"
 
+            if actions.get("ask_master"):
+                from src.engine.handover import ask_master
+                phones = await ask_master(pg_pool, job.chat_id, actions["ask_master"], job.update_id)
+                if phones and parsed.reply_text == own_words:
+                    parsed.reply_text += "\n\n" + await in_client_language(pg_pool, job.chat_id, phones)
+                    own_words = parsed.reply_text
+
         # If LLM asked to render, kick off a watchdog task that warns the
         # user after `render_progress_notify_after_seconds` so the chat
         # does not feel stuck on heavy П-/Г-shapes.
@@ -798,10 +852,17 @@ async def process_client_job(
         )
         reply_sent = False
 
+        async def say(text: str):
+            visible = {}
+            if settings.waha_url and text == own_words:
+                from src.engine.visit_decisions import for_client
+                visible["sent_text"] = await for_client(pg_pool, job.chat_id, text, language)
+            await send_and_record(pg_pool, sender, "", job.chat_id, text, **visible)
+
         async def say_before_render():
             # «Сейчас нарисую» makes sense before the picture, not together with it.
             nonlocal reply_sent
-            await send_and_record(pg_pool, sender, "", job.chat_id, parsed.reply_text)
+            await say(parsed.reply_text)
             reply_sent = True
 
         try:
@@ -836,7 +897,7 @@ async def process_client_job(
         elif settings.waha_url and action_result.get("render_missing_params"):
             parsed.reply_text = ask_missing(action_result["render_missing_params"])
         if not reply_sent:
-            await send_and_record(pg_pool, sender, "", job.chat_id, parsed.reply_text)
+            await say(parsed.reply_text)
         patch = (parsed.actions or {}).get("state_patch") or {}
         known = {**((state or {}).get("collected_params") or {}), **(patch.get("collected_params") or {})}
         quote_message = await _send_render_result(job, pg_pool, sender, action_result, known)
@@ -1249,9 +1310,28 @@ async def process_manager_job(
             logger.info("skipping_already_processed", extra={"update_id": job.update_id, "status": existing_status})
             return
         await postgres.mark_update_status(pg_pool, job.update_id, "processing")
+        if settings.waha_url and job.msg_type == "voice":
+            job = job.model_copy()
+            if not await _write_down(job):
+                await send_and_record(pg_pool, sender, "", job.chat_id,
+                                      "Не получилось расслышать голосовое. Запишите ещё раз или напишите словами.",
+                                      bot_type="manager")
+                await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                return
+            job.text = without_quote(job.text)
         text = (job.text or job.callback_data or "").strip()
         cmd_text = text.lstrip("/")
-        if text.startswith("/start") or text.startswith("/health"):
+        if settings.waha_url and (mode := staff_mode(text)):
+            key = as_client_key(job.phone_e164 or str(job.chat_id))
+            if mode == "client":
+                await redis_client.set_cached(key, "1", AS_CLIENT_SECONDS)
+            else:
+                await redis_client.delete_cached(key)
+            await send_and_record(pg_pool, sender, "", job.chat_id, (
+                "Хорошо, теперь отвечаю вам как клиенту. Напишите, что хотите сделать. Уведомления мастеру тоже будут "
+                "приходить сюда. Чтобы вернуться, напишите «я мастер»." if mode == "client" else
+                "Вернул. Снова жду от вас команды по заказам и замерам."), bot_type="manager")
+        elif text.startswith("/start") or text.startswith("/health"):
             reply_markup = open_mini_app_keyboard(settings.mini_app_url) if settings.mini_app_url else None
             await send_and_record(
                 pg_pool,
@@ -1396,6 +1476,15 @@ async def process_manager_job(
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
                 if settings.waha_url and tool == "cancel_measurement":
                     reply = f"Отменить можно в кабинете. Там же напишите причину, клиент её увидит: {settings.mini_app_url}/#measurements"
+                elif settings.waha_url and tool == "hello":
+                    reply = ("Здравствуйте! Сюда приходят новые расчёты, замеры и вопросы клиентов. Можно спросить «какие замеры "
+                             "завтра» или «покажи последние заказы».")
+                elif settings.waha_url and tool == "as_client":
+                    reply = ("Вы пишете с номера мастера, поэтому я жду команды по заказам и замерам. Хотите попробовать "
+                             "бота как клиент, напишите «я клиент». Вернуться можно словами «я мастер».")
+                elif settings.waha_url and tool in ("unknown", None) and (asked := re.search(
+                        r"^Вопрос клиента.*(https://wa\.me/\d+)", said, re.S)):
+                    reply = f"Клиенту я это не передаю, ответьте ему, пожалуйста, сами: {asked[1]}"
                 elif tool == "unknown" or not tool:
                     reply = (
                         "Не понял, что сделать. Напишите обычными словами, например: «подтверди замер 5», "
@@ -1486,7 +1575,7 @@ async def run_worker() -> None:
     if recovered_mgr:
         logger.info("recovered_stuck_jobs", extra={"count": recovered_mgr, "queue": "manager"})
     tasks = [
-        asyncio.create_task(_client_loop(pg_pool, redis_client, whatsapp_sender)),
+        *(asyncio.create_task(_client_loop(pg_pool, redis_client, whatsapp_sender)) for _ in range(CLIENT_LOOPS)),
         asyncio.create_task(_manager_loop(pg_pool, redis_client, manager_whatsapp_sender)),
         asyncio.create_task(run_outbox_dispatcher(pg_pool)),
         asyncio.create_task(run_gemini_health_check()),

@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from src.config import settings as _settings
 from src.engine.pricing_cache import pricing_cache
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 # Kept here as a module-level fallback so call sites that pass a settings
 # object override it cleanly.
 _DEFAULT_RENDER_TIMEOUT = 300
+_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
 
 def _render_params(params: RenderPartitionAction) -> dict[str, Any]:
@@ -110,6 +112,19 @@ from src.utils.config_manager import config
 
 generate_from_params(params, {{"materials": config.get_section("materials")}})
 """
+    # Clients are served side by side, but the server has memory for one picture at a time.
+    async with _one_at_a_time():
+        return await _run_renderer(script, render_params, output_dir, params_file, request_id, settings)
+
+
+def _one_at_a_time() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    if loop not in _locks:
+        _locks[loop] = asyncio.Lock()
+    return _locks[loop]
+
+
+async def _run_renderer(script, render_params, output_dir, params_file, request_id, settings) -> dict[str, Any]:
     timeout = getattr(settings, "render_timeout_seconds", None) or _DEFAULT_RENDER_TIMEOUT
 
     logger.info(

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, type ApiAuth } from "../api/client";
-import PriceTable, { type Material, type Price } from "../components/PriceTable";
+import MaterialCards from "../components/MaterialCards";
 import PolicyField from "../components/Policy";
+import type { Material, Price } from "../components/PriceCell";
+import PricePreview from "../components/PricePreview";
+import PriceTable from "../components/PriceTable";
+import Services from "../components/Services";
 import Spinner from "../components/Spinner";
 
 export type PriceHistoryItem = {
@@ -52,7 +56,6 @@ function maskActor(actor: string | null): string {
 }
 
 export default function PricingEditor({ initData }: { initData: ApiAuth }) {
-  const [issue, setIssue] = useState("");
   const [prices, setPrices] = useState<Price[] | null>(null);
   const [materials, setMaterials] = useState<Material[] | null>(null);
   const [history, setHistory] = useState<PriceHistoryItem[] | null>(null);
@@ -96,22 +99,29 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     }
   }, [initData]);
 
-  useEffect(() => {
-    Promise.all([
+  const load = useCallback(async () => {
+    const [pricesData, materialsData] = await Promise.all([
       apiGet<{ items: Price[] }>("/api/pricing/prices", initData),
-      apiGet<{ items: Material[] }>("/api/pricing/materials", initData)
-    ])
-      .then(([pricesData, materialsData]) => {
-        if (!mountedRef.current) return;
-        setPrices(pricesData.items);
-        setMaterials(materialsData.items);
-      })
-      .catch(() => {
-        if (!mountedRef.current) return;
-        setPrices([]);
-        setMaterials([]);
-      });
-  }, [initData]);
+      apiGet<{ items: Material[] }>("/api/pricing/materials?include_inactive=true", initData),
+    ]);
+    if (!mountedRef.current) return;
+    setPrices(pricesData.items);
+    setMaterials(materialsData.items);
+    if (historyOpenRef.current) void loadHistory();
+  }, [initData, loadHistory]);
+
+  useEffect(() => {
+    load().catch(() => {
+      if (!mountedRef.current) return;
+      setPrices([]);
+      setMaterials([]);
+    });
+  }, [load]);
+
+  const priceSaved = (saved: Price) => {
+    setPrices((current) => (current || []).map((price) => (String(price.id) === String(saved.id) ? saved : price)));
+    if (historyOpenRef.current) void loadHistory();
+  };
 
   const handleRestore = async (item: PriceHistoryItem) => {
     if (!item.can_restore || item.old_amount == null || restoringId !== null) return;
@@ -173,36 +183,20 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   return (
     <div className="page-stack">
       <div className="section-heading">
-        <h2 className="section-title">Цены</h2>
-        <p className="section-subtitle">Нажмите на сумму. Введите новое значение и сохраните его.</p>
+        <h2 className="section-title">Материалы и цены</h2>
+        <p className="section-subtitle">Нажмите на сумму, чтобы изменить её. Всё, что вы сохраните здесь, сразу идёт в расчёт и в ответы бота.</p>
       </div>
       <PolicyField initData={initData} field="usd_kgs"/>
-      <details className="table-card pricing-add-card">
-        <summary>Добавить услугу в прайс</summary>
-        <p className="section-subtitle">Дополнительные услуги согласуются отдельно. В автоматический расчёт они не входят.</p>
-        <form className="form-grid" onSubmit={async e => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const fields = new FormData(form);
-          try {
-            const item = await apiPost<Price>("/api/pricing/prices", initData, {
-              name: fields.get("name"), amount: Number(fields.get("amount")), unit: fields.get("unit")
-            });
-            setPrices(prev => [...(prev || []), item]);
-            setIssue("Услуга добавлена");
-            form.reset();
-            if (historyOpenRef.current) {
-              void loadHistory();
-            }
-          } catch { setIssue("Не удалось добавить услугу"); }
-        }}>
-          <input className="form-input" name="name" placeholder="Название услуги" maxLength={100} required />
-          <input className="form-input" type="number" name="amount" min="0" step="0.01" placeholder="Цена в USD" required />
-          <select className="form-select" name="unit"><option value="piece">За штуку</option><option value="sqm">За м²</option></select>
-          <button className="btn btn-primary">Добавить</button>
-        </form>
-        <p role="status">{issue}</p>
-      </details>
+      {(["glass", "frame"] as const).map((kind) => (
+        <MaterialCards key={kind} kind={kind} initData={initData} materials={materials} prices={prices}
+          onChanged={load} onPriceSaved={priceSaved} />
+      ))}
+      <PriceTable initData={initData} prices={prices} onPriceSaved={priceSaved} />
+      <Services initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={(item) => {
+        setPrices((current) => [...(current || []), item]);
+        if (historyOpenRef.current) void loadHistory();
+      }} />
+      <PricePreview initData={initData} materials={materials} prices={prices} />
       <details
         className="table-card price-history"
         onToggle={(e) => {
@@ -274,24 +268,6 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
           </ul>
         )}
       </details>
-      <PriceTable
-        initData={initData}
-        materials={materials}
-        prices={prices}
-        onMaterialSaved={(saved) =>
-          setMaterials((current) =>
-            (current || []).map((material) => (material.id === saved.id ? saved : material))
-          )
-        }
-        onPriceSaved={(saved) => {
-          setPrices((current) =>
-            (current || []).map((price) => (String(price.id) === String(saved.id) ? saved : price))
-          );
-          if (historyOpenRef.current) {
-            void loadHistory();
-          }
-        }}
-      />
     </div>
   );
 }

@@ -3,20 +3,18 @@ from src.engine.pricing_engine import calculate_price
 
 
 class LegacyCache(PricingCache):
-    def get_base_rate(self, partition_type, glass_type):
+    def get_base_rate(self, partition_type):
         return 180.0
 
     def get_addon_price(self, addon_type):
         return 80.0 if addon_type == "handle" else 0.0
 
-    def get_frame_modifier_pct(self):
-        return 0.04
+    def frame_percent(self, frame_color):
+        return 0 if str(frame_color) in {"1", "3"} else 4
 
     def get_volume_discount(self):
         return 0.06, 8.0
 
-    def is_frame_nonblack(self, frame_color):
-        return str(frame_color) not in {"1", "3"}
 
 
 def test_calculate_price_applies_modifiers_and_discount():

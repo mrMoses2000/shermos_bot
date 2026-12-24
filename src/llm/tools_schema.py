@@ -9,13 +9,14 @@ def get_tools_schema() -> str:
     return """
 Доступные действия (заполняй в поле "actions" JSON-ответа):
 
-1. render_partition — создать 3D-рендер и расчет.
-   Вызывай только после явного подтверждения клиента и только когда все обязательные поля собраны.
+1. render_partition — посчитать цену и нарисовать картинку. Если заказ уже есть, обновляет его.
+   Вызывай только после явного согласия клиента и только когда все обязательные поля собраны.
    Базовые поля: place, shape, partition_type, height, width_a, glass_type, frame_color, matting.
    place: "room" | "office" | "bathroom". system: "framed" (в профиле) | "frameless" (цельное стекло без рамы).
    partition_type: "fixed" | "sliding_2" | "sliding_3" | "sliding_4" | "swing".
    По необходимости: on_bath (true — стоит на борту ванны), corner_entry (true — две двери сходятся в углу),
    matting_style ("fade" | "band" | "lines"), door_width (метры).
+   services — {"код услуги из каталога": количество}, только те, о которых клиент попросил.
    Для place="bathroom" и для system="frameless" НЕ передавай rows, cols и поля ручки: они есть только у перегородок в профиле.
    Для system="framed" нужны ещё add_handle и секции.
 
@@ -65,10 +66,17 @@ def get_tools_schema() -> str:
    или отказываетесь от <последнее предложение>?». cancel_order вызывай только
    когда клиент подтвердит, что отказывается от заказа целиком.
 
-6. state_patch — обязателен в каждом ответе.
+6. another_partition — true, если клиент хочет посчитать ЕЩЁ ОДНУ перегородку, а прежний заказ остаётся в силе.
+   Изменение прежней перегородки сюда не относится. Размеры и всё остальное для новой узнай заново.
+
+7. ask_master — вопрос клиента не о перегородке, цене или замере: коротко и по-русски, без ответа от себя.
+
+8. language — код языка, на котором говорит клиент: ru, ky, kk, en или другой.
+
+9. state_patch — обязателен в каждом ответе.
    mode: idle | collecting | confirming | rendering | scheduling.
    collected_params: весь объект параметров, старые + новые.
    Для Г-образной shape_side всегда "left" или "right".
-   Если есть _rendered_order_id, сохраняй его. При ИЗМЕНЕНИИ параметров вызови render_partition заново.
+   Если есть _rendered_order_id, сохраняй его. При изменении параметров вызови render_partition с новыми значениями.
    Для замера храни только явно подтвержденные measurement_date/time/name/phone/address.
 	""".strip()

@@ -92,12 +92,11 @@ async def test_three_failures_stop_the_job(shop):
     assert "photo" not in (await postgres.get_order(shop.pool, "one"))["render_paths"]
 
 
-async def test_old_order_gets_its_picture_without_a_message(shop):
+async def test_closed_order_gets_its_picture_without_a_message(shop):
     await shop.order("old")
     await shop.http.post("/api/photo-jobs/claim")
     await shop.http.put("/api/photo-jobs/old/1", content=picture())
-    await shop.pool.execute("UPDATE orders SET created_at = now() - interval '1 minute'")
-    await shop.order("new")
+    await shop.pool.execute("UPDATE orders SET status='cancelled'")
     sender = SimpleNamespace(send_photo=AsyncMock())
     assert await photo_jobs.send_next(shop.pool, sender)
     sender.send_photo.assert_not_awaited()

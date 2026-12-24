@@ -11,10 +11,25 @@ from src.api.deps import get_pool
 from src.api.auth import create_access_token
 
 
+class _Pool:
+    """Gives itself as a connection and as a transaction."""
+
+    def acquire(self):
+        return self
+
+    transaction = acquire
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+
 def _client():
     app = create_app()
     app.state.pg_pool = object()
-    app.dependency_overrides[get_pool] = lambda: object()
+    app.dependency_overrides[get_pool] = lambda: _Pool()
     return TestClient(app)
 
 
@@ -129,7 +144,7 @@ def test_measurements_complete(monkeypatch):
 
 def test_pricing_routes(monkeypatch):
     async def fake_get_prices(_pool):
-        return [{"id": "base"}]
+        return [{"id": "base", "category": "base"}, {"id": "old", "category": "base", "is_active": False}]
 
     async def fake_update_price(_pool, price_id, **fields):
         return {"id": price_id, **fields}
@@ -146,7 +161,7 @@ def test_pricing_routes(monkeypatch):
     monkeypatch.setattr(routes_pricing.postgres, "update_material", fake_update_material)
     client = _client()
 
-    assert client.get("/api/pricing/prices", headers=_headers()).json()["items"][0]["id"] == "base"
+    assert [row["id"] for row in client.get("/api/pricing/prices", headers=_headers()).json()["items"]] == ["base"]
     assert client.patch("/api/pricing/prices/base", headers=_headers(), json={"amount": 200}).json()["amount"] == 200
     assert client.get("/api/pricing/materials", headers=_headers()).json()["items"][0]["id"] == "glass_1"
     assert (

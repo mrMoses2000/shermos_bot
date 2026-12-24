@@ -10,6 +10,7 @@ from src.config import settings
 from src.db import postgres
 from src.engine import measurement_service as visits, visit_alerts
 from src.engine.plain_words import agrees_to_time, says_no, says_yes
+from src.llm.translate import translate
 from src.utils.datetime_format import fmt_day, fmt_local
 
 
@@ -121,11 +122,22 @@ async def prompt_notes(pool, chat_id):
     for visit in await _upcoming(pool, chat_id):
         status = "мастер подтвердил время" if visit["status"] == "confirmed" else "мастер ещё не подтвердил время"
         lines.append(f"У клиента записан замер на {fmt_day(visit['scheduled_time'])}, {status}. Если он хочет отменить его, "
-                     f"закончи ответ ровно этой фразой: «{cancel_question(visit)}»")
+                     f"закончи ответ ровно этой фразой по-русски: «{cancel_question(visit)}»")
         if visit["pending_reschedule_at"]:
-            lines.append(f"Мастер предложил другое время, {fmt_day(visit['pending_reschedule_at'])}. Если клиент не против, закончи ответ ровно этой фразой: "
+            lines.append(f"Мастер предложил другое время, {fmt_day(visit['pending_reschedule_at'])}. Если клиент не против, закончи ответ ровно этой фразой по-русски: "
                          f"«{move_question(visit)}» Если хочет своё время, передай его в update_measurement.")
     return "\n".join(lines)
+
+
+async def for_client(pool, chat_id, text, language):
+    """The model ends its answer with our Russian question, see prompt_notes. The client gets it in their language."""
+    if language != "ru":
+        for visit in await _upcoming(pool, chat_id):
+            questions = [cancel_question(visit)] + ([move_question(visit)] if visit["pending_reschedule_at"] else [])
+            for question in questions:
+                if text.endswith(question):
+                    return text.removesuffix(question) + await translate(question, language)
+    return text
 
 
 def _sentence(reason):

@@ -30,7 +30,7 @@ async def test_cache_loads_from_db(monkeypatch):
     cache = PricingCache()
     await cache.reload(object())
 
-    assert cache.get_base_rate("sliding_2", "1") == 150
+    assert cache.get_base_rate("sliding_2") == 150
     assert cache.get_frame_color("1") == DEFAULT_MATERIALS["frame_1"]["color"]
 
 
@@ -55,27 +55,30 @@ async def test_cache_ttl_expired_reloads(monkeypatch):
 def test_get_base_rate_matrix():
     cache = PricingCache()
 
-    assert cache.get_base_rate("sliding_2", "1") == 150
-    assert cache.get_base_rate("fixed", "4") == 150
-    assert cache.get_base_rate("sliding_3", "2") == 160
-    assert cache.get_base_rate("sliding_4", "4") == 180
+    assert cache.get_base_rate("sliding_2") == 150
+    assert cache.get_base_rate("fixed") == 130
+    assert cache.get_base_rate("sliding_3") == 160
+    assert cache.get_base_rate("sliding_4") == 160
 
 
 def test_default_price_catalog_matches_price_pdf():
     expected_amounts = {
         "base_sliding2_standard": 150,
-        "base_sliding2_textured": 170,
         "base_sliding3_standard": 160,
-        "base_sliding3_textured": 180,
         "base_sliding4_standard": 160,
-        "base_sliding4_textured": 180,
         "base_fixed_standard": 130,
-        "base_fixed_textured": 150,
         "addon_matting_solid": 7,
         "addon_matting_stripes": 12,
         "addon_matting_logo": 19,
         "addon_complex_pattern": 3,
-        "mod_frame_nonblack": 4,
+        "glass_framed_2": 0,
+        "glass_framed_3": 0,
+        "glass_framed_4": 20,
+        "frame_price_1": 0,
+        "frame_price_2": 4,
+        "frame_price_3": 0,
+        "frame_price_4": 4,
+        "frame_price_5": 4,
         "mod_volume_discount": 6,
     }
 
@@ -94,7 +97,7 @@ def test_default_material_modifiers_match_price_pdf():
 def test_get_base_rate_fallback():
     cache = PricingCache()
 
-    assert cache.get_base_rate("unknown", "1") == 150
+    assert cache.get_base_rate("unknown") == 150
 
 
 def test_addon_price():
@@ -107,9 +110,7 @@ def test_addon_price():
 def test_frame_modifier():
     cache = PricingCache()
 
-    assert cache.get_frame_modifier_pct() == 0.04
-    assert cache.is_frame_nonblack("2")
-    assert not cache.is_frame_nonblack("1")
+    assert [cache.frame_percent(code) for code in ("1", "2", "unknown")] == [0, 4, None]
 
 
 def test_volume_discount():
@@ -145,7 +146,8 @@ def test_calculate_price_sliding2_textured_with_matting():
         complex_pattern=True,
     )
 
-    assert price["details"]["base_price"] == 1020
+    assert price["details"]["base_price"] == 900
+    assert price["details"]["glass_price"] == 120
     assert price["details"]["matting_price"] == 42
     assert price["details"]["complex_pattern_price"] == 18
     assert price["details"]["frame_surcharge"] == 43.2

@@ -6,7 +6,6 @@ import Orders from "../pages/Orders";
 import Clients from "../pages/Clients";
 import Measurements from "../pages/Measurements";
 import PricingEditor from "../pages/PricingEditor";
-import Materials from "../pages/Materials";
 import Settings from "../pages/Settings";
 import Gallery from "../pages/Gallery";
 import { clearAuth, getAccessToken } from "../auth";
@@ -18,7 +17,6 @@ export type Page =
   | "clients"
   | "measurements"
   | "pricing"
-  | "materials"
   | "gallery"
   | "settings";
 
@@ -35,6 +33,8 @@ function isMaster() {
 function currentPage() {
   const pages = sections(isMaster());
   if (location.hash === "#gallery/add" && !isMaster()) return "gallery";
+  // The page of materials is a part of the price page now. Old links still work.
+  if (location.hash === "#materials" && !isMaster()) return "pricing";
   return pages.find(item => "#" + item.id === location.hash)?.id ?? pages[0].id;
 }
 
@@ -67,7 +67,6 @@ export default function CmsApp() {
     if (page === "clients") return <Clients initData={CMS_AUTH} />;
     if (page === "measurements") return <Measurements initData={CMS_AUTH} />;
     if (page === "pricing") return <PricingEditor initData={CMS_AUTH} />;
-    if (page === "materials") return <Materials initData={CMS_AUTH} />;
     if (page === "gallery") return <Gallery initData={CMS_AUTH} />;
     if (page === "settings") return <Settings initData={CMS_AUTH} />;
     return <Dashboard initData={CMS_AUTH} />;

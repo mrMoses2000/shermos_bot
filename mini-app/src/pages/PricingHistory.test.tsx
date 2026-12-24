@@ -2,7 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PricingEditor, { type PriceHistoryItem } from "./PricingEditor";
-import PriceTable, { type Price } from "../components/PriceTable";
+import type { Price } from "../components/PriceCell";
+import PriceTable from "../components/PriceTable";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -302,9 +303,7 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
       root.render(
         <PriceTable
           initData={auth}
-          materials={[]}
           prices={samplePrices}
-          onMaterialSaved={vi.fn()}
           onPriceSaved={onPriceSaved}
         />,
       );
@@ -346,9 +345,7 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
       root.render(
         <PriceTable
           initData={auth}
-          materials={[]}
           prices={samplePrices}
-          onMaterialSaved={vi.fn()}
           onPriceSaved={vi.fn()}
         />,
       );

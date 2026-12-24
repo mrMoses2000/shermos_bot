@@ -5,6 +5,7 @@ import asyncio
 
 from src.config import settings
 from src.db import postgres
+from src.llm.translate import in_client_language
 from src.models import RenderPartitionAction
 from src.utils.logger import setup_logger
 
@@ -13,14 +14,24 @@ MAX_ATTEMPTS = 3
 CAPTION = "Так это может выглядеть у вас. Размеры и стекло из вашего заказа, обстановка условная."
 
 
+# After this time the client learns that the picture is late.
+LATE_MINUTES = 15
+
+
 async def add(conn, request_id: str) -> None:
-    await conn.execute("INSERT INTO photo_jobs(request_id) VALUES($1) ON CONFLICT DO NOTHING", request_id)
+    """A changed order gets a new picture. Attempts go on, so an answer about the previous design is refused."""
+    await conn.execute(f"""
+        INSERT INTO photo_jobs AS job (request_id) VALUES ($1)
+        ON CONFLICT (request_id) DO UPDATE SET status='pending', last_attempt=job.attempts + {MAX_ATTEMPTS},
+            send_attempts=0, error=NULL, created_at=now(), updated_at=now()
+    """, request_id)
 
 
 def job_payload(order: dict) -> dict:
     """Only geometry and colours leave the server. No names, phones or addresses."""
     details = order["details_json"]
-    fields = {key: details[key] for key in RenderPartitionAction.model_fields if details.get(key) is not None}
+    fields = {key: details[key] for key in RenderPartitionAction.model_fields
+              if key != "services" and details.get(key) is not None}
     fields.update({key: value for key, value in details.items()
                    if key.startswith(("rows_", "cols_")) and isinstance(value, int)})
     room = str(details.get("object_type") or "").lower()
@@ -35,11 +46,11 @@ async def claim(pool) -> dict | None:
         UPDATE photo_jobs SET status='rendering', attempts=attempts+1, updated_at=now()
         WHERE request_id = (
             SELECT request_id FROM photo_jobs
-            WHERE attempts < $1 AND created_at > now() - interval '1 day'
+            WHERE attempts < last_attempt AND created_at > now() - interval '1 day'
               AND (status='pending' OR (status='rendering' AND updated_at < now() - interval '15 minutes'))
             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING request_id, attempts
-    """, MAX_ATTEMPTS)
+    """)
     if not row:
         return None
     order = await postgres.get_order(pool, row["request_id"])
@@ -67,14 +78,14 @@ async def complete(pool, request_id: str, attempt: int, path: str) -> bool:
 
 async def fail(pool, request_id: str, attempt: int, error: str) -> None:
     await pool.execute("""
-        UPDATE photo_jobs SET status=CASE WHEN attempts >= $3 THEN 'failed' ELSE 'pending' END,
-            error=$4, updated_at=now()
+        UPDATE photo_jobs SET status=CASE WHEN attempts >= last_attempt THEN 'failed' ELSE 'pending' END,
+            error=$3, updated_at=now()
         WHERE request_id=$1 AND attempts=$2 AND status='rendering'
-    """, request_id, attempt, MAX_ATTEMPTS, error[:500])
+    """, request_id, attempt, error[:500])
 
 
 async def send_next(pool, sender) -> bool:
-    """Send one finished picture. An order that is closed or replaced by a newer one keeps it on its page only."""
+    """Send one finished picture. A closed order keeps it on its page only."""
     row = await pool.fetchrow("""
         UPDATE photo_jobs SET status='sending', send_attempts=send_attempts+1, updated_at=now()
         WHERE request_id = (SELECT request_id FROM photo_jobs WHERE status='ready'
@@ -84,22 +95,53 @@ async def send_next(pool, sender) -> bool:
     if not row:
         return False
     order = await pool.fetchrow("""
-        SELECT chat_id, render_paths->>'photo' AS path, status IN ('new', 'scheduled') AND NOT EXISTS (
-            SELECT FROM orders newer WHERE newer.chat_id=o.chat_id AND newer.created_at > o.created_at) AS current
-        FROM orders o WHERE request_id=$1
+        SELECT chat_id, render_paths->>'photo' AS path, status IN ('new', 'confirmed', 'in_progress') AS current
+        FROM orders WHERE request_id=$1
     """, row["request_id"])
     status, error = "skipped", None
-    if settings.waha_send_images and order["current"]:
+    if settings.waha_send_images and order["current"] and order["path"]:
         try:
-            await sender.send_photo("", order["chat_id"], order["path"], caption=CAPTION)
+            await sender.send_photo("", order["chat_id"], order["path"], caption=await in_client_language(
+                pool, order["chat_id"], CAPTION))
             status = "sent"
             await postgres.insert_chat_message(pool, order["chat_id"], "assistant", f"[Картинка: вид в интерьере] {CAPTION}")
         except Exception as exc:
             status, error = "ready" if row["send_attempts"] < MAX_ATTEMPTS else "failed", type(exc).__name__
             logger.warning("photo_send_failed", extra={"request_id": row["request_id"], "error_type": error})
-    await pool.execute("UPDATE photo_jobs SET status=$2, error=$3, updated_at=now() WHERE request_id=$1",
-                       row["request_id"], status, error)
+    # The client may have changed the design in the meantime. Then the job is open again and stays so.
+    await pool.execute(
+        "UPDATE photo_jobs SET status=$2, error=$3, updated_at=now() WHERE request_id=$1 AND status='sending'",
+        row["request_id"], status, error)
     return status != "ready"
+
+
+async def admit_delay(pool) -> int:
+    """We promised a picture. When it is late or impossible, say so once and let the owners know."""
+    rows = await pool.fetch("""
+        SELECT j.request_id, j.last_attempt, j.status, o.chat_id FROM photo_jobs j JOIN orders o USING (request_id)
+        WHERE o.status IN ('new', 'confirmed') AND j.created_at > now() - interval '1 day'
+          AND (j.status='failed' OR j.status IN ('pending', 'rendering')
+               AND j.created_at < now() - $1::int * interval '1 minute')
+          AND NOT EXISTS (SELECT FROM outbound_events e
+                          WHERE e.idempotency_key = concat_ws(':', 'photo_late', j.request_id, j.last_attempt))
+    """, LATE_MINUTES)
+    for row in rows:
+        key = f"photo_late:{row['request_id']}:{row['last_attempt']}"
+        failed = row["status"] == "failed"
+        async with pool.acquire() as conn, conn.transaction():
+            await postgres.insert_outbound_event(
+                conn, row["chat_id"], (
+                    "Картинку в интерьере сейчас нарисовать не получилось. " if failed else
+                    "Картинка в интерьере рисуется дольше обычного, пришлю её, как только будет готова. ")
+                + "Расчёт верный, а как выглядит сама перегородка, видно по ссылке выше.",
+                channel="whatsapp", external_chat_id=str(row["chat_id"]), idempotency_key=key)
+            for phone in settings.manager_whatsapp_numbers_list:
+                await postgres.insert_outbound_event(
+                    conn, int(phone), f"Клиент +{row['chat_id']} ждёт картинку к расчёту {row['request_id'].split('-')[0]}. "
+                    + ("Нарисовать её не удалось." if failed else f"Её нет уже {LATE_MINUTES} минут.")
+                    + " Клиента я предупредил. Проверьте компьютер, который рисует.",
+                    channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{key}:{phone}")
+    return len(rows)
 
 
 async def send_loop(pool, sender) -> None:
@@ -107,6 +149,8 @@ async def send_loop(pool, sender) -> None:
         try:
             if await send_next(pool, sender):
                 continue
+            if settings.waha_send_images:
+                await admit_delay(pool)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

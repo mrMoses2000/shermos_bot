@@ -30,6 +30,7 @@ def price_args(details: dict) -> dict:
         "shape_side": details.get("shape_side"),
         "door_width": details.get("door_width"),
         "matting_style": details.get("matting_style"),
+        "services": details.get("services"),
     }
 
 
@@ -81,7 +82,7 @@ async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict 
     notes = []
     if rid:
         order = await postgres.get_order(pool, rid)
-        if order and order["chat_id"] == chat_id and order["status"] == "new":
+        if order and order["chat_id"] == chat_id and order["status"] in ("new", "confirmed"):
             if not unavailable and current_quote(order):
                 total = price_label(order["price"])
                 return state, context + f"\n\nСумма ранее выданного расчёта по курсу на дату выдачи — {total}."

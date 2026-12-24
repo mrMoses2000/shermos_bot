@@ -1,6 +1,6 @@
 /**
  * Smoke tests for the CMS pages — only Login was tested before, so any
- * regression in PricingEditor / Materials / Orders / etc. would have shipped
+ * regression in PricingEditor / Orders / etc. would have shipped
  * to Netlify silently. These render each page against a stubbed fetch and
  * assert the component (a) imports without throwing, (b) survives an empty
  * API response, (c) shows the expected fallback UI.
@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import PricingEditor from "./PricingEditor";
-import MaterialsPage from "./Materials";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -82,55 +81,116 @@ describe("PricingEditor — smoke", () => {
       await flushAsync();
     });
 
-    expect(container.innerHTML).toContain("Цены");
+    expect(container.textContent).toContain("Материалы и цены");
+    expect(container.textContent).toContain("Серебро");
   });
 
-  it("lists every kind of glass, asks for missing prices and saves zero as a price", async () => {
-    const row = (id: string, name: string, category: string, amount: number, metadata = {}) =>
-      ({ id, name, category, amount, currency: "USD", updated_at: "2026-12-23T00:00:00Z", metadata: { unit: "sqm", ...metadata } });
-    const gray = row("glass_gray", "Серое (графит)", "glass", 0, { glass_type: "2", unset: true });
-    const sent: { url: string; body: unknown }[] = [];
+  const auth = { jwt: true } as const;
+  const price = (id: string, name: string, category: string, amount: number, metadata = {}, extra = {}) =>
+    ({ id, name, category, amount, currency: "USD", updated_at: "2026-12-23T00:00:00Z", metadata, ...extra });
+  const gray = price("glass_gray", "Серое, душевые и цельное стекло", "glass", 0, { material: "glass_2", scope: "frameless", unset: true });
+  const catalogue = {
+    prices: [
+      gray,
+      price("glass_framed_2", "Серое, в профиле", "glass", 9, { material: "glass_2", scope: "framed" }),
+      price("frame_price_2", "Белый, профиль", "frame", 4, { material: "frame_2" }, { currency: "%" }),
+      price("addon_matting_band", "Широкая матовая полоса", "addon", 12, { unit: "sqm" }),
+      price("addon_handle", "Дверная ручка", "addon", 80, { unit: "piece" }),
+      price("service_1", "Монтаж", "service", 50, { unit: "order", mode: "always" }),
+    ],
+    materials: [
+      { id: "glass_1", kind: "glass", name: "Прозрачное", color: [0.85, 0.95, 1, 0.24], is_active: true },
+      { id: "glass_2", kind: "glass", name: "Серое", color: [0.2, 0.2, 0.2, 0.35], is_active: true },
+      { id: "frame_2", kind: "frame", name: "Белый", color: [1, 1, 1, 1], is_active: false },
+    ],
+  };
+  type Sent = { url: string; method: string; body: Record<string, unknown> };
+
+  async function open(answer: (request: Sent) => unknown = () => ({})) {
+    const sent: Sent[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (init?.method === "PATCH") {
-        sent.push({ url, body: JSON.parse(String(init.body)) });
-        return new Response(JSON.stringify({ ...gray, metadata: { glass_type: "2", unit: "sqm" } }), { status: 200 });
+      if (init?.method === "PATCH" || init?.method === "POST") {
+        const request = { url, method: init.method, body: JSON.parse(String(init.body)) };
+        sent.push(request);
+        return Response.json(answer(request));
       }
-      if (!url.includes("/prices")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
-      return new Response(JSON.stringify({ items: [
-        gray,
-        row("glass_bronze", "Бронза", "glass", 9, { glass_type: "3" }),
-        row("addon_matting_band", "Широкая матовая полоса", "addon", 12),
-        row("addon_handle", "Дверная ручка", "addon", 80, { unit: "piece" }),
-      ] }), { status: 200 });
+      return Response.json({ items: url.includes("/prices") ? catalogue.prices : url.includes("/materials") ? catalogue.materials : [] });
     }));
-    await act(async () => {
-      root.render(<PricingEditor initData={{ jwt: true }} />);
-      await flushAsync();
-    });
+    await act(async () => { root.render(<PricingEditor initData={auth} />); await flushAsync(); });
+    return sent;
+  }
+  const submit = (form: HTMLFormElement) => act(async () => {
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushAsync();
+  });
+  const tile = (name: string) =>
+    [...container.querySelectorAll<HTMLElement>(".material-tile")].find((item) => item.querySelector("h4")?.textContent === name)!;
 
-    const looks = [...container.querySelectorAll(".glass-look")].map((look) => look.closest("tr")?.textContent ?? "");
-    expect(looks).toHaveLength(4);
-    expect(looks[0]).toContain("Прозрачное");
-    expect(looks[1]).toContain("Серое (графит)Указать цену");
-    expect(looks[2]).toContain("Бронза9 $/м²");
-    // Matting is not repeated among the other extras.
+  it("shows every material together with its prices and saves zero as a price", async () => {
+    const sent = await open(() => ({ ...gray, metadata: { material: "glass_2", scope: "frameless" } }));
+    expect(tile("Прозрачное").textContent).toContain("Входит в цену изделия");
+    expect(tile("Серое").textContent).toContain("В перегородках с профилем9 $/м²");
+    expect(tile("Серое").textContent).toContain("В душевых и цельном стеклеУказать цену");
+    expect(tile("Белый").textContent).toContain("Нет в продаже");
+    expect(tile("Белый").textContent).toContain("Наценка4 %");
+    // Matting has its own block and is not repeated among services.
     expect(container.textContent?.split("Широкая матовая полоса")).toHaveLength(2);
 
-    await act(async () => { container.querySelector<HTMLElement>('[aria-label="Серое (графит): указать цену"]')?.click(); });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="Серое, душевые и цельное стекло: указать цену"]')?.click();
+    });
     const field = container.querySelector<HTMLInputElement>(".inline-price input")!;
     expect(field.value).toBe("");
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "0");
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => {
-      field.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await flushAsync();
-    });
+    await submit(field.form!);
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toContain("/api/pricing/prices/glass_gray");
     expect(sent[0].body).toMatchObject({ amount: 0 });
+  });
+
+  it("adds glass with its prices in one step and keeps an unknown price unknown", async () => {
+    const sent = await open(() => ({ id: "glass_ab", name: "Синее", _restored: false }));
+    const form = container.querySelector<HTMLInputElement>('input[name="framed"]')!.form!;
+    (form.elements.namedItem("name") as HTMLInputElement).value = "Синее";
+    (form.elements.namedItem("color") as HTMLInputElement).value = "#0000ff";
+    (form.elements.namedItem("framed") as HTMLInputElement).value = "15";
+    await submit(form);
+    expect(sent[0].url).toContain("/api/pricing/materials");
+    expect(sent[0].body).toMatchObject({ kind: "glass", name: "Синее", color: [0, 0, 1, 0.3], framed: 15, frameless: null });
+    expect(container.textContent).toContain("«Синее» добавлено");
+  });
+
+  it("changes the colour of glass and keeps its transparency", async () => {
+    const sent = await open();
+    const form = tile("Серое").querySelector("form")!;
+    (form.elements.namedItem("color") as HTMLInputElement).value = "#ff0000";
+    await submit(form);
+    expect(sent[0]).toMatchObject({ method: "PATCH", body: { color: [1, 0, 0, 0.35] } });
+    expect(sent[0].body.name).toBeUndefined();
+  });
+
+  it("switches a service between constant and on request, and checks a sum on the server", async () => {
+    const sent = await open(({ url }) => url.includes("/preview")
+      ? { total_price: 1265, details: { base_price: 1215, services: [{ name: "Монтаж", amount: 50 }] } }
+      : { ...catalogue.prices[5], metadata: { unit: "order", mode: "ask" } });
+    const when = container.querySelector<HTMLSelectElement>('select[aria-label="Когда считать · Монтаж"]')!;
+    expect(when.value).toBe("always");
+    await act(async () => {
+      when.value = "ask";
+      when.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAsync();
+    });
+    expect(sent[0].url).toContain("/api/pricing/services/service_1");
+    expect(sent[0].body).toEqual({ mode: "ask" });
+
+    await submit(container.querySelector<HTMLInputElement>('input[name="width"]')!.form!);
+    expect(sent[1].body).toMatchObject({ partition_type: "sliding_2", width_a: 3, height: 2.7, glass_type: "1", cols: 2 });
+    expect(container.textContent).toContain("Итого 1265 $");
+    expect(container.textContent).toContain("Монтаж: 50 $");
   });
 
   it("does not crash when API returns 404 for both endpoints", async () => {
@@ -147,47 +207,5 @@ describe("PricingEditor — smoke", () => {
     // Component falls back to empty arrays in the catch handler, which then
     // hits the empty-state branch.
     expect(container.innerHTML).toContain("Прайс-лист пока не загружен");
-  });
-});
-
-describe("Materials — smoke", () => {
-  it("renders without crashing on empty API responses", async () => {
-    stubFetch({
-      "/api/pricing/materials": { items: [] },
-      "/api/pricing/codegen/tasks": { items: [] },
-    });
-
-    await act(async () => {
-      root.render(<MaterialsPage initData={{ jwt: true }} />);
-      await flushAsync();
-    });
-
-    // Some marker that the materials page actually mounted (any text from
-    // the component is fine for a smoke test — we just want no JS exception).
-    expect(container.innerHTML.length).toBeGreaterThan(0);
-  });
-
-  it("displays material when API returns one", async () => {
-    stubFetch({
-      "/api/pricing/materials": {
-        items: [
-          {
-            id: "1",
-            kind: "frame",
-            name: "Чёрный матовый",
-            color: [0.1, 0.1, 0.1],
-            is_active: true,
-          },
-        ],
-      },
-      "/api/pricing/codegen/tasks": { items: [] },
-    });
-
-    await act(async () => {
-      root.render(<MaterialsPage initData={{ jwt: true }} />);
-      await flushAsync();
-    });
-
-    expect(container.innerHTML).toContain("Чёрный матовый");
   });
 });

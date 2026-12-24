@@ -106,9 +106,9 @@ def test_build_prompt_separates_geometry_from_measurement_params():
         [],
     )
     # Geometry parameters list must be explicit
-    assert "ПАРАМЕТРОВ ГЕОМЕТРИИ" in prompt
+    assert "place, system, on_bath" in prompt and "handle_position, partition_type" in prompt
     # Measurement params explicitly excluded from re-render
-    assert "ЗАПРЕЩЕНО рендерить" in prompt
+    assert "ЗАПРЕЩЕНО считать заново" in prompt
     assert "measurement_address" in prompt
     # Scheduling mode = no render at all
     assert "scheduling" in prompt
@@ -125,8 +125,8 @@ def test_build_prompt_instructs_to_mirror_client_language():
     )
     # The system prompt must contain the language-mirroring instruction
     # so Gemini answers in Kyrgyz / English / etc. when the client uses them.
-    assert "ЯЗЫК ОТВЕТА" in prompt
-    assert "том же языке" in prompt or "ТОМ ЖЕ языке" in prompt
+    assert "Отвечай на языке клиента" in prompt
+    assert "Всё, что читает мастер, пиши только по-русски" in prompt
     assert "кыргызский" in prompt
     assert "английский" in prompt
 
@@ -170,7 +170,7 @@ def test_build_prompt_warns_not_to_rerender_existing_order():
     )
 
     assert "order_request_id: order-1" in prompt
-    assert "НЕ вызывай render_partition повторно" in prompt
+    assert "Если клиент ничего не менял, render_partition не вызывай" in prompt
 
 
 def test_missing_params_section_does_not_block_on_handle_side():

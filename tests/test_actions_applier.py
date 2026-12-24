@@ -1204,7 +1204,7 @@ async def test_another_room_after_the_calculation_starts_with_empty_sizes(monkey
              "place": "bathroom", "height": 2.0}
     _mode, _step, params = await _saved_state(monkeypatch, OLD_KITCHEN, {
         "state_patch": {"mode": "collecting", "collected_params": patch}})
-    assert params == {"place": "bathroom", "height": 2.0, "_rendered_order_id": "old", "_example": "photo.jpg"}
+    assert params == {"place": "bathroom", "height": 2.0, "_rendered_order_id": "old", "_example": "photo.jpg", "_another": True}
 
 
 @pytest.mark.asyncio

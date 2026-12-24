@@ -14,7 +14,7 @@ import bpy
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from layout import build  # noqa: E402
+from layout import build, shade  # noqa: E402
 
 args = sys.argv[sys.argv.index("--") + 1:]
 JOB, OUT = json.loads(Path(args[0]).read_text(encoding="utf-8")), args[1]
@@ -70,16 +70,12 @@ def pass_light(m, tint):
     return m
 
 
-TINTS = {"1": (0.93, 0.975, 0.955), "2": (0.36, 0.385, 0.40), "3": (0.56, 0.41, 0.28), "4": (0.94, 0.975, 0.96)}
-
-
 def catalog(kind):
     return (JOB.get("materials") or {}).get(f"{kind}_{P['glass' if kind == 'glass' else 'metal']}") or {}
 
 
 def glass():
-    color = catalog("glass").get("color") or [0.9, 0.96, 0.94, 0.3]
-    tint = TINTS.get(P["glass"]) or tuple(0.25 + 0.7 * float(c) for c in color[:3])
+    tint = shade("glass", P["glass"], catalog("glass").get("color"))
     m = material("glass", tint, 0.0, Transmission_Weight=1.0, IOR=1.45)
     if P["glass"] == "4":  # Vertical flutes, about 18 mm each.
         n, l, p, _ = nodes(m)
@@ -104,12 +100,8 @@ def matte():
 
 def metal():
     bathroom = P["place"] == "bathroom"
-    preset = {"1": ((0.012, 0.012, 0.013), 0.36, 0.2), "2": ((0.86, 0.86, 0.84), 0.22, 0.0),
-              "3": ((0.80, 0.81, 0.82), 0.10 if bathroom else 0.32, 1.0),
-              "4": ((0.34, 0.20, 0.105), 0.30, 1.0), "5": ((0.83, 0.58, 0.24), 0.20, 1.0)}.get(P["metal"])
-    if not preset:
-        preset = (tuple(float(c) ** 2.2 for c in (catalog("frame").get("color") or [0.1, 0.1, 0.1])[:3]), 0.35, 0.3)
-    return material("metal", *preset)
+    finish = {"1": (0.36, 0.2), "2": (0.22, 0.0), "3": (0.10 if bathroom else 0.32, 1.0), "4": (0.30, 1.0), "5": (0.20, 1.0)}
+    return material("metal", shade("frame", P["metal"], catalog("frame").get("color")), *finish.get(P["metal"], (0.35, 0.3)))
 
 
 def tiles(name, base, vein, size, axis, rough=0.16, grout=(0.55, 0.54, 0.52), veins=0.6, plank=False):
