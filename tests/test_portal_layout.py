@@ -35,7 +35,7 @@ def _order(**overrides):
             "handle_style": "Лофт",
             "handle_position": "Право",
         },
-        "render_paths": {"0deg": "/secret/0.png", "30deg": "/secret/30.png"},
+        "render_paths": {"0deg": "/secret/0.png", "30deg": "/secret/30.png", "photo": "/secret/photo.jpg"},
         "price": {
             "total_price": 450,
             "currency": "USD",
@@ -84,12 +84,9 @@ async def test_page_shows_stage_views_price_without_scripts_or_outside_files(env
     # The stage comes first, then the price, then the parameters
     assert html.index("Расчёт готов") < html.index("450 USD") < html.index("Ваша перегородка<")
     assert "aria-current=step>Расчёт<" in html
-    # The large picture and its small switch use reduced copies of the same render
-    assert html.count("<img") == 4
-    for view in ("0deg", "30deg"):
-        assert f"/o/{token}/render/{view}?w=960" in html
-        assert f"/o/{token}/render/{view}?w=320" in html
-    assert "Вид спереди" in html and "Вид под углом" in html
+    # Only the picture in the interior. The 3D drafts are for our own checks.
+    assert re.findall(r"/o/[^/]+/render/([^?\"]+)", html) == ["photo"]
+    assert html.count("<img") == 1 and "Вид в интерьере" in html and "Рисуем" not in html
 
     # Real specs rendered, no fake gallery when empty
     for text in ("Ширина 2.4 м · Высота 2.6 м", "Прозрачное 8 мм", "Чёрный мат", "Матовые полосы", "1 × 2", "Лофт · Право", "39 352.50 KGS"):
@@ -184,7 +181,7 @@ async def test_escapes_dynamic_fields_and_gallery(env, monkeypatch):
             "height": 2.4,
             "matting": "matting_logo",
         },
-        render_paths={"0deg": "/s/0.png", payload: "/s/1.png"},
+        render_paths={"photo": "/s/0.png", payload: "/s/1.png"},
         price={
             "total_price": 100,
             "currency": payload,
@@ -216,7 +213,7 @@ async def test_escapes_dynamic_fields_and_gallery(env, monkeypatch):
     assert "&quot;&gt;&lt;scrip" in html
     assert html.count('class="mark">Пример работы') == 1
     assert "рисунок" in html.lower()
-    assert html.count("<img") == 6
+    assert html.count("<img") == 4
     assert "p1%22%20onclick%3D%22alert%282%29" in html
     with pytest.raises(portal.HTTPException):
         await portal.page("invalid-" + token, pool)
@@ -226,7 +223,7 @@ async def test_completed_visit_whatsapp_link_and_single_view(env, monkeypatch):
     now = datetime.now(UTC)
     order = _order(
         status="completed",
-        render_paths={"0deg": "/secret/only.png"},
+        render_paths={"photo": "/secret/only.jpg"},
         details_json={"partition_type": "fixed", "shape": "Прямая", "height": 2.2},
     )
     visit = {
@@ -299,33 +296,49 @@ async def test_small_render_is_reduced_and_only_two_widths_are_allowed(env, monk
     source = tmp_path / "0.png"
     Image.new("RGB", (1600, 1280), "white").save(source)
     monkeypatch.setattr(settings, "renders_dir", str(tmp_path))
-    order = _order(render_paths={"0deg": str(source), "30deg": "/etc/hosts"})
+    order = _order(render_paths={"0deg": str(source), "photo": str(source)})
     monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
     app = create_app()
     app.dependency_overrides[get_pool] = lambda: AsyncMock()
     client = TestClient(app)
     base = f"/o/{portal.order_link(order['request_id']).split('/')[-1]}/render"
-    full, small = client.get(f"{base}/0deg"), client.get(f"{base}/0deg?w=320")
+    full, small = client.get(f"{base}/photo"), client.get(f"{base}/photo?w=320")
     assert full.content == source.read_bytes()
     assert small.headers["content-type"] == "image/webp"
     assert small.headers["cache-control"] == full.headers["cache-control"]
     assert Image.open(BytesIO(small.content)).size == (320, 256)
-    assert client.get(f"{base}/0deg?w=5000").status_code == 422
-    assert client.get(f"{base}/30deg?w=320").status_code == 404
+    assert client.get(f"{base}/photo?w=5000").status_code == 422
+    assert client.get(f"{base}/0deg?w=320").status_code == 404, "a 3D draft must not open even by its address"
+    order["render_paths"]["photo"] = "/etc/hosts"
+    assert client.get(f"{base}/photo?w=320").status_code == 404
 
 
-def test_old_pictures_taken_through_a_wall_are_hidden():
-    def shown(shape, *angles):
-        return portal.views({"details_json": {"shape": shape}, "render_paths": {f"{a}deg": "x" for a in angles}})
+async def test_page_says_that_the_picture_is_being_drawn(env, monkeypatch):
+    order = _order(render_paths={"0deg": "/secret/0.png"})
+    monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
+    pool = AsyncMock()
+    pool.fetchrow.return_value, pool.fetch.return_value = None, []
+    token = portal.order_link(order["request_id"]).split("/")[-1]
+    for in_queue in (True, None):
+        pool.fetchval.return_value = in_queue
+        html = (await portal.page(token, pool)).body.decode()
+        assert ("Рисуем, как ваша перегородка будет смотреться" in html) is bool(in_queue)
+        assert "<img" not in html and "/render/" not in html
 
-    assert shown("Г-образная", 0, 90, 180, 270) == ["0deg"]
-    assert shown("П-образная", 0, 90, 180, 270) == ["0deg", "90deg"]
-    assert shown("Г-образная", 0, 25, 335) == ["0deg", "25deg", "335deg"]
-    assert shown("П-образная", 0, 60, 90) == ["0deg", "60deg", "90deg"]
-    assert shown("Г-образная", 180) == ["180deg"]
+
+async def test_page_names_the_place_of_the_door(env, monkeypatch):
+    order = _order(details_json={"place": "office", "shape": "П-образная", "partition_type": "swing", "width_a": 5, "width_b": 3,
+                                 "width_c": 3, "height": 2.7, "door_wall": "left", "door_section": 2, "door_width": 1.0,
+                                 "pane_width": 1.0})
+    monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
+    pool = AsyncMock()
+    pool.fetchrow.return_value, pool.fetch.return_value = None, []
+    html = (await portal.page(portal.order_link(order["request_id"]).split("/")[-1], pool)).body.decode()
+    assert "<dt>Дверь</dt><dd>На левой стене, 2-я створка слева, если смотреть снаружи, ширина 1 м</dd>" in html
+    assert "<dt>Створки</dt><dd>По 1 м</dd>" in html
 
 
-async def test_works_follow_the_3d_views_in_the_same_strip(env, monkeypatch, tmp_path):
+async def test_works_follow_the_interior_picture_in_the_same_strip(env, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from PIL import Image
 
@@ -345,13 +358,13 @@ async def test_works_follow_the_3d_views_in_the_same_strip(env, monkeypatch, tmp
     token = portal.order_link(order["request_id"]).split("/")[-1]
     html = (await portal.page(token, pool)).body.decode()
     strip = html[html.index('class="views"'):html.index("</section>", html.index('class="views"'))]
-    # Two views of the order and then the real work: one set of switches, one viewer.
-    assert strip.count('type="radio"') == strip.count('class="shot') == strip.count('class="thumb"') == 3
-    assert strip.index("render/30deg?w=960") < strip.index("photo/p1?w=960")
-    assert strip.index("render/30deg?w=320") < strip.index("photo/p1?w=320")
+    # The order and then the real work: one set of switches, one viewer.
+    assert strip.count('type="radio"') == strip.count('class="shot') == strip.count('class="thumb"') == 2
+    assert strip.index("render/photo?w=960") < strip.index("photo/p1?w=960")
+    assert strip.index("render/photo?w=320") < strip.index("photo/p1?w=320")
     assert strip.count('class="mark">Пример работы') == 1 and "<figcaption>Офис на Чуй</figcaption>" in strip
     # Arrows never point outside the strip.
-    assert 'for="v3"' not in strip and 'for="v-1"' not in strip
+    assert 'for="v2"' not in strip and 'for="v-1"' not in strip
     assert "похожие работы" not in html.lower()
 
     app = create_app()

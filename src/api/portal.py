@@ -42,15 +42,8 @@ async def _order(token: str, pool):
 
 
 def views(order):
-    paths = dict(order["render_paths"])
-    if "photo" in paths:
-        return ["photo", *views({**order, "render_paths": {k: v for k, v in paths.items() if k != "photo"}})]
-    if order["details_json"].get("shape") == "Прямая":
-        return [v for v in ("0deg", "30deg") if v in paths] or list(paths)[:1]
-    # Orders made before 23 December 2026 also have pictures taken through a wall of the room.
-    broken = {"180deg", "270deg"} | (set() if order["details_json"].get("shape") == "П-образная" else {"90deg"})
-    keys = sorted(paths, key=lambda k: int(k[:-3]) if k[:-3].isdigit() else 0)
-    return [key for key in keys if key not in broken] or keys[:1]
+    """The picture in the interior only. The 3D drafts next to it are for our own checks."""
+    return [key for key in ("photo",) if key in order["render_paths"]]
 
 
 def _inside(root, name) -> Path:
@@ -133,4 +126,9 @@ async def page(token: str, pool=Depends(get_pool)):
         WHERE order_request_id=$1 AND client_chat_id=$2 ORDER BY id DESC LIMIT 1
     """, order["request_id"], order["chat_id"])
     works = await examples(pool, order["details_json"])
-    return HTMLResponse(render_page(token, order, visit, works, views(order)), headers=PRIVATE)
+    keys = views(order)
+    drawing = not keys and await pool.fetchval("""
+        SELECT true FROM photo_jobs WHERE request_id=$1 AND status IN ('pending', 'rendering')
+          AND created_at > now() - interval '1 day'
+    """, order["request_id"])
+    return HTMLResponse(render_page(token, order, visit, works, keys, bool(drawing)), headers=PRIVATE)

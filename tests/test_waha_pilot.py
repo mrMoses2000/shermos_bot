@@ -76,7 +76,7 @@ async def test_no_unwanted_replies(pilot, jid):
 async def test_portal_limits(pilot, monkeypatch):
     order = {"status": "new", "request_id": "order1", "chat_id": 123, "price": {"total_price": 99, "currency": "USD"},
              "details_json": {"shape": "Прямая", "address": "private"},
-             "render_paths": {"0deg": "secret", "90deg": "duplicate"}}
+             "render_paths": {"0deg": "secret", "90deg": "duplicate", "photo": "secret"}}
     monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
     pool = AsyncMock()
     pool.fetchrow.return_value = None

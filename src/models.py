@@ -45,6 +45,7 @@ class RenderPartitionAction(BaseModel):
     on_bath: bool = False
     corner_entry: bool = False
     door_width: Optional[float] = None
+    pane_width: Optional[float] = None
     complex_pattern: bool = False
     rows: int = 1
     cols: int = 2

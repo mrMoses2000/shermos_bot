@@ -134,6 +134,36 @@ async def test_changed_order_gets_a_new_picture_and_the_late_old_one_is_refused(
     assert "Нарисовать её не удалось" in (await shop.staff())[-1]
 
 
+async def test_moved_door_makes_a_new_picture_in_the_same_order(shop):
+    """24 December: the client said twice where the door is, the order lost it and no new picture came."""
+    office = {"place": "office", "system": "frameless", "shape": "П-образная", "partition_type": "swing", "width_a": 5,
+              "width_b": 3, "width_c": 3, "door_width": 1}
+    await shop.ask("да, покажи", change=office)
+    await photo_jobs.claim(shop.pool)
+    await shop.ask("дверь должна быть слева, вторая створка", reply="Переношу дверь",
+                   change={**office, "door_wall": "left", "door_section": 2})
+    (order,) = await shop.orders()
+    assert (order["details_json"]["door_wall"], order["details_json"]["door_section"]) == ("left", 2)
+    assert "дверь на левой стене, 2-я створка слева" in (await shop.staff())[-1]
+    again = await photo_jobs.claim(shop.pool)
+    assert again["attempt"] == 2 and again["job"]["details"]["door_wall"] == "left"
+
+
+async def test_no_picture_is_promised_when_nothing_changes(shop):
+    await shop.ask("посчитайте", change={})
+    design = {**DESIGN}
+    answers = [{"reply_text": "Переделываю, картинка через минуту", "actions": {
+                    "render_partition": design, "state_patch": {"mode": "rendering", "step": "confirm", "collected_params": design}}},
+               {"reply_text": "На картинке порог не показать, передал мастеру.", "actions": {"ask_master": "Хочет дверь без порога"}}]
+    shop.chat.model.side_effect = [json.dumps(answer) for answer in answers]
+    before = len(shop.sent)
+    await shop.chat.handle(await shop.chat.arrive("сделайте без порога"))
+    assert len(shop.sent) == before + 1 and shop.sent[-1].startswith("На картинке порог не показать, передал мастеру.")
+    assert "ОТ СЕРВЕРА" in shop.chat.model.await_args.args[0]
+    assert "«Хочет дверь без порога»" in (await shop.staff())[-1]
+    assert not (await shop.orders())[0]["versions"]
+
+
 async def test_question_about_something_else_goes_to_the_master_with_phones_once(shop, monkeypatch):
     monkeypatch.setattr(settings, "manager_whatsapp_numbers", "77010203040,996700000004")
     await shop.ask("у меня в окне стекло треснуло", reply="Это подскажет мастер, передал ему.",

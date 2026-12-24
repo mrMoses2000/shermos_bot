@@ -40,6 +40,7 @@ _FACT_KEYS = (
     "corner_entry",
     "matting_style",
     "door_width",
+    "pane_width",
     "shape",
     "shape_side",
     "height",

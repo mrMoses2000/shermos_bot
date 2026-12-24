@@ -60,7 +60,7 @@ async def test_picture_reaches_the_order_and_the_client_once(shop):
     assert (await shop.http.put("/api/photo-jobs/one/1", content=picture())).status_code == 409
 
     order = await postgres.get_order(shop.pool, "one")
-    assert portal.views(order) == ["photo", "0deg", "30deg"]
+    assert portal.views(order) == ["photo"]
     with Image.open(order["render_paths"]["photo"]) as saved:
         assert saved.format == "JPEG"
 

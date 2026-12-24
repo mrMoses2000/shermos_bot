@@ -44,7 +44,7 @@ _MEASUREMENT_FIELD_MAP = {
 }
 
 
-_SIZES = ("height", "width_a", "width_b", "width_c", "door_width")
+_SIZES = ("height", "width_a", "width_b", "width_c", "door_width", "pane_width")
 
 
 def _is_another_place(collected: dict, patch: dict) -> bool:

@@ -219,22 +219,39 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     if normalized.get("width_c") in ("", 0):
         normalized["width_c"] = None
 
-    if "door_width" in normalized:
+    for key, widest in (("door_width", 2.5), ("pane_width", 3.5)):
+        if key in normalized:
+            try:
+                width = float(str(normalized[key]).replace(",", "."))
+            except ValueError:
+                width = 0
+            width = width / 1000 if width >= 400 else width / 100 if width >= 40 else width
+            # An impossible width is left to the usual proportions, the master measures the opening anyway.
+            normalized[key] = width if 0.4 <= width <= widest else None
+    if "door_section" in normalized:
         try:
-            width = float(str(normalized["door_width"]).replace(",", "."))
-        except ValueError:
-            width = 0
-        width = width / 1000 if width >= 400 else width / 100 if width >= 40 else width
-        # An impossible width is left to the usual proportions, the master measures the opening anyway.
-        normalized["door_width"] = width if 0.4 <= width <= 2.5 else None
+            normalized["door_section"] = int(normalized["door_section"]) or None
+        except (TypeError, ValueError):
+            normalized["door_section"] = None
 
     if is_frameless(normalized):
-        # Whole panes have no glazing bars. Panes and grips follow from the opening type.
-        for name in ("rows", "cols", "handle_sections", "handle_wall", "door_wall", "door_section", "door_sections",
+        # Whole panes have no glazing bars and the grip is a part of the door. The place of the door is the client's choice.
+        has_door = normalized["partition_type"] != "fixed"
+        if has_door and not normalized.get("door_wall") and normalized.get("handle_wall"):
+            normalized["door_wall"] = normalized["handle_wall"]
+        if not has_door or normalized["shape"] == "Пятиугольная" or normalized.get("corner_entry"):
+            normalized.pop("door_wall", None)
+        if normalized["partition_type"] != "swing" or product(normalized)[0] == "bathroom":
+            normalized.pop("door_section", None)
+        if product(normalized)[0] == "bathroom":
+            normalized.pop("pane_width", None)
+        for name in ("rows", "cols", "handle_sections", "handle_wall", "door_sections",
                      "mullion_positions", "vertical_mullions", "horizontal_mullions"):
             for suffix in ("", "_front", "_side", "_left", "_right"):
                 normalized.pop(name + suffix, None)
-        normalized["add_handle"] = normalized["partition_type"] != "fixed"
+        normalized["add_handle"] = has_door
+    else:
+        normalized.pop("pane_width", None)  # Sections of a metal profile are counted by cols.
     if normalized.get("place") == "bathroom" and normalized.get("system"):
         normalized["system"] = "frameless"
     if normalized.get("corner_entry"):

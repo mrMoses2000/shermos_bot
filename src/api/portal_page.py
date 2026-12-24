@@ -5,7 +5,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import MATTING, MATTING_STYLES, price_label, product_name
+from src.engine.business import MATTING, MATTING_STYLES, door_place, price_label, product_name
 from src.engine.order_stages import STAGES, progress
 from src.render.photo.layout import product
 from src.utils.datetime_format import fmt_local
@@ -56,6 +56,7 @@ font-weight:600;text-align:center;text-decoration:none;color:var(--ink);backgrou
 .hint{font-size:14px;color:var(--ink-2)}
 .views-note{padding:0 18px 14px}
 .views{background:var(--panel);border-radius:14px;overflow:hidden;position:relative}
+.wait{padding:18px}
 .views input{position:absolute;opacity:0;pointer-events:none}
 .shot{display:none;position:relative}
 .shot img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover;background:var(--sunk)}
@@ -200,15 +201,17 @@ def _work_title(work) -> str:
         str(work[k]) for k in ("object_type", "shape", "glass_type", "matting") if work[k]) or "Похожая перегородка"
 
 
-def _views_html(token: str, keys: list[str], straight: bool, works=()) -> str:
-    """One strip: pictures of the ordered partition first, then photos of real works with a mark."""
-    names = {"0deg": "Вид спереди", "30deg": "Вид под углом"} if straight else {}
-    names["photo"] = "Вид в интерьере"
-    items = [(names.get(key, f"Вид {index + 1}"), f"/o/{token}/render/{quote(str(key), safe='')}", False)
-             for index, key in enumerate(keys)]
+DRAWING = ("Рисуем, как ваша перегородка будет смотреться в интерьере. Через несколько минут картинка появится "
+           "на этой странице и придёт вам в WhatsApp.")
+
+
+def _views_html(token: str, keys: list[str], works=(), drawing: bool = False) -> str:
+    """One strip: the ordered partition in the interior first, then photos of real works with a mark."""
+    wait = f'<p class="wait">{DRAWING}</p>' if drawing else ""
+    items = [("Вид в интерьере", f"/o/{token}/render/{quote(str(key), safe='')}", False) for key in keys]
     items += [(_work_title(work), f"/o/{token}/photo/{quote(str(work['photo_id']), safe='')}", True) for work in works]
     if not items:
-        return ""
+        return f'<section class="views">{wait}</section>' if wait else ""
     rules, inputs, shots, thumbs = [], [], [], []
     last = len(items) - 1
     for index, (name, src, real) in enumerate(items):
@@ -238,7 +241,7 @@ def _views_html(token: str, keys: list[str], straight: bool, works=()) -> str:
         notes.append("Фото с пометкой «Пример работы» — наши готовые перегородки похожего типа.")
     if notes:
         strip += f'<p class="hint views-note">{" ".join(notes)}</p>'
-    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="Картинки и примеры работ">'
+    return (f'<style>{"".join(rules)}</style><section class="views" aria-label="Картинки и примеры работ">{wait}'
             f'{"".join(inputs)}{"".join(shots)}{strip}</section>')
 
 
@@ -252,6 +255,10 @@ def _specs(params: dict, price: dict) -> str:
         size.append(f"Высота {params['height']} м")
     if size:
         rows.append(("Размеры", " · ".join(size)))
+    if place := door_place(params):
+        rows.append(("Дверь", place[:1].upper() + place[1:]))
+    if params.get("pane_width"):
+        rows.append(("Створки", f"По {params['pane_width']:g} м".replace(".", ",")))
     metal = "Фурнитура" if product(params)[0] == "bathroom" else "Профиль"
     for key, item in (price.get("materials") or {}).items():
         if isinstance(item, dict) and item.get("name"):
@@ -312,7 +319,7 @@ _MARK = ('<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidde
          '<path d="M3 3h18v18H3zM12 3v18M3 9h18" stroke="#14181c" stroke-width="2.2"/></svg>')
 
 
-def render_page(token: str, order: dict, visit, works, view_keys: list[str]) -> str:
+def render_page(token: str, order: dict, visit, works, view_keys: list[str], drawing: bool = False) -> str:
     params, price = order.get("details_json") or {}, order.get("price") or {}
     number = str(order["request_id"])[:8]
     status = order.get("status")
@@ -326,7 +333,7 @@ def render_page(token: str, order: dict, visit, works, view_keys: list[str]) -> 
         f'<main><div class="layout"><section class="status"><h1>{e(title)}</h1><p class="lead">{e(lead)}</p>'
         f'{tape(progress(status, visit["status"] if visit else None))}</section>'
         f"{_visit_panel(number, status, visit)}"
-        f'{_views_html(safe, view_keys, params.get("shape") == "Прямая", works)}'
+        f'{_views_html(safe, view_keys, works, drawing)}'
         f"{_price(price)}"
         f"{_specs(params, price)}"
         f"</div></main>"

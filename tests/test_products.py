@@ -1,9 +1,10 @@
 """Bathroom, office and room products: questions, geometry, price and names."""
+from math import cos, radians, sin
 from types import SimpleNamespace
 
 import pytest
 
-from src.engine.business import price_label, product_name
+from src.engine.business import changed_wishes, describe, difference, door_place, price_label, product_name
 from src.engine.photo_jobs import job_payload
 from src.engine.pricing_cache import PricingCache
 from src.engine.pricing_engine import calculate_price
@@ -194,3 +195,62 @@ def test_shower_grip_is_inside_and_towel_bar_is_outside():
     assert into[1] > 0
     assert distance(grip) == pytest.approx(0.05, abs=0.01)
     assert distance(start) == pytest.approx(-0.05, abs=0.01)
+
+
+OFFICE = {"shape": "П-образная", "partition_type": "swing", "height": 2.7, "width_a": 5, "width_b": 3, "width_c": 3}
+
+
+def _door(order):
+    """(wall, place of the hinge along the wall, number of panes in this wall) of the only open leaf."""
+    plan = build(order)
+    panes = [p for p in plan["parts"] if p["m"] == "glass" and p["c"][2] - p["s"][2] / 2 < 0.1]
+    walls = {-90.0: "left", 0.0: "front", 90.0: "right"}
+    (leaf,) = [p for p in panes if p["yaw"] not in walls]
+    wall = next(walls[yaw] for yaw in walls if 0 < yaw - leaf["yaw"] < 80)
+    reach = [leaf["c"][i] - leaf["s"][0] / 2 * f(radians(leaf["yaw"])) for i, f in ((0, cos), (1, sin))]
+    along = {"left": order["width_b"] - reach[1], "front": reach[0], "right": reach[1]}[wall]
+    return wall, round(along, 1), 1 + sum(walls.get(p["yaw"]) == wall for p in panes)
+
+
+@pytest.mark.parametrize("named,expected", [
+    ({}, ("front", 3.1, 5)),
+    # 24 December: «боковые по 3 метра, каждая створка метровая, вторая створка слева распашная».
+    ({"door_wall": "left", "door_section": 2, "pane_width": 1, "door_width": 1}, ("left", 1.0, 3)),
+    ({"door_wall": "слева", "door_section": "2", "pane_width": "100"}, ("left", 1.0, 3)),
+    ({"door_wall": "right", "door_section": 3, "pane_width": 1}, ("right", 2.0, 3)),
+    ({"door_wall": "front", "door_section": 1, "pane_width": 1}, ("front", 0.0, 5)),
+    ({"handle_wall": "левая"}, ("left", 2.1, 3)),
+    ({"door_section": 9}, ("front", 4.1, 9)),
+])
+@pytest.mark.parametrize("system", ["frameless", "framed"])
+def test_door_stands_where_the_client_said(system, named, expected):
+    bars = {"cols_left": 3, "cols_front": 5, "cols_right": 3} if system == "framed" and "pane_width" in named else {}
+    order = details("office", system=system, **{**OFFICE, **bars}, **named)
+    wall, along, count = _door(order)
+    if system == "framed":  # A framed wall is one leaf with bars on each side of the door.
+        if bars:
+            assert (wall, along) == (expected[0], pytest.approx(expected[1], abs=0.11))
+        return
+    assert (wall, along, count) == expected
+
+
+def test_place_of_the_door_survives_and_is_named():
+    order = details("office", **OFFICE, door_wall="left", door_section="2", pane_width=1, door_width=1, rows=2, cols=3)
+    assert (order["door_wall"], order["door_section"], order["pane_width"]) == ("left", 2, 1)
+    assert RenderPartitionAction(**order).pane_width == 1
+    assert job_payload({"details_json": order, "price": {}})["details"]["door_section"] == 2
+    assert door_place(order) == "на левой стене, 2-я створка слева, если смотреть снаружи, ширина 1 м"
+    assert "дверь на левой стене" in describe({"details_json": order, "price": {}})
+    before = details("office", **OFFICE)
+    assert "дверь на левой стене" in difference(before, {}, order, {})
+    assert changed_wishes({"details_json": before}, {"door_wall": "left"}, {}) == "дверь на левой стене"
+    # A wall without a door and a shower keep no number of a pane.
+    assert not {"door_wall", "door_section"} & details("office", **{**OFFICE, "partition_type": "fixed"}, door_wall="left", door_section=2).keys()
+    shower = details(**SHOWERS["corner"], door_wall="side", door_section=2)
+    assert shower["door_wall"] == "side" and "door_section" not in shower
+
+
+def test_viewer_stands_at_the_wall_with_the_door():
+    assert build(details("office", **OFFICE, door_wall="left"))["side_door"] == "left"
+    assert build(details("office", **OFFICE, door_wall="right"))["side_door"] == "right"
+    assert not build(details("office", **OFFICE))["side_door"]

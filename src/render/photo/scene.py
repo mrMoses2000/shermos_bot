@@ -291,7 +291,9 @@ SKY = glow("sky", (0.86, 0.93, 1.0), 5.5)
 W, D, TOP, BASE = P["width"], P["depth"], P["top"], P["base"]
 CORNER = P["shape"] in ("Г-образная", "Пятиугольная")
 LEFT = P["side"] == "left"
-FLIP = -1 if CORNER and LEFT else 1
+# The viewer stands on the side where the door is.
+SIDE_DOOR = P["place"] != "bathroom" and P["side_door"]
+FLIP = -1 if (CORNER and LEFT) or SIDE_DOOR == "left" else 1
 
 
 def mx(x):
@@ -588,6 +590,8 @@ def room():
         lamp("AREA", (x0 + 0.05 if FLIP > 0 else mx(x0) - 0.05, -2.6, 1.5), 130, (0.92, 0.96, 1.0), (1.9, 2.0), (FLIP, 0.1, -0.05))
     if straight:
         return (0.34, -0.94) if W > 1.1 else (0.2, -0.98), 1.45
+    if SIDE_DOOR:
+        return (0.80, -0.60), 1.55
     return ((0.60, -0.80) if CORNER else (0.40, -0.92)), 1.55
 
 
@@ -602,6 +606,11 @@ def camera(direction, eye):
     xs, ys = zip(*P["points"])
     corners = [Vector((x, y, z)) for x in (min(xs), max(xs)) for y in {min(ys), max(ys)} for z in (max(0.0, BASE - 0.15), TOP)]
     middle = sum(corners, Vector()) / len(corners)
+    if SIDE_DOOR:  # The open door reaches out of the walls and has to be in the picture too.
+        for part in (p for p in P["parts"] if p["m"] == "glass"):
+            half, turn = part["s"][0] / 2, radians(part["yaw"])
+            corners += [Vector((part["c"][0] + s * half * cos(turn), part["c"][1] + s * half * sin(turn), z))
+                        for s in (-1, 1) for z in (0.0, part["c"][2] + part["s"][2] / 2)]
     side = Vector((direction[0] * FLIP, direction[1], 0)).normalized()
     ratio = data.lens / data.sensor_width * 2     # Focal length in half-widths of the picture.
     distance = 0.8

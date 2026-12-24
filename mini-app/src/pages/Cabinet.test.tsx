@@ -46,7 +46,7 @@ const order = {
   request_id: "a41f7c20-demo", chat_id: 996700000101, status: "new", client_name: "Айгерим", title: "Раздвижная, 2 створки",
   progress: 0.5, visit_status: "scheduled", visit_time: "2026-12-24T09:30:00Z",
   details_json: { partition_type: "sliding_2", shape: "Прямая", width_a: 3, height: 2.6 },
-  render_paths: { "30deg": "b.png", "0deg": "a.png" },
+  render_paths: { "0deg": "a.png", photo: "b.jpg" },
   price: { total_price: 1170, currency: "USD", total_kgs: 102316.5 }, preview: "https://cabinet.test/o/token",
 };
 
@@ -108,7 +108,7 @@ describe("Orders", () => {
     expect(text()).toContain("Раздвижная, 2 створки");
     expect(text()).toContain("3 × 2,6 м · Айгерим");
     expect(text()).toContain("Назначен замер");
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://cabinet.test/o/token/render/0deg?w=320");
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://cabinet.test/o/token/render/photo?w=320");
     expect(container.querySelector(".tape")).toBeNull();
     act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
     expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("Замер");

@@ -50,6 +50,23 @@ def _matting(details: dict) -> str:
     return (style or MATTING.get(kind, "Матировка")).lower()
 
 
+_WALLS = {"front": "на основной стене", "main": "на основной стене", "side": "на боковой стене",
+          "left": "на левой стене", "right": "на правой стене"}
+
+
+def door_place(details: dict) -> str:
+    """«на левой стене, 2-я створка слева, ширина 1 м». Only what the client has named."""
+    if details.get("partition_type") == "fixed":
+        return ""
+    wall = _WALLS.get(details.get("door_wall")) if details.get("shape") in ("Г-образная", "П-образная") else None
+    parts = [wall] if wall else []
+    if details.get("door_section"):
+        parts.append(f"{details['door_section']}-я створка слева, если смотреть снаружи")
+    if details.get("door_width"):
+        parts.append(f"ширина {_number(details['door_width'])} м")
+    return ", ".join(parts)
+
+
 def describe(order: dict) -> str:
     """«Душевая раздвижная, стены 1,1 и 0,9 м, высота 2 м, прозрачное, чёрный матовый, матовые полосы»."""
     details, price = order["details_json"], order["price"]
@@ -58,6 +75,10 @@ def describe(order: dict) -> str:
     if widths and details.get("height"):
         parts.append(f"{widths[0]} на {_number(details['height'])} м" if len(widths) == 1 else
                      f"стены {' и '.join(widths)} м, высота {_number(details['height'])} м")
+    if place := door_place(details):
+        parts.append(f"дверь {place}")
+    if details.get("pane_width"):
+        parts.append(f"створки по {_number(details['pane_width'])} м")
     parts += [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
     if details.get("matting") not in (None, "", "none"):
         parts.append(_matting(details))
@@ -83,6 +104,10 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
                 found.append(f"{label} {_number(wanted[key])} м")
         except (TypeError, ValueError):
             continue
+    named = {key: wanted[key] for key in ("door_wall", "door_section") if wanted.get(key)}
+    place = door_place({**details, **named})
+    if named and place != door_place(details):
+        found.append(f"дверь {place}")
     return ", ".join(found)
 
 
@@ -102,6 +127,12 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
         a, b = float(old.get(key) or 0), float(new.get(key) or 0)
         if abs(a - b) > 0.001:
             found.append(f"{label} {_number(a)} → {_number(b)} м" if a and b else f"{label} {_number(b)} м" if b else f"без {label}")
+    places = [door_place(details) for details in (old, new)]
+    if places[0] != places[1]:
+        found.append(f"дверь {places[1]}" + (f" (было {places[0]})" if places[0] else "") if places[1]
+                     else "место двери не указано")
+    if (old.get("pane_width") or 0) != (new.get("pane_width") or 0):
+        found.append(f"створки по {_number(new['pane_width'])} м" if new.get("pane_width") else "ширина створок не указана")
     for key, kind, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
         names = [str(((price.get("materials") or {}).get(f"{kind}_{details.get(key)}") or {}).get("name") or details.get(key)).lower()
                  for details, price in ((old, old_price), (new, new_price))]

@@ -654,7 +654,22 @@ async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[st
         pg_pool, chat_id, "scheduling", "measurement", {**collected, "_visit_consent": collected["_rendered_order_id"]})
 
 
-async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None, asked: str = ""):
+NOTHING_CHANGED = """═══ ОТ СЕРВЕРА ═══
+На это сообщение ты уже вызвал render_partition, но все параметры совпали с готовым расчётом, поэтому нового расчёта и \
+новой картинки не будет. Ответь клиенту заново и не обещай, что сейчас переделаешь или пришлёшь картинку. Если он просит \
+изменить то, чего нет среди параметров, честно скажи, что на картинке это не показать, и передай просьбу мастеру через \
+ask_master. Если он ничего не просил изменить, просто ответь на его слова. render_partition не вызывай."""
+
+
+async def _pass_question(pg_pool, job: Job, parsed) -> str:
+    """Pass the question to the masters. Return their phones as an addition to the answer."""
+    from src.engine.handover import ask_master
+    question = (parsed.actions or {}).get("ask_master")
+    phones = await ask_master(pg_pool, job.chat_id, question, job.update_id) if question else ""
+    return "\n\n" + await in_client_language(pg_pool, job.chat_id, phones) if phones else ""
+
+
+async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None, asked: str = "", note: str = ""):
     """Ask the model for an answer. Return the dialogue state, the catalogue and the answer.
 
     ``asked`` is our question about a booked visit that the client answers now.
@@ -709,6 +724,8 @@ async def _think(job: Job, pg_pool, client: dict[str, Any], picture: str | None,
         prompt += "\n\n" + whatsapp_rules(
             state, job.chat_id, now, await prompt_notes(pg_pool, job.chat_id), pause_note(history, now),
             asked if may_mean_yes(without_quote(job.text)) else "")
+    if note:
+        prompt += "\n\n" + note
     parsed = parse_actions(await call_llm(prompt))
     if parsed is FALLBACK and settings.waha_url:
         logger.warning("llm_answer_unreadable", extra={"chat_id": job.chat_id})
@@ -846,12 +863,9 @@ async def process_client_job(
                     logger.warning("wish_without_visit", extra={"chat_id": job.chat_id})
                     parsed.reply_text = "Запомнил, передам мастеру вместе с записью. На какой день вас записать?"
 
-            if actions.get("ask_master"):
-                from src.engine.handover import ask_master
-                phones = await ask_master(pg_pool, job.chat_id, actions["ask_master"], job.update_id)
-                if phones and parsed.reply_text == own_words:
-                    parsed.reply_text += "\n\n" + await in_client_language(pg_pool, job.chat_id, phones)
-                    own_words = parsed.reply_text
+            phones = await _pass_question(pg_pool, job, parsed)
+            if parsed.reply_text == own_words:
+                parsed.reply_text = own_words = own_words + phones
 
         # If LLM asked to render, kick off a watchdog task that warns the
         # user after `render_progress_notify_after_seconds` so the chat
@@ -891,6 +905,13 @@ async def process_client_job(
         finally:
             if progress_task is not None:
                 progress_task.cancel()
+
+        if settings.waha_url and action_result.get("render_reused") and not reply_sent:
+            # The answer may promise a new picture, and there will be none.
+            _, _, again = await _think(job, pg_pool, client, None, note=NOTHING_CHANGED)
+            if again is not FALLBACK:
+                again.reply_text += await _pass_question(pg_pool, job, again)
+                parsed.reply_text = own_words = again.reply_text
 
         if settings.manual_confirmation and action_result.get("measurement"):
             from src.utils.datetime_format import fmt_day

@@ -15,9 +15,11 @@ def get_tools_schema() -> str:
    place: "room" | "office" | "bathroom". system: "framed" (в профиле) | "frameless" (цельное стекло без рамы).
    partition_type: "fixed" | "sliding_2" | "sliding_3" | "sliding_4" | "swing".
    По необходимости: on_bath (true — стоит на борту ванны), corner_entry (true — две двери сходятся в углу),
-   matting_style ("fade" | "band" | "lines"), door_width (метры).
+   matting_style ("fade" | "band" | "lines"), door_width и pane_width (ширина двери и каждой створки, метры),
+   door_wall ("front" | "side" | "left" | "right") и door_section (номер створки слева направо, если смотреть снаружи).
+   Если клиент сказал, где дверь, door_wall и door_section обязательны, для system="frameless" тоже.
    services — {"код услуги из каталога": количество}, только те, о которых клиент попросил.
-   Для place="bathroom" и для system="frameless" НЕ передавай rows, cols и поля ручки: они есть только у перегородок в профиле.
+   Для place="bathroom" и для system="frameless" НЕ передавай rows, cols и поля ручки (handle_*): они есть только у перегородок в профиле.
    Для system="framed" нужны ещё add_handle и секции.
 
    shape — СТРОГО одна из четырёх строк, без сокращений и без хвостов в скобках:

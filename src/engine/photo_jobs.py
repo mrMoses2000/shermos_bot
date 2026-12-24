@@ -133,7 +133,7 @@ async def admit_delay(pool) -> int:
                 conn, row["chat_id"], (
                     "Картинку в интерьере сейчас нарисовать не получилось. " if failed else
                     "Картинка в интерьере рисуется дольше обычного, пришлю её, как только будет готова. ")
-                + "Расчёт верный, а как выглядит сама перегородка, видно по ссылке выше.",
+                + "Расчёт верный, он по ссылке выше.",
                 channel="whatsapp", external_chat_id=str(row["chat_id"]), idempotency_key=key)
             for phone in settings.manager_whatsapp_numbers_list:
                 await postgres.insert_outbound_event(

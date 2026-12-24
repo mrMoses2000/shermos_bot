@@ -45,11 +45,8 @@ function size(order: Order) {
 }
 
 function picture(order: Order) {
-  const views = Object.keys(order.render_paths ?? {});
-  if (!order.preview || views.length === 0) return null;
-  const view = views.includes("photo") ? "photo" : views.includes("0deg") && order.details_json?.shape === "Прямая"
-    ? "0deg" : [...views].sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0))[0];
-  return `${order.preview}/render/${encodeURIComponent(view)}?w=320`;
+  // Only the picture in the interior is for people. The 3D drafts stay on the server.
+  return order.preview && order.render_paths?.photo ? `${order.preview}/render/photo?w=320` : null;
 }
 
 type RowProps = {
