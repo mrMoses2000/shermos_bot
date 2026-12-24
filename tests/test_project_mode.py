@@ -316,7 +316,7 @@ async def test_talk_during_the_reading_and_a_failed_message_lose_nothing(master,
     """The model answers about an older list, meanwhile the reading has found more."""
     project = await store.start(master.pool, STAFF)
 
-    async def slow(*_args):
+    async def slow(*_args, **_):
         fresh = await store.get(master.pool, project["id"])
         await store.save_items(master.pool, project["id"], [*fresh["items"], {"number": 1, "item": SHOWER}], 2)
         return {"reply": "Добавил.", "items": [{"number": None, "item": DOOR}]}

@@ -20,7 +20,8 @@ logger = setup_logger(__name__)
 
 # Clients share the same limits. A project stops here and leaves the rest to them, in percent.
 RESERVE = {"Five Hour": 35, "Weekly": 12}
-RESERVE_ANYWAY = 6
+RESERVE_TALKING = {"Five Hour": 15, "Weekly": 6}  # A correction of the master takes less than one percent. He does not wait for hours.
+RESERVE_ANYWAY = {"Five Hour": 6, "Weekly": 6}
 CODEX_RESTS_SECONDS = 2 * 3600  # After a failed question, unless nothing is known about agy.
 _codex_rests_until = 0.0
 
@@ -89,17 +90,17 @@ def read_json(text: str) -> dict:
     raise ValueError("The answer has no JSON")
 
 
-def _reserved(rows: list[dict], anyway: bool) -> Reserved | None:
+def _reserved(rows: list[dict], reserve: dict[str, int]) -> Reserved | None:
     """The window that lets this model work again last."""
     short = []
     for row in rows:
-        if row["left"] <= (RESERVE_ANYWAY if anyway else RESERVE.get(row["name"], 0)):
+        if row["left"] <= reserve.get(row["name"], 0):
             back = datetime.fromisoformat(row["resets"].replace("Z", "+00:00"))
             short.append(Reserved(max(60.0, (back - datetime.now(UTC)).total_seconds()), row["name"], row["left"]))
     return max(short, key=lambda one: one.seconds, default=None)
 
 
-async def allowance(anyway: bool = False) -> str:
+async def allowance(anyway: bool = False, talking: bool = False) -> str:
     """The model that may read now: agy, or Codex while agy has only the clients' part left. This question is free."""
     try:
         state = await inference.ask("usage", {}, 90, settings.project_inference_url)
@@ -111,19 +112,20 @@ async def allowance(anyway: bool = False) -> str:
     if not known:
         raise Unreachable("The rest of the limit is unknown")
     # The part of the clients is touched only when no model has more than that.
-    for permitted in (False, True) if anyway else (False,):
+    steps = [RESERVE, *([RESERVE_TALKING] if talking else []), *([RESERVE_ANYWAY] if anyway else [])]
+    for reserve in steps:
         for name, rows in known.items():
-            if not _reserved(rows, permitted):
+            if not _reserved(rows, reserve):
                 return name
-    kept = min((_reserved(rows, anyway) for rows in known.values()), key=lambda one: one.seconds)
-    kept.anyway = not anyway and any(not _reserved(rows, True) for rows in known.values())
+    kept = min((_reserved(rows, steps[-1]) for rows in known.values()), key=lambda one: one.seconds)
+    kept.anyway = not anyway and any(not _reserved(rows, RESERVE_ANYWAY) for rows in known.values())
     raise kept
 
 
-async def ask(prompt: str, files: dict[str, bytes], level: str = "high", seconds: int = 600, anyway: bool = False) -> dict:
+async def ask(prompt: str, files: dict[str, bytes], level: str = "high", seconds: int = 600, anyway: bool = False, talking: bool = False) -> dict:
     """One question with files. The longest part of a prompt goes to a file, because a command line is short."""
     global _codex_rests_until
-    engine = await allowance(anyway)
+    engine = await allowance(anyway, talking)
     try:
         answer = await inference.ask("read", {
             "prompt": prompt, "level": level, "seconds": seconds, "engine": engine,
@@ -137,7 +139,7 @@ async def ask(prompt: str, files: dict[str, bytes], level: str = "high", seconds
         # It is only a substitute. Without it agy reads, now or as soon as it may.
         logger.warning("project_codex_failed", extra={"level": level, "files": len(files), "error": type(exc).__name__})
         _codex_rests_until = time.monotonic() + CODEX_RESTS_SECONDS
-        await allowance(anyway)
+        await allowance(anyway, talking)
         raise
     logger.info("project_question", extra={"engine": engine, "level": level, "files": len(files)})
     return read_json(answer["text"])

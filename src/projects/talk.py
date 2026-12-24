@@ -191,7 +191,7 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     looked, wrong, tries, drafts, told = 0 if book else LOOKS, "", 0, [], False
     while tries < 3:
         seen = [name for name in files if re.fullmatch(r"[a-z]\d{3}\.jpg", name)]
-        answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked), files, "high", 420, anyway)
+        answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked), files, "high", 420, anyway, talking=True)
         names = [name for name in book.names(answer.get("look")) if f"{name}.jpg" not in seen][:MAX_LOOK] if book else []
         written = bool(answer.get("items") or answer.get("remove"))
         if names and looked < LOOKS:

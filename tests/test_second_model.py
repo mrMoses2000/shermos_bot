@@ -322,6 +322,18 @@ async def test_project_takes_the_model_that_has_enough_for_the_clients(monkeypat
     assert await ask.allowance(anyway) == engine_name
 
 
+async def test_a_correction_of_the_master_does_not_wait_for_hours(monkeypatch):
+    usage = AsyncMock(return_value={"engine": "agy", "limits": rows(20, weekly=8), "codex": rows(10)})
+    monkeypatch.setattr(ask.inference, "ask", usage)
+    assert await ask.allowance(talking=True) == "agy"
+    with pytest.raises(ask.Reserved):
+        await ask.allowance()
+    usage.return_value = {"engine": "agy", "limits": rows(15), "codex": rows(14)}
+    with pytest.raises(ask.Reserved) as kept:
+        await ask.allowance(talking=True)
+    assert kept.value.anyway and await ask.allowance(True, True) == "agy"
+
+
 async def test_project_waits_for_the_model_that_returns_first(monkeypatch):
     state = {"engine": "agy", "limits": rows(10, weekly=5, hours=1), "codex": rows(20, hours=3)}
     monkeypatch.setattr(ask.inference, "ask", AsyncMock(return_value=state))
