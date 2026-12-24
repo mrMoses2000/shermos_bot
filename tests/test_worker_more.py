@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 from src.models import Job
@@ -7,6 +9,7 @@ from tests.helpers import FakeRedis, FakeSender
 
 @pytest.mark.asyncio
 async def test_locked_client_job_requeues(monkeypatch):
+    monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value="received"))
     redis = FakeRedis(locked=True)
     job = Job(update_id=1, chat_id=10, user_id=10, text="hi", attempt=2)
 
@@ -19,7 +22,8 @@ async def test_locked_client_job_requeues(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_locked_client_job_never_silently_drops_after_five_attempts():
+async def test_locked_client_job_never_silently_drops_after_five_attempts(monkeypatch):
+    monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value="received"))
     redis = FakeRedis(locked=True)
     job = Job(update_id=1, chat_id=10, user_id=10, text="hi", attempt=5)
 

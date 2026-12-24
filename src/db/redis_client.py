@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ class RedisClient:
         self.redis_url = redis_url
         self.key_prefix = key_prefix
         self.client: redis.Redis | None = None
+        self._moving = asyncio.Lock()
 
     def _k(self, key: str) -> str:
         """Apply key_prefix to a Redis key."""
@@ -130,7 +132,14 @@ class RedisClient:
         await self._require_client().zadd(self._k(delayed_name), {job.model_dump_json(): score})
 
     async def move_due_jobs(self, delayed_name: str, queue_name: str, limit: int = 100) -> int:
-        """Move due delayed jobs back to the main Redis list."""
+        """Move due delayed jobs back to the main Redis list.
+
+        One loop at a time: three loops that read the same due job would put three copies into the queue.
+        """
+        async with self._moving:
+            return await self._move_due_jobs(delayed_name, queue_name, limit)
+
+    async def _move_due_jobs(self, delayed_name: str, queue_name: str, limit: int) -> int:
         client = self._require_client()
         payloads = await client.zrangebyscore(
             self._k(delayed_name),

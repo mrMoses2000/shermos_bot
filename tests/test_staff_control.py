@@ -33,7 +33,8 @@ async def test_stop_preserves_unfinished_job(monkeypatch, role):
     redis.ack_job.assert_not_awaited()
 
 
-async def test_late_change_waits_for_lock():
+async def test_late_change_waits_for_lock(monkeypatch):
+    monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value="received"))
     redis = FakeRedis(locked=True)
     job = Job(update_id=1, user_id=3, chat_id=3, text="Отмена", attempt=24)
     await worker.process_client_job(job, None, redis)

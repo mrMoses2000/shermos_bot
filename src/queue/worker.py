@@ -727,6 +727,11 @@ async def process_client_job(
     # Voice and pictures change the text. The queue finds a finished job by its original content.
     job = job.model_copy()
 
+    # A second copy of an answered message must not wait for the chat, or it comes back again and again.
+    status = await postgres.get_update_status(pg_pool, job.update_id)
+    if status in ("completed", "failed"):
+        logger.info("skipping_already_processed", extra={"update_id": job.update_id, "status": status})
+        return
     locked = await redis_client.acquire_user_lock(job.chat_id, ttl=CLIENT_LOCK_TTL_SECONDS)
     if not locked:
         await _schedule_locked_client_job(redis_client, job)

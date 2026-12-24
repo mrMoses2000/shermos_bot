@@ -141,6 +141,60 @@ async def test_schedule_job_uses_delayed_zset(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_three_loops_move_a_due_job_only_once():
+    """Copies of one job used to hold up the chat in turns, for ever."""
+    job = Job(update_id=1, chat_id=2, user_id=3, text="hi").model_dump_json()
+    delayed, queue = {job}, []
+
+    class Pipe:
+        def __init__(self):
+            self.steps = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        def zrem(self, _name, payload):
+            self.steps.append(lambda: payload in delayed and (delayed.discard(payload) or 1) or 0)
+
+        def lpush(self, _name, payload):
+            self.steps.append(lambda: queue.append(payload) or len(queue))
+
+        async def execute(self):
+            await asyncio.sleep(0)
+            return [step() for step in self.steps]
+
+    class Backend:
+        async def zrangebyscore(self, *_args, **_kwargs):
+            found = list(delayed)
+            await asyncio.sleep(0)
+            return found
+
+        def pipeline(self, transaction=True):
+            return Pipe()
+
+    client = RedisClient("redis://localhost")
+    client.client = Backend()
+    moved = await asyncio.gather(*(client.move_due_jobs("queue:delayed:incoming", "queue:incoming") for _ in range(3)))
+    assert sorted(moved) == [0, 0, 1] and queue == [job]
+
+
+@pytest.mark.asyncio
+async def test_answered_message_does_not_wait_for_a_busy_chat(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from src.queue import worker
+
+    monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value="completed"))
+    redis_client = AsyncMock()
+    redis_client.acquire_user_lock.return_value = False
+    await worker.process_client_job(Job(update_id=1, chat_id=2, user_id=3, text="hi", attempt=24), object(), redis_client)
+    redis_client.schedule_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_move_due_jobs_requeues_due_payloads():
     job = Job(update_id=1, chat_id=2, user_id=3, text="hi")
     backend = SafeRedisBackend()
