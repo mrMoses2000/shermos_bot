@@ -6,11 +6,11 @@ import base64
 import json
 from typing import Literal
 
-import aiohttp
 from pydantic import BaseModel, Field, field_validator
 
 from src.config import settings
 from src.llm.executor import look_at_file
+from src.llm.inference import ask
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -166,12 +166,8 @@ def parse(text: str) -> Seen:
 async def look(image: bytes) -> Seen:
     """Ask the model what the picture shows. Try twice, because the model sometimes hangs."""
     if settings.inference_url:
-        url = settings.inference_url.rsplit("/", 1)[0] + "/look"
-        timeout = aiohttp.ClientTimeout(total=ATTEMPTS * SECONDS + 60)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json={"image": base64.b64encode(image).decode()}) as response:
-                response.raise_for_status()
-                return Seen.model_validate(await response.json())
+        return Seen.model_validate(await ask(
+            "look", {"image": base64.b64encode(image).decode()}, ATTEMPTS * SECONDS + 60))
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return parse(await look_at_file(QUESTION, "example.jpg", image, SECONDS))

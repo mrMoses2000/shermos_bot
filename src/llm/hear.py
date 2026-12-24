@@ -4,11 +4,11 @@ from __future__ import annotations
 import base64
 import json
 
-import aiohttp
 from pydantic import BaseModel, Field
 
 from src.config import settings
 from src.llm.executor import look_at_file
+from src.llm.inference import ask
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -36,12 +36,8 @@ def parse(answer: str) -> Heard:
 async def hear(audio: bytes, kind: str) -> Heard:
     """``kind`` is the file ending. Try twice, because the model sometimes hangs."""
     if settings.inference_url:
-        url = settings.inference_url.rsplit("/", 1)[0] + "/hear"
-        timeout = aiohttp.ClientTimeout(total=ATTEMPTS * SECONDS + 60)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json={"audio": base64.b64encode(audio).decode(), "kind": kind}) as response:
-                response.raise_for_status()
-                return Heard.model_validate(await response.json())
+        return Heard.model_validate(await ask(
+            "hear", {"audio": base64.b64encode(audio).decode(), "kind": kind}, ATTEMPTS * SECONDS + 60))
     name = f"voice.{kind}"
     for attempt in range(1, ATTEMPTS + 1):
         try:

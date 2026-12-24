@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-
-import aiohttp
 import json
 import os
 import re
@@ -15,6 +13,7 @@ import time
 from pathlib import Path
 
 from src.config import settings
+from src.llm.inference import ask
 from src.utils.logger import setup_logger
 from src.utils.metrics import llm_call_duration_seconds
 
@@ -85,11 +84,7 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
 
 async def call_llm(prompt: str) -> str:
     if settings.inference_url:
-        timeout = aiohttp.ClientTimeout(total=settings.llm_timeout_seconds + 10)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(settings.inference_url, json={"prompt": prompt}) as response:
-                response.raise_for_status()
-                return (await response.json())["text"]
+        return (await ask("infer", {"prompt": prompt}, settings.llm_timeout_seconds + 10))["text"]
     flags = shlex.split(settings.llm_cli_flags) if settings.llm_cli_flags.strip() else []
     # Two modes: if flags contain -p, append prompt as CLI arg.
     # Otherwise, pipe prompt via stdin (no size limit, safer).
