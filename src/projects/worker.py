@@ -5,6 +5,7 @@ A service of its own, so that hours of reading never hold up a client. Start: py
 from __future__ import annotations
 
 import asyncio
+import filecmp
 import json
 import re
 from datetime import datetime
@@ -22,7 +23,7 @@ from src.engine.business import get_policy
 from src.engine.pricing_cache import pricing_cache
 from src.llm.quota import OutOfQuota, clock, until
 from src.projects import inbox, reader, sheets, store, talk
-from src.projects.ask import Reserved
+from src.projects.ask import Reserved, Unreachable
 from src.projects.estimate import price_project
 from src.projects.pdf import build, usd
 from src.projects.spec import Item
@@ -35,6 +36,7 @@ MORE_FILES_SECONDS = 60      # Time to send the second file of the same project.
 PICTURE_SECONDS = 15
 PATIENCE = 3 * 3600          # After that a document goes out without the pictures that are missing.
 MAX_TRIES = 3
+AWAY_SECONDS = 300
 _LASTING = re.compile(r"дальнейш|всегда|запомн|впредь|на\s+будущее|теперь|кажд|больше\s+(?:так\s+)?не|забудь|отмени|правил|постоянно|никогда|по\s+умолчанию", re.I)
 _MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 
@@ -84,6 +86,11 @@ async def _once(pool, task: dict, mark: str) -> bool:
 
 # Files
 
+def _same_file(folder, new, files: list[dict]) -> str | None:
+    return next((one["name"] for one in files if one["name"] != new.name and (folder / one["name"]).is_file()
+                 and filecmp.cmp(folder / one["name"], new, shallow=False)), None)
+
+
 async def fetch(pool, sender, task: dict, project: dict) -> None:
     document = task["payload"].get("document")
     if not document:  # Done before a restart.
@@ -103,6 +110,12 @@ async def fetch(pool, sender, task: dict, project: dict) -> None:
                   "в нём слишком много страниц, больше 400. Разделите его на части" if "too many pages" in str(exc) else
                   "он не открывается. Проверьте, что это обычный PDF без пароля, и пришлите ещё раз")
         return await say(pool, sender, project, f"Не могу взять файл «{document['title']}»: {reason}.", f"file:{task['id']}")
+    if twin := await asyncio.to_thread(_same_file, folder, folder / name, await store.files(pool, project["id"])):
+        (folder / name).unlink(missing_ok=True)
+        again = await store.read_again(pool, project["id"], twin)
+        return await say(pool, sender, project, f"Файл «{document['title']}» уже есть в проекте. " + (
+            "Продолжаю читать с места остановки." if again else "Второй раз не читаю. Если нужно с чистого листа, напишите «новый проект» и пришлите его снова."),
+            f"file:{task['id']}")
     (folder / f"{name}.json").write_text(json.dumps(pages, ensure_ascii=False))
     await store.add_file(pool, project["id"], "pdf", name, document["title"], len(pages))
     logger.info("project_file_stored", extra={"project": project["id"], "pages": len(pages), "size": size})
@@ -125,7 +138,8 @@ async def read(pool, sender, task: dict, project: dict) -> None:
     book = reader.Book(store.folder(project["id"]), files, task["state"]["files"])
 
     async def keep(state: dict) -> None:
-        state.pop("told_limit", None)  # The next pause is a new one, the master hears about it again.
+        for told in ("told_limit", "told_away"):  # The next pause is a new one, the master hears about it again.
+            state.pop(told, None)
         if not await store.went_on(pool, task["id"], state):
             raise Closed
         task["attempts"] = 1
@@ -423,19 +437,26 @@ async def once(pool, sender, long: bool) -> bool:
         if await _once(pool, task, "told_limit"):
             await say(pool, sender, project, (
                 f"Остановился: {'недельный' if limit.name == 'Weekly' else 'пятичасовой'} лимит почти кончился, осталось {limit.left} %. Его оставляю клиентам, "
-                f"чтобы бот им отвечал. Продолжу сам около {at}. Если проект важнее, напишите «продолжай сейчас»." if kept else
-                f"У меня закончился лимит, продолжу сам около {at}. Ничего присылать заново не нужно."), f"limit:{task['id']}:{until(limit.seconds):%d%H}")
+                f"чтобы бот им отвечал. Продолжу сам около {at}.{' Если проект важнее, напишите «продолжай сейчас».' if limit.anyway else ''}" if kept else
+                f"У меня закончился лимит, продолжу сам около {at}. Ничего присылать заново не нужно."), f"limit:{task['id']}:{until(limit.seconds):%d%H}{':anyway' if task['payload'].get('anyway') else ''}")
+    except Unreachable as exc:  # Not a failure of the task, however long it lasts.
+        logger.warning("project_model_away", extra={"task": task["id"], "error": str(exc)[:200]})
+        await store.later(pool, task["id"], AWAY_SECONDS)
+        if await _once(pool, task, "told_away"):
+            await say(pool, sender, project, "Модель сейчас недоступна. Пробую каждые 5 минут и продолжу сам, присылать ничего не нужно.", f"away:{task['id']}:{datetime.now():%d%H%M}")
     except Exception as exc:
         logger.exception("project_task_failed", extra={"task": task["id"], "kind": task["kind"], "attempt": task["attempts"], "error": str(exc)[:300]})
         if task["attempts"] < MAX_TRIES:
-            await store.later(pool, task["id"], 30 * task["attempts"], counted=True)
+            # Hours of reading are worth a longer patience than one message.
+            await store.later(pool, task["id"], (300 if task["kind"] == "read" else 30) * task["attempts"], counted=True)
         else:
             await store.finish(pool, task["id"], f"{type(exc).__name__}: {exc}")
             await say(pool, sender, project, {
                 "fetch": "Не получилось скачать файл из WhatsApp. Пришлите его, пожалуйста, ещё раз.",
-                "read": "Разобрать проект до конца не получилось. Разработчику видно, где остановилось, напишите ему.",
+                "read": "Разобрать проект до конца не получилось. Пришлите этот же файл ещё раз, продолжу с места остановки. Если не поможет, "
+                        "напишите разработчику, ему видно, где остановилось.",
                 "talk": "Не получилось обработать последнее сообщение. Напишите его, пожалуйста, другими словами.",
-            }.get(task["kind"], "Не получилось отправить готовое. Напишите «пришли PDF», попробую ещё раз."), f"failed:{task['id']}")
+            }.get(task["kind"], "Не получилось отправить готовое. Напишите «пришли PDF», попробую ещё раз."), f"failed:{task['id']}:{datetime.now():%d%H%M}")
     return True
 
 

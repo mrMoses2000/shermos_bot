@@ -636,8 +636,9 @@ def corridor():
     beams = max(0.0, ceiling - TOP)
     for k in range(int((length + 1.2) / 0.366)):
         span(0, W, -1.2 + k * 0.366, -1.18 + k * 0.366, ceiling - beams, ceiling, dark) if beams > 0.03 else None
-    panes = sorted({(part["c"][1], part["c"][0] < W / 2) for part in P["parts"] if part["m"] == "glass"})
-    deep = max(part["s"][0] for part in P["parts"] if part["m"] == "glass") + 0.04
+    glass = [part for part in P["parts"] if part["m"].startswith("glass")]
+    panes = sorted({(part["c"][1], part["c"][0] < W / 2) for part in glass})
+    deep = max((part["s"][0] for part in glass), default=0.36) + 0.04
     for (y, left), (other, _) in zip(panes[::2], panes[1::2]):
         x, middle = (0.17 if left else W - 0.17), (y + other) / 2
         if BASE > 0.004:  # The panes stand on a low podium.

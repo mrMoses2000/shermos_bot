@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from datetime import UTC, datetime
 
+import aiohttp
 from pydantic import ValidationError
 
 from src.config import settings
@@ -18,6 +20,8 @@ logger = setup_logger(__name__)
 # Clients share the same limits. A project stops here and leaves the rest to them, in percent.
 RESERVE = {"Five Hour": 35, "Weekly": 12}
 RESERVE_ANYWAY = 6
+CODEX_RESTS_SECONDS = 2 * 3600  # After a failed question, unless nothing is known about agy.
+_codex_rests_until = 0.0
 
 
 class Reserved(OutOfQuota):
@@ -26,6 +30,11 @@ class Reserved(OutOfQuota):
     def __init__(self, seconds: float, name: str, left: int):
         super().__init__(seconds)
         self.name, self.left = name, left
+        self.anyway = False  # Can the master let the work go on all the same?
+
+
+class Unreachable(RuntimeError):
+    """The container or the network is away. Nothing is wrong with the project."""
 
 
 OURS = """Мы компания «Мир Стекла». Из проекта берём только то, что делаем.
@@ -86,26 +95,44 @@ def _reserved(rows: list[dict], anyway: bool) -> Reserved | None:
 
 async def allowance(anyway: bool = False) -> str:
     """The model that may read now: agy, or Codex while agy has only the clients' part left. This question is free."""
-    state = await inference.ask("usage", {}, 90, settings.project_inference_url)
-    known = [(name, rows) for name, rows in (("agy", state["limits"]), ("codex", state.get("codex"))) if rows]
+    try:
+        state = await inference.ask("usage", {}, 90, settings.project_inference_url)
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        raise Unreachable(f"No answer about the limit: {type(exc).__name__}") from exc
+    known = {name: rows for name, rows in (("agy", state["limits"]), ("codex", state.get("codex"))) if rows}
+    if time.monotonic() < _codex_rests_until and "agy" in known:
+        known.pop("codex", None)
     if not known:
-        raise RuntimeError("The rest of the limit is unknown")
-    held = []
-    for name, rows in known:
-        kept = _reserved(rows, anyway)
-        if not kept:
-            return name
-        held.append(kept)
-    raise min(held, key=lambda one: one.seconds)
+        raise Unreachable("The rest of the limit is unknown")
+    # The part of the clients is touched only when no model has more than that.
+    for permitted in (False, True) if anyway else (False,):
+        for name, rows in known.items():
+            if not _reserved(rows, permitted):
+                return name
+    kept = min((_reserved(rows, anyway) for rows in known.values()), key=lambda one: one.seconds)
+    kept.anyway = not anyway and any(not _reserved(rows, True) for rows in known.values())
+    raise kept
 
 
 async def ask(prompt: str, files: dict[str, bytes], level: str = "high", seconds: int = 600, anyway: bool = False) -> dict:
     """One question with files. The longest part of a prompt goes to a file, because a command line is short."""
+    global _codex_rests_until
     engine = await allowance(anyway)
-    answer = await inference.ask("read", {
-        "prompt": prompt, "level": level, "seconds": seconds, "engine": engine,
-        "files": {name: base64.b64encode(data).decode() for name, data in files.items()}}, seconds * 2 + 120,
-        settings.project_inference_url)
+    try:
+        answer = await inference.ask("read", {
+            "prompt": prompt, "level": level, "seconds": seconds, "engine": engine,
+            "files": {name: base64.b64encode(data).decode() for name, data in files.items()}}, seconds * 2 + 120,
+            settings.project_inference_url)
+    except aiohttp.ClientConnectionError as exc:
+        raise Unreachable(f"No answer from the model: {type(exc).__name__}") from exc
+    except (aiohttp.ClientResponseError, TimeoutError) as exc:
+        if engine != "codex":
+            raise
+        # It is only a substitute. Without it agy reads, now or as soon as it may.
+        logger.warning("project_codex_failed", extra={"level": level, "files": len(files), "error": type(exc).__name__})
+        _codex_rests_until = time.monotonic() + CODEX_RESTS_SECONDS
+        await allowance(anyway)
+        raise
     logger.info("project_question", extra={"engine": engine, "level": level, "files": len(files)})
     return read_json(answer["text"])
 

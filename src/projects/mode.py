@@ -17,18 +17,30 @@ from src.projects.words import STARTS, pieces
 
 KEY = "project:"
 _WAIT_SECONDS = 3600
+MAX_WORDS = 12_000  # Of one message. A dictation of ten minutes has less.
 _END = re.compile(r"\W*(?:(?:закончи\w*|заверши\w*|закрой|закрыть|выйти|выйди|выход|стоп|хватит|конец)(?:\s+из)?"
                   r"(?:\s+(?:тест\w*|проект\w*|режим\w*|визуализаци\w*)){0,3})\W*", re.I)
 _NEW = re.compile(r"\W*(?:начн\w+\s+|начать\s+|давай\s+)?новый\s+проект\W*", re.I)
-_ANYWAY = re.compile(r"\W*(?:вс[её][\s-]+равно|продолжай\s+(?:сейчас|вс[её][\s-]+равно)|не\s+жди)\b.*", re.I | re.S)
+# «Новый проект: душевая 900 на 2000», and the caption of a file of another house.
+_NEW_WITH = re.compile(_NEW.pattern.removesuffix(r"\W*") + r"\s*[:;,.!\n–—-]\s*(\w.*)", re.I | re.S)
+_NEW_FILE = re.compile(_NEW.pattern.removesuffix(r"\W*") + r"\b\W*(.*)", re.I | re.S)
+_ANYWAY = re.compile(r"\W*(?:вс[её][\s-]+равно|(продолжай)\s+(?:сейчас|вс[её][\s-]+равно)|не\s+жди)\b(.*)", re.I | re.S)
+_READING = re.compile(r"\b(?:проект|рис|чит|дел)\w*", re.I)
 # These words are commands about orders and visits of clients, also while a project is open.
+# Every «(?=.*» stands at the start: tried at each letter, a long dictation would hold the bot for seconds.
 _COMMAND = re.compile(
-    r"^/|(?:последние|новые|покажи)\s+заказы|(?=.*\bзамер)(?=.*(?:как|подтверд|подтвержд|перенес|отмен|сегодня|завтра))"
-    r"|(?=.*(?<!по\s)\bзамер)(?=.*\d)|\bподтвержда|\bотклоня", re.I | re.S)
+    r"^/|(?:последние|новые|покажи)\s+заказы|^(?=.*\bзамер)(?=.*(?:подтверд|подтвержд|перенес|отмен))|\bотклоня", re.I | re.S)
+# These too, unless the message also speaks about a partition: «замерил проём, ширина третьей 2350».
+_ABOUT_ORDERS = re.compile(
+    r"^(?=.*\bзамер)(?=.*(?:как|сегодня|завтра))|^(?=.*(?<!по\s)\bзамер)(?=.*\d)|\bподтвержда", re.I | re.S)
 # An answer to a client, unless the message also speaks about a partition.
 _ANSWER = re.compile(
     r"\bсмогу\b|\bне\s+успе|\b\d{1,2}:\d\d\b"
     r"|^\W*давай(?:те)?\s+в\s+\d{1,2}\b(?!\s*(?:мм|см|м|створ|стекл|ряд|полот|секц|част|цвет|сторон))", re.I | re.S)
+_PARTS = re.compile(
+    r"\b(?:перв|втор|четв[её]рт|пят|шест|седьм|восьм|девят|десят)(?:ая|ую|ой|ый|ое|ого|ом)\b|\bтреть(?:я|ю|ей|ий|его)\b|створ|профил"
+    r"|ст[её]к[ло]|про[её]м|ширин|высот|размер|\bлист|\bрису|\bнарис|перегород|\bдушев|\bдвер|\bпроект|\bчерт[её]ж", re.I)
+_COMING = re.compile(r"\bпри(?:еду|едем)\b|\bмогу\b|\bсможем\b", re.I)
 _CLIENT = re.compile(
     r"\bзамер|подтверд|\bотказ|перенес|перенос|\bпозже|\bраньше|\bпри(?:еду|едем|езжа|ехать)|\bзанят|\bприним|\bбер[уё]|\bвозьм"
     r"|\bмогу\b|\bсможем\b|\bвыезд|\bвыех|\bклиент|\bзаказ|\bтелефон|\bадрес|\bпосле\s+(?:\d|обед)|\bчас(?:а|ов|ам)?\b|\bвремя\b", re.I)
@@ -57,22 +69,22 @@ async def _say(pool, sender, job, text: str) -> bool:
     return True
 
 
-async def _is_ours(pool, chat_id: int, quote: str) -> bool:
-    """Does he answer a message about the project with «Ответить»? Our pictures and his own words are not in this table."""
-    key = await pool.fetchrow("""
+async def _key(pool, chat_id: int, quote: str) -> str | None:
+    """Which message does he answer with «Ответить»? Our pictures and his own words are not in this table."""
+    return await pool.fetchval("""
         SELECT coalesce(idempotency_key, '') AS key FROM outbound_events WHERE chat_id=$1 AND bot_type='manager'
           AND starts_with(regexp_replace(reply_text, '<[^>]+>', '', 'g'), $2) ORDER BY id DESC LIMIT 1""", chat_id, quote[:120])
-    return key is None or key["key"].startswith(KEY)
 
 
 async def _waiting(pool, job) -> str | None:
     """The key of a message about a client that he may be answering now, '' for an answer of the bot, None if there is none.
 
     It is the newest message, or one that came after his previous words: the project writes in between on its own.
+    A message that asks for something has a key with a colon, an ordinary answer has a random one.
     News about a decision of a colleague and about the limit need no answer.
     """
     return await pool.fetchval("""
-        WITH told AS (SELECT id, created_at, coalesce(idempotency_key, '') AS key FROM outbound_events WHERE chat_id=$1 AND bot_type='manager'
+        WITH told AS (SELECT id, created_at, CASE WHEN idempotency_key LIKE '%:%' THEN idempotency_key ELSE '' END AS key FROM outbound_events WHERE chat_id=$1 AND bot_type='manager'
                         AND NOT coalesce(idempotency_key, '') ~ '^(decision:|quota)' ORDER BY id DESC LIMIT 40)
         SELECT key FROM told WHERE NOT starts_with(key, $3) AND (id = (SELECT max(id) FROM told) OR created_at > (
             SELECT max(created_at) FROM inbound_events WHERE chat_id=$1 AND telegram_update_id <> $2)) ORDER BY key = '', id DESC LIMIT 1""",
@@ -90,6 +102,8 @@ async def _belongs(pool, job, said: str) -> str:
         return "client"
     project = bool(_PROJECT.search(said))
     client = bool(_ANSWER.search(said) or _CLIENT.search(said) or names_time(said))
+    if _ABOUT_ORDERS.search(said):
+        return "client" if not _PARTS.search(said) else "unsure" if await _visit_is_open(pool) else "project"
     waiting = await _waiting(pool, job)
     if waiting is not None:
         if client != project:
@@ -97,12 +111,17 @@ async def _belongs(pool, job, said: str) -> str:
         return "client" if waiting == "" and not project else "unsure"
     if client and not project:
         return "client" if _ANSWER.search(said) else "unsure" if await _visit_is_open(pool) else "project"
-    return "project"
+    # «Смогу во второй половине дня» has a word of a partition in it, but the client waits for it.
+    told_when = _ANSWER.search(said) or _COMING.search(said) or names_time(said)
+    return "unsure" if told_when and await _visit_is_open(pool) else "project"
+
+
+_WHICH = "Это про проект или про замер клиента?"
 
 
 async def _ask_which(pool, redis, sender, job, words: str, times: int = 1) -> bool:
     await redis.set_cached(f"project_unsure:{job.chat_id}", json.dumps([words, times]), _WAIT_SECONDS)
-    return await _say(pool, sender, job, "Это про проект или про замер клиента? Напишите «проект» или «замер».")
+    return await _say(pool, sender, job, f"{_WHICH} Напишите «проект» или «замер».")
 
 
 async def _take(pool, job, project: dict, kept: list[dict]) -> None:
@@ -144,7 +163,7 @@ async def handle(job, pool, redis, sender) -> bool:
         await redis.delete_cached(waiting)
         await _take(pool, job, project, kept)
         if not document and (len(rest) > 3 or job.msg_type == "image"):
-            await _talk(pool, project, job, rest)
+            await _talk(pool, sender, project, job, rest)
         if kept:
             return await _say(pool, sender, job, f"Режим проекта включён. Открываю {_files(kept)}. "
                                                  "Если есть ещё файлы этого проекта, присылайте сразу.")
@@ -158,8 +177,25 @@ async def handle(job, pool, redis, sender) -> bool:
         await redis.set_cached(waiting, json.dumps(kept), _WAIT_SECONDS)
         return await _say(pool, sender, job, _which(project, kept) if project else
                           f"Получил {_files([document])}. Разобрать как проект? Тогда напишите «тест визуализации».")
+    quote, unsure = str(job.raw_update.get("reply_to") or "").strip(), f"project_unsure:{job.chat_id}"
+    quoted = await _key(pool, job.chat_id, quote) if quote else None
+    anyway = _ANYWAY.fullmatch(said)
+    if not project and (anyway and anyway[1] or (quoted or "").startswith(KEY)):  # He answers a pause of yesterday, or a message about the project.
+        project = await store.open_project(pool, job.chat_id, active=False)
+        if project and anyway and not quoted:
+            return await store.go_on_anyway(pool, project["id"]) and await _say(pool, sender, job, "Хорошо, продолжаю сейчас.")
+        project = project and await store.start(pool, job.chat_id)
     if not project:
         return False
+    if other := (_NEW_FILE if document else _NEW_WITH).fullmatch(said):  # Another house, and its file or words at once.
+        await store.close(pool, project["id"])
+        project = await store.start(pool, job.chat_id)
+        said = other[1].strip()
+        document = {**document, "caption": said} if document else None
+        await redis.delete_cached(f"project_unsure:{job.chat_id}")
+        if not document:
+            await _talk(pool, sender, project, job, said)
+            return await _say(pool, sender, job, "Начал новый проект, рисую.")
     if document:
         await _take(pool, job, project, [document])
         await store.touch(pool, project["id"])
@@ -167,29 +203,32 @@ async def handle(job, pool, redis, sender) -> bool:
             f"Добавлю к проекту{_named(project)}, в нём уже {pieces(len(project['items']))}. Если это другой дом, напишите «новый проект» и пришлите файл ещё раз."
             if project["items"] else "Если есть ещё файлы этого проекта, присылайте сразу."))
     if job.msg_type == "image":
-        return await _talk(pool, project, job, said)
+        return await _talk(pool, sender, project, job, said)
     if said.startswith("/") or staff_mode(said):
         return False
-    if quote := str(job.raw_update.get("reply_to") or "").strip():
-        if not await _is_ours(pool, job.chat_id, quote):
+    plain, left = _END.fullmatch(said) or _NEW.fullmatch(said) or anyway, ""
+    if quote and not quote.startswith(_WHICH):
+        await redis.delete_cached(unsure)  # He went on to something else.
+        if quoted is not None and not quoted.startswith(KEY):
             return False
     else:
-        unsure = f"project_unsure:{job.chat_id}"
         if asked := await redis.get_cached(unsure):  # The answer to «Это про проект или про замер?».
             await redis.delete_cached(unsure)
             words, times = json.loads(asked)
+            left = f" «{words[:80]}» никому не передавал: если это был ответ клиенту, напишите его ещё раз."
+        if asked and not plain:
             if _ABOUT_VISIT.fullmatch(said):
                 job.text = words
                 return False
             if _ABOUT_PROJECT.fullmatch(said):
-                return await _talk(pool, project, job, words)
-            about, client = _PROJECT.search(said), _ANSWER.search(said) or _CLIENT.search(said) or names_time(said) or _COMMAND.search(said)
+                return await _talk(pool, sender, project, job, words)
+            about, client = _PROJECT.search(said), _ANSWER.search(said) or _CLIENT.search(said) or names_time(said) or _COMMAND.search(said) or _ABOUT_ORDERS.search(said)
             if client and not about:
                 return False
             if not about and times < 2:
                 return await _ask_which(pool, redis, sender, job, f"{words}. {said}", times + 1)
-            return await _talk(pool, project, job, f"{words}. {said}")
-        if not (_END.fullmatch(said) or _NEW.fullmatch(said) or _ANYWAY.fullmatch(said)):
+            return await _talk(pool, sender, project, job, f"{words}. {said}")
+        if not plain:
             belongs = await _belongs(pool, job, said)
             if belongs == "client":
                 return False
@@ -197,7 +236,7 @@ async def handle(job, pool, redis, sender) -> bool:
                 return await _ask_which(pool, redis, sender, job, said)
     if _END.fullmatch(said):
         await store.leave(pool, project["id"])
-        return await _say(pool, sender, job, "Вышел из режима проекта. Всё сохранил, вернуться можно словами «тест визуализации».")
+        return await _say(pool, sender, job, "Вышел из режима проекта. Всё сохранил, вернуться можно словами «тест визуализации»." + left)
     if await redis.get_cached(which):  # The answer to «к нему или новый проект?».
         kept = json.loads(await redis.get_cached(waiting) or "[]")
         fresh = bool(re.search(r"\bнов|\bдруго", said, re.I))
@@ -213,17 +252,23 @@ async def handle(job, pool, redis, sender) -> bool:
     if _NEW.fullmatch(said):
         await store.close(pool, project["id"])
         await store.start(pool, job.chat_id)
-        return await _say(pool, sender, job, "Начал новый проект. Пришлите PDF, фото или размеры словами.")
-    if _ANYWAY.fullmatch(said) and await store.go_on_anyway(pool, project["id"]):
-        return await _say(pool, sender, job, "Хорошо, продолжаю сейчас.")
-    return await _talk(pool, project, job, said)
+        return await _say(pool, sender, job, "Начал новый проект. Пришлите PDF, фото или размеры словами." + left)
+    if anyway:
+        more = bool(_PROJECT.search(_READING.sub("", anyway[2])))  # «Всё равно, у пятой сделай бронзовый профиль» is a correction.
+        if (anyway[1] or not more) and await store.go_on_anyway(pool, project["id"]):
+            if more:
+                await _talk(pool, sender, project, job, said)
+            return await _say(pool, sender, job, "Хорошо, продолжаю сейчас." + left)
+    return await _talk(pool, sender, project, job, said)
 
 
-async def _talk(pool, project: dict, job, said: str) -> bool:
+async def _talk(pool, sender, project: dict, job, said: str) -> bool:
     await store.touch(pool, project["id"])
+    if len(said) > MAX_WORDS:
+        await _say(pool, sender, job, f"Сообщение длинное, взял начало, до слов «…{said[MAX_WORDS - 60:MAX_WORDS]}». Остальное пришлите отдельно.")
     quote = str(job.raw_update.get("reply_to") or "")[:600]
     await store.add_task(pool, project["id"], "talk", {
-        "key": str(job.update_id), "text": said[:4000], **({"quote": quote} if quote else {}),
+        "key": str(job.update_id), "text": said[:MAX_WORDS], **({"quote": quote} if quote else {}),
         **({"image": job.media_path} if job.msg_type == "image" and job.media_path else {})})
     return True
 

@@ -86,26 +86,26 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
 
 async def call_llm(prompt: str) -> str:
     if settings.inference_url:
-        return (await ask("infer", {"prompt": prompt}, settings.llm_timeout_seconds + 10))["text"]
+        return (await ask("infer", {"prompt": prompt}, settings.llm_timeout_seconds + 40))["text"]
     started = time.monotonic()
     return await engine.answer(
-        lambda: _call_agy(prompt),
+        lambda: _call_agy(prompt, _rest(settings.llm_timeout_seconds, started)),
         lambda: codex.ask(prompt, {}, settings.codex_level, _rest(settings.llm_timeout_seconds, started)))
 
 
 def _rest(seconds: float, started: float) -> float:
-    """Both models together get the time of one."""
-    return max(20.0, seconds - (time.monotonic() - started))
+    """Both models together get the time of one, the last one at least a chance."""
+    return max(20.0, round(seconds - (time.monotonic() - started), 1))
 
 
-async def _call_agy(prompt: str) -> str:
+async def _call_agy(prompt: str, seconds: float) -> str:
     flags = shlex.split(settings.llm_cli_flags) if settings.llm_cli_flags.strip() else []
     # Two modes: if flags contain -p, append prompt as CLI arg.
     # Otherwise, pipe prompt via stdin (no size limit, safer).
     use_stdin = "-p" not in flags and "--prompt" not in flags
     command = [settings.llm_cli_command, *flags] if use_stdin else [settings.llm_cli_command, *flags, prompt]
     return await _run_cli(command, prompt.encode("utf-8") if use_stdin else None,
-                          str(Path(__file__).resolve().parents[2]), settings.llm_timeout_seconds)
+                          str(Path(__file__).resolve().parents[2]), seconds)
 
 
 # The model may only read the picture that lies in its own empty folder.
@@ -117,7 +117,7 @@ async def look_at_file(prompt: str, name: str, content: bytes, timeout_s: float)
     """Ask the model about one picture."""
     started = time.monotonic()
     return await engine.answer(
-        lambda: look_at_files(prompt, {name: content}, timeout_s),
+        lambda: look_at_files(prompt, {name: content}, _rest(timeout_s, started)),
         lambda: codex.ask(prompt, {name: content}, settings.codex_level, _rest(timeout_s, started)))
 
 

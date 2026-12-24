@@ -7,7 +7,7 @@ mkdir -p "$units"
 "$here/codex-key"
 cat > "$units/shermos-codex-key.service" <<SERVICE
 [Unit]
-Description=Sign-in of Codex for the Shermos bot, without the key that renews it
+Description=Codex for the Shermos bot, with a sign-in that cannot renew itself
 [Service]
 Type=oneshot
 ExecStart=$here/codex-key

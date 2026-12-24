@@ -1,5 +1,6 @@
 """The project mode from the phrase in WhatsApp to the document, on a real database. The model is replaced by answers."""
 import json
+import time
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -157,6 +158,118 @@ async def test_answer_to_our_question_goes_where_he_says(master, answer, project
     assert await store.has_task(master.pool, 1, "talk") is project
 
 
+async def test_answer_with_the_reply_gesture_counts_too(master):
+    await master.write("тест визуализации")
+    await _notice(master)
+    assert await master.write("хорошо")
+    assert not await master.write("замер", reply_to=master.said()[-1]) and master.job.text == "хорошо"
+    assert not await store.has_task(master.pool, 1, "talk") and "project_unsure:996700000004" not in master.redis.values
+
+
+async def _open_visit(master):
+    await master.pool.execute("INSERT INTO clients (chat_id, name) VALUES (5, 'Проба') ON CONFLICT DO NOTHING")
+    await master.pool.execute("INSERT INTO measurements (client_chat_id, scheduled_time, status) VALUES (5, now() + interval '1 day', 'scheduled')")
+
+
+@pytest.mark.parametrize("text", ["смогу во второй половине дня", "давай в 15:00, дверь тоже посмотрю", "приеду завтра в 15, размеры сниму сам"])
+async def test_words_for_a_client_with_a_word_of_a_partition_are_asked(master, text):
+    """The notice is older than his last words, but a client still waits."""
+    await master.write("тест визуализации")
+    await _open_visit(master)
+    assert await master.write(text) and "про проект или про замер" in master.said()[-1]
+    assert not await store.has_task(master.pool, 1, "talk")
+
+
+@pytest.mark.parametrize("text", ["замерил проём, ширина третьей 2350", "после замера ширина 2350", "подтверждаю размеры, рисуй", "у третьей высота 2500"])
+async def test_measured_sizes_are_a_correction(master, text):
+    await master.write("тест визуализации")
+    assert await master.write(text) and await store.has_task(master.pool, 1, "talk")
+
+
+@pytest.mark.parametrize("command", ["новый проект", "закончить проект"])
+async def test_command_is_carried_out_while_our_question_is_open(master, command):
+    await master.write("тест визуализации")
+    await _notice(master)
+    await master.write("хорошо")
+    assert await master.write(command) and not await store.has_task(master.pool, 1, "talk")
+    assert "«хорошо» никому не передавал" in master.said()[-1]
+    project = await store.open_project(master.pool, STAFF)
+    assert project is None if command.startswith("закончить") else project["id"] == 2
+
+
+async def test_thanks_after_an_answer_about_a_visit_needs_no_question(master):
+    await master.write("тест визуализации")
+    await _notice(master, "Замер №5 подтверждён", "0b7c4c0e-2f0c-4a55-9d0c-3a1f0a5f7a11")
+    assert not await master.write("спасибо")
+
+
+@pytest.mark.parametrize("words", ["новый проект", "Новый проект дом у озера", "новый проект: душевая 900 на 2000"])
+async def test_new_project_with_a_file_or_words_leaves_the_old_house_alone(master, words):
+    old = await store.start(master.pool, STAFF)
+    await store.save_items(master.pool, old["id"], [{"number": 1, "item": DOOR}], 2)
+    document = {"path": "/x", "key": "", "size": 1, "sha256": "", "title": "Другой дом.pdf"}
+    extra = {} if ":" in words else {"msg_type": "document", "document": document}
+    assert await master.write(words, **extra)
+    fresh = await store.open_project(master.pool, STAFF)
+    assert fresh["id"] != old["id"] and not await store.has_task(master.pool, old["id"], "fetch", "talk")
+    assert await store.has_task(master.pool, fresh["id"], "talk" if ":" in words else "fetch")
+
+
+async def test_new_project_of_tomorrow_closes_nothing(master):
+    await master.write("тест визуализации")
+    await master.write("новый проект пришлю завтра")
+    assert (await store.open_project(master.pool, STAFF))["id"] == 1
+
+
+async def _paused(master):
+    await master.write("тест визуализации")
+    task = await store.add_task(master.pool, 1, "read", {})
+    await store.keep_state(master.pool, task, {"told_limit": True})
+    return task
+
+
+async def test_correction_during_a_pause_is_not_a_permission(master):
+    task = await _paused(master)
+    assert await master.write("всё равно, у пятой сделай бронзовый профиль") and await store.has_task(master.pool, 1, "talk")
+    assert not await master.pool.fetchval("SELECT payload ? 'anyway' FROM project_tasks WHERE id=$1", task)
+    assert await master.write("всё равно продолжай читать проект")
+    assert await master.pool.fetchval("SELECT payload ? 'anyway' FROM project_tasks WHERE id=$1", task)
+
+
+async def test_pause_of_yesterday_can_be_ended(master):
+    """The chat is an ordinary one again, only words about the project still belong to it."""
+    task = await _paused(master)
+    await worker.say(master.pool, master.sender, {"id": 1, "chat_id": STAFF}, "Остановился: лимит почти кончился", "limit:1")
+    old = "UPDATE projects SET updated_at=now() - interval '2 days'"
+    await master.pool.execute(old)
+    assert not await master.write("покажи замеры на завтра") and not await master.write("да")
+    assert await master.write("продолжай сейчас") and master.said()[-1] == "Хорошо, продолжаю сейчас."
+    assert not await master.write("продолжай сейчас"), "nothing is paused any more"
+    assert await master.write("убери пятую", reply_to="Остановился: лимит почти кончился") and await store.has_task(master.pool, 1, "talk")
+    await master.pool.execute(old)
+    assert await store.went_on(master.pool, task, {}) and await store.open_project(master.pool, STAFF), "work keeps it open"
+    await store.close(master.pool, 1)
+    assert not await store.went_on(master.pool, task, {})
+
+
+@pytest.mark.parametrize("text", ["покажи замеры на завтра", "пришли замеры на сегодня", "какие замеры завтра"])
+async def test_questions_about_visits_are_no_corrections(master, text):
+    await master.write("тест визуализации")
+    await _open_visit(master)
+    assert not await master.write(text)
+
+
+async def test_long_dictation_is_kept_and_a_cut_is_told(master):
+    await master.write("тест визуализации")
+    await master.write("у третьей ширина 2350. " * 400)
+    text = "SELECT payload->>'text' FROM project_tasks WHERE kind='talk' ORDER BY id DESC LIMIT 1"
+    assert len(await master.pool.fetchval(text)) > 9000
+    started = time.monotonic()
+    await master.write("у третьей ширина 2350. " * 800)
+    assert time.monotonic() - started < 1, "clients wait for the same program"
+    assert "Остальное пришлите отдельно" in master.said()[-1] and len(await master.pool.fetchval(text)) == mode.MAX_WORDS
+
+
 async def test_answer_to_our_own_message_belongs_to_the_project(master):
     await master.write("тест визуализации")
     await _notice(master, "Готово. Картинка ниже", "project:1:talk:3")
@@ -225,8 +338,8 @@ async def test_document_is_sent_again_after_a_failure(master):
 
 
 async def test_second_file_during_a_pause_gets_its_own_reading(master, monkeypatch, pdf_file):
-    async def fetch(_document, target):
-        target.write_bytes(pdf_file.read_bytes())
+    async def fetch(document, target):
+        target.write_bytes(pdf_file.read_bytes() + f"%{document['title']}".encode())
         return 1
 
     monkeypatch.setattr(inbox, "fetch", fetch)
@@ -286,11 +399,16 @@ async def test_wrong_sums_go_back_to_the_model_and_never_into_the_project(master
 
 
 async def test_reserve_for_clients_stops_the_work_until_the_master_decides(master, monkeypatch):
-    fake = answers(monkeypatch, Reserved(3600, "Five Hour", 30), {"reply": "Готово", "items": []})
+    pause = Reserved(3600, "Five Hour", 30)
+    pause.anyway = True
+    fake = answers(monkeypatch, pause, Reserved(3600, "Five Hour", 5), {"reply": "Готово", "items": []})
     await master.write("тест визуализации дверь")
     await master.work(2)
     assert "осталось 30 %. Его оставляю клиентам" in master.said()[-1] and "продолжай сейчас" in master.said()[-1]
     assert await master.write("продолжай сейчас")
+    await master.work(2)  # Clients have used the rest since then: he hears about that too.
+    assert "осталось 5 %" in master.said()[-1] and "продолжай сейчас" not in master.said()[-1]
+    await master.pool.execute("UPDATE project_tasks SET run_after=now()")
     await master.work(2)
     assert fake.await_args.args[4] is True and master.said()[-1].startswith("Готово")
 
@@ -506,6 +624,48 @@ def test_similar_marks_do_not_hide_a_lost_partition(lost, returned):
     second = {"items": present, "wrong": [], "names": [], "doubts": []}
     reader._compare(first, second, "a001")
     assert second["wrong"] == ["Изделие 2: сумма"] and second["doubts"] == []
+
+
+async def test_outage_is_waited_out_and_the_same_file_goes_on(master, monkeypatch, pdf_file):
+    async def fetch(document, path):
+        path.write_bytes(pdf_file.read_bytes())
+        return 1
+    monkeypatch.setattr(inbox, "fetch", fetch)
+    monkeypatch.setattr(worker, "MORE_FILES_SECONDS", 0)
+    document = {"path": "/x", "key": "", "size": 1, "sha256": "", "title": "Дом.pdf"}
+    fake = AsyncMock(side_effect=ask.Unreachable("away"))
+    monkeypatch.setattr(ask, "ask", fake)
+    await master.write("тест визуализации", msg_type="document", document=document)
+    for _ in range(5):
+        await master.work(3)
+        await master.pool.execute("UPDATE project_tasks SET run_after=now() WHERE status='pending'")
+    assert await store.has_task(master.pool, 1, "read") and sum("недоступна" in text for text in master.said()) == 1
+    fake.side_effect = ValueError("broken")
+    for _ in range(4):
+        await master.work(3)
+        await master.pool.execute("UPDATE project_tasks SET run_after=now() WHERE status='pending'")
+    assert "Пришлите этот же файл ещё раз" in master.said()[-1] and not await store.has_task(master.pool, 1, "read")
+    await master.write(msg_type="document", document=document)
+    await worker.once(master.pool, master.sender, False)
+    assert "Продолжаю читать с места остановки" in master.said()[-1] and await store.has_task(master.pool, 1, "read")
+    assert await master.pool.fetchval("SELECT count(*) FROM project_files WHERE kind='pdf'") == 1
+    assert await master.pool.fetchval("SELECT count(*) FROM project_tasks WHERE kind='read'") == 1
+
+
+@pytest.mark.parametrize("before, after", [("П-1", "П1"), ("", "Д-2"), ("Д-2", "")])
+def test_mark_written_differently_is_the_same_partition(before, after):
+    second = {"items": [{**DOOR, "mark": after}], "wrong": [], "names": [], "doubts": []}
+    reader._compare({"items": [{**DOOR, "mark": before}], "wrong": []}, second, "a001")
+    assert second["doubts"] == []
+
+
+def test_dropped_partition_survives_the_answer_about_doubles():
+    one = Item.model_validate(DOOR).model_dump()
+    lost = {"items": [], "wrong": [], "names": [], "doubts": []}
+    reader._compare({"items": [SHOWER, {**DOOR, "mark": ""}], "wrong": []}, lost, "a002")
+    left = reader.merge([one], lost["doubts"], {"same": [], "order": [1], "doubts": []})["doubts"]
+    assert [doubt["what"] for doubt in left] == ["Душевая раздвижная, 1 этаж, санузел"], "the door was read in another group"
+    assert set(left[0]) == {"what", "sheet", "why"}
 
 
 def test_partition_that_the_check_dropped_becomes_a_question():

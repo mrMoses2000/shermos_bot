@@ -1,4 +1,5 @@
 """The limit of the model is spent: nobody is forgotten, nobody hears that something is broken."""
+import time
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -64,7 +65,7 @@ async def test_a_picture_is_not_tried_twice(monkeypatch):
 def test_container_of_the_model_passes_the_seconds(monkeypatch):
     monkeypatch.setattr(sidecar, "call_llm", AsyncMock(side_effect=OutOfQuota(600)))
     answer = TestClient(sidecar.app).post("/infer", json={"prompt": "x"})
-    assert (answer.status_code, answer.json()) == (429, {"seconds": 600})
+    assert (answer.status_code, answer.json()) == (429, {"seconds": 600, "only_voices": False})
 
 
 async def test_bot_understands_the_container(monkeypatch):
@@ -121,6 +122,11 @@ async def test_message_is_kept_and_the_client_is_told_once(monkeypatch):
     # Neither done nor failed: the kept message is answered when it comes back.
     assert {call.args[2] for call in status.await_args_list} == {"processing"}
     assert redis.release_user_lock.await_count == 2
+    # The spare model stumbles again and again: he does not hear the same words every quarter of an hour.
+    for hours, expected in ((1, 1), (2, 1), (4, 2)):
+        monkeypatch.setattr(worker.time, "time", lambda now=time.time() + hours * 3600: now)
+        await worker.process_client_job(job.model_copy(update={"update_id": 2 + hours}), object(), redis)
+        assert sent.await_count == owners.await_count == expected
 
 
 async def test_owners_are_warned_before_the_end(monkeypatch):

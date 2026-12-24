@@ -176,11 +176,18 @@ def _names(one) -> list[str]:
     return [" ".join(str(one.get(key) or "").casefold().split()) for key in ("name", "mark", "where")] if isinstance(one, dict) else ["?", "", ""]
 
 
-def _missing(before: list[list[str]], after: list[list[str]]) -> list[int]:
-    """Which of the partitions does the next answer not mention? One entry of it stands for one partition only."""
+def _missing(before: list[list[str]], after: list[list[str]], strict: bool = False) -> list[int]:
+    """Which of the partitions does the next answer not mention? One entry of it stands for one partition only.
+
+    ``strict``: the same place alone, or the same name alone, is not enough.
+    """
+    # «П-1» and «П1» are the same mark.
+    before, after = ([[name, re.sub(r"[\W_]", "", mark), where] for name, mark, where in some] for some in (before, after))
     rest, free = list(range(len(before))), list(after)
-    for same in (lambda a, b: a == b, lambda a, b: a[1] and a[1:] == b[1:], lambda a, b: a[1] and a[1] == b[1],
-                 lambda a, b: not a[1] and not b[1] and (a[0] == b[0] or a[2] and a[2] == b[2])):
+    rules = (lambda a, b: a == b, lambda a, b: a[1] and a[1:] == b[1:], lambda a, b: a[1] and a[1] == b[1],
+             lambda a, b: not (a[1] and b[1]) and a[0] == b[0] and a[2] == b[2],  # The mark was found only once.
+             lambda a, b: not a[1] and not b[1] and (a[0] == b[0] or a[2] and a[2] == b[2]))
+    for same in rules[:-1] if strict else rules:
         for index in list(rest):
             match = next((other for other in free if same(before[index], other)), None)
             if match is not None:
@@ -221,7 +228,8 @@ def _compare(first: dict, second: dict, sheet: str) -> None:
     old = first.get("names") or [[words, "", ""] for words in first["wrong"]]
     for index in _missing([_names(item) for item in first["items"]] + old, [_names(item) for item in second["items"]] + second["names"]):
         if index < len(first["items"]):
-            second["doubts"].append({"what": ask.label(first["items"][index])[:300], "sheet": sheet, "why": NOT_CONFIRMED})
+            second["doubts"].append({"what": ask.label(first["items"][index])[:300], "sheet": sheet, "why": NOT_CONFIRMED,
+                                     "of": _names(first["items"][index])})
         else:
             second["wrong"].append(first["wrong"][index - len(first["items"])])
             second["names"].append(old[index - len(first["items"])])
@@ -290,8 +298,9 @@ async def read(book: Book, state: dict, keep, tell, rules: list[str], anyway: bo
         known = await known() if known else []
         state["known"] = [entry["number"] for entry in known]
         if len(items) + len(doubts) < 2 and not (items and known):
-            return {"items": items, "doubts": doubts, "title": "", "twins": {}}
-        everything = {"items": [{"id": number, **item} for number, item in enumerate(items, 1)], "doubts": doubts}
+            return {"items": items, "doubts": [_plain(doubt) for doubt in doubts], "title": "", "twins": {}}
+        everything = {"items": [{"id": number, **item} for number, item in enumerate(items, 1)],
+                      "doubts": [_plain(doubt) for doubt in doubts]}
         files = {"all.json": json.dumps(everything, ensure_ascii=False).encode()}
         if known:
             files["already.json"] = json.dumps([{"number": entry["number"], **entry["item"]} for entry in known], ensure_ascii=False).encode()
@@ -308,6 +317,10 @@ def _numbers(raw) -> list[int]:
 
 def _dicts(raw) -> list[dict]:
     return [one for one in (raw if isinstance(raw, list) else [raw]) if isinstance(one, dict)]
+
+
+def _plain(doubt: dict) -> dict:
+    return {key: doubt[key] for key in ("what", "sheet", "why")}
 
 
 def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
@@ -330,5 +343,9 @@ def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
     order = [number for number in dict.fromkeys(_numbers(answer.get("order"))) if number in left]
     order += [number for number in left if number not in order]
     stay = answer.get("doubts")
+    if isinstance(stay, list):  # What the check did not repeat may have been found in another place. Otherwise the master has to hear of it.
+        found = [_names(item) for item in items]
+        doubts = [doubt for index, doubt in enumerate(doubts) if index in stay or doubt["why"] == NOT_WRITTEN
+                  or doubt["why"] == NOT_CONFIRMED and _missing([doubt.get("of") or [doubt["what"].casefold(), "", ""]], found, True)]
     return {"items": [left[number] for number in order], "twins": {index: twins[number] for index, number in enumerate(order) if number in twins}, "title": str(answer.get("title") or "")[:80],
-            "doubts": [doubt for index, doubt in enumerate(doubts) if index in stay or doubt["why"] == NOT_WRITTEN] if isinstance(stay, list) else doubts}
+            "doubts": [_plain(doubt) for doubt in doubts]}

@@ -87,10 +87,12 @@ async def _hold(job: Job, spoken: str, limit: OutOfQuota, pg_pool, redis_client:
     # Everybody returns at the same moment, but one client's messages stay in their order.
     await redis_client.schedule_job(CLIENT_DELAYED_QUEUE, job.model_copy(update={"held": True}), limit.seconds + 60)
     logger.warning("client_job_held_by_limit", extra={"chat_id": job.chat_id, "update_id": job.update_id, "seconds": round(limit.seconds)})
-    told = f"quota_told:{job.chat_id}"
-    if await redis_client.get_cached(told):
+    told, lasts = f"quota_told:{job.chat_id}", round(limit.seconds) + 600
+    before = float(await redis_client.get_cached(told) or 0)  # The hour that he was told last.
+    if before and time.time() < before + 3 * 3600:
+        await redis_client.set_cached(told, str(before), lasts)  # The wait may go on in many short steps.
         return
-    await redis_client.set_cached(told, "1", round(limit.seconds) + 300)
+    await redis_client.set_cached(told, str(at.timestamp()), lasts)
     client = await postgres.get_client_by_chat_id(pg_pool, job.chat_id) or {}
     words = later(at, client.get("language") or "ru")
     await send_and_record(pg_pool, sender, "", job.chat_id, words, sent_text=words)
@@ -460,15 +462,26 @@ async def _read_example(job: Job) -> str | None:
     return name
 
 
-async def _write_down(job: Job) -> bool:
-    """Put the words of a voice message into the job. False when nobody could make them out."""
+async def _write_down(job: Job, language: str = "") -> str:
+    """Put the words of a voice message into the job. Otherwise return what to tell the one who sent it."""
+    sorry = "Не получилось расслышать голосовое. Запишите, пожалуйста, ещё раз или напишите словами."
     try:
-        said = await voice.words(job.media_path)
+        said = await voice.words(job.media_path, language)
+    except OutOfQuota as limit:
+        if not limit.only_voices:
+            raise
+        logger.warning("voice_waits_for_nobody", extra={"chat_id": job.chat_id})
+        said, sorry = "", (
+            f"Слушать голосовые смогу около {clock(until(limit.seconds))}. Напишите, пожалуйста, словами, тогда отвечу сразу.")
     except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError, OSError) as exc:
         logger.warning("voice_not_heard", extra={"chat_id": job.chat_id, "error_type": type(exc).__name__})
         said = ""
     job.text, job.msg_type, job.media_path = f"{voice.MARK}\n{said}" if said else voice.UNCLEAR, "text", None
-    return bool(said)
+    return "" if said else sorry
+
+
+async def _speaks(pg_pool, chat_id: int) -> str:
+    return (await postgres.get_client_by_chat_id(pg_pool, chat_id) or {}).get("language") or ""
 
 
 async def _resolve_voice_text(
@@ -627,7 +640,7 @@ async def _join_following(job: Job, pg_pool, sender: WhatsAppSender, after: int)
         words = message["text"]
         if message.get("msg_type") == "voice":
             spoken = job.model_copy(update={"media_path": message["media_path"]})
-            await _write_down(spoken)
+            await _write_down(spoken, await _speaks(pg_pool, job.chat_id))
             words = spoken.text
         elif message["media_path"]:
             if job.msg_type == "image":
@@ -789,8 +802,7 @@ async def process_client_job(
 
         if settings.waha_url:
             from src.engine.visit_decisions import accept_proposal, as_command, client_change, open_question
-            if job.msg_type == "voice" and not await _write_down(job):
-                sorry = "Не получилось расслышать голосовое. Запишите, пожалуйста, ещё раз или напишите словами."
+            if job.msg_type == "voice" and (sorry := await _write_down(job, await _speaks(pg_pool, job.chat_id))):
                 await send_and_record(pg_pool, sender, "", job.chat_id, sorry)
                 await _remember(pg_pool, job, sorry)
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
@@ -1363,10 +1375,8 @@ async def process_manager_job(
         await postgres.mark_update_status(pg_pool, job.update_id, "processing")
         if settings.waha_url and job.msg_type == "voice":
             job = job.model_copy()
-            if not await _write_down(job):
-                await send_and_record(pg_pool, sender, "", job.chat_id,
-                                      "Не получилось расслышать голосовое. Запишите ещё раз или напишите словами.",
-                                      bot_type="manager")
+            if sorry := await _write_down(job):
+                await send_and_record(pg_pool, sender, "", job.chat_id, sorry, bot_type="manager")
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
             job.text = without_quote(job.text)

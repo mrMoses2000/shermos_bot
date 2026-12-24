@@ -15,8 +15,12 @@ from src.utils.logger import setup_logger
 logger = setup_logger(__name__)
 URL = "https://api.assemblyai.com"
 PAUSE_SECONDS = 1.0
-SURE = 0.8  # Of the language. Kyrgyz speech comes back as English with 0.02 or as Kazakh with 0.7.
+FORGET_SECONDS, FORGET_PAUSES = 10, (0, 5, 30)
+# Measured with voices of clients and with mixed ones. Kyrgyz comes back as English with 0.02 or as Kazakh with 0.7. A few
+# Kyrgyz words in Russian speech are written as Russian nonsense: the language is still 0.89, the words fall below 0.92.
+SURE_LANGUAGE, SURE_WORDS = 0.85, 0.93
 _TRUSTED = {"ru", "en"}
+_forgetting: set[asyncio.Task] = set()
 _WORDS = ["перегородка", "раздвижная", "распашная дверь", "рифлёное стекло", "матировка", "тонированное стекло", "лофт", "фрамуга",
           "створка", "глухая створка", "поддон", "перемычки", "душевая", "замер", "Мир Стекла", "Бишкек"]
 _ASK = {
@@ -39,9 +43,11 @@ async def hear(audio: bytes) -> str | None:
         return None
     language, sure = str(result.get("language_code") or "")[:2], float(result.get("language_confidence") or 0)
     text = str(result.get("text") or "").strip()
-    trusted = result["status"] == "completed" and bool(text) and language in _TRUSTED and sure >= SURE
+    words = float(result.get("confidence") or 0)
+    trusted = result["status"] == "completed" and bool(text) and language in _TRUSTED and sure >= SURE_LANGUAGE and words >= SURE_WORDS
     logger.info("assemblyai_heard", extra={
-        "status": result["status"], "language": language, "sure": round(sure, 2), "seconds": result.get("audio_duration"), "trusted": trusted})
+        "status": result["status"], "language": language, "sure": round(sure, 2), "words": round(words, 2),
+        "seconds": result.get("audio_duration"), "trusted": trusted})
     return text if trusted else None
 
 
@@ -58,14 +64,20 @@ async def _transcribe(audio: bytes) -> dict:
                 async with session.get(path) as response:
                     result = await response.json()
         finally:
-            await _forget(session, path)
+            task = asyncio.create_task(_forget(path))
+            _forgetting.add(task)
+            task.add_done_callback(_forgetting.discard)
         return result
 
 
-async def _forget(session: aiohttp.ClientSession, path: str) -> None:
-    """The words of a client do not stay at another company."""
-    try:
-        async with session.delete(path):
-            pass
-    except (aiohttp.ClientError, TimeoutError) as exc:
-        logger.warning("assemblyai_not_deleted", extra={"error_type": type(exc).__name__})
+async def _forget(path: str) -> None:
+    """The words of a client do not stay at another company. He does not wait for that."""
+    for pause in FORGET_PAUSES:
+        await asyncio.sleep(pause)
+        try:
+            async with aiohttp.ClientSession(URL, headers={"Authorization": settings.assemblyai_api_key}, raise_for_status=True,
+                                             timeout=aiohttp.ClientTimeout(total=FORGET_SECONDS)) as session:
+                async with session.delete(path):
+                    return
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            logger.warning("assemblyai_not_deleted", extra={"path": path, "error_type": type(exc).__name__})

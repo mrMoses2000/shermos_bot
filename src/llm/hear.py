@@ -9,8 +9,10 @@ import json
 from pydantic import BaseModel, Field
 
 from src.config import settings
+from src.llm import codex, engine
 from src.llm.executor import look_at_files
 from src.llm.inference import ask
+from src.llm.quota import OutOfQuota
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -44,6 +46,10 @@ async def hear(audio: bytes, kind: str) -> Heard:
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return parse(await look_at_files(QUESTION.format(name=name), {name: audio}, SECONDS))
+        except OutOfQuota as limit:
+            if codex.ready():
+                engine.switch_to_codex(limit.seconds)
+            raise OutOfQuota(limit.seconds, only_voices=codex.ready()) from limit
         except (TimeoutError, RuntimeError, ValueError) as exc:
             logger.warning("hear_failed", extra={"attempt": attempt, "error_type": type(exc).__name__})
             if attempt == ATTEMPTS:

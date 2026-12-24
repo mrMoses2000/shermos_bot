@@ -20,9 +20,11 @@ _NAMES = {"Five Hour": ("пятичасового", "Пятичасовой"), "
 
 
 class OutOfQuota(Exception):
-    def __init__(self, seconds: float):
+    """``only_voices``: words get an answer all the same, from the second model, which has no ears."""
+
+    def __init__(self, seconds: float, only_voices: bool = False):
         super().__init__(f"The limit of the model is spent for {round(seconds)} s")
-        self.seconds = max(60.0, float(seconds))
+        self.seconds, self.only_voices = max(60.0, float(seconds)), only_voices
 
 
 def spent(words: str) -> OutOfQuota | None:
@@ -94,6 +96,13 @@ def _left(rows: list[dict]) -> str:
 async def warn_owners(pool, state: dict) -> None:
     """Say it once per window: when the second model takes over, and in advance when clients may have to wait."""
     ours, others = state["limits"], state["codex"]
+    if state.get("codex_out"):
+        today = datetime.now(ZoneInfo(settings.timezone))
+        await _tell_owners(pool, f"codex_out:{today:%Y%m%d}", (
+            "Запасная модель, Codex, не отвечает. Когда у основной кончится лимит, клиентам придётся ждать. Скорее всего, на сервере "
+            "нужно войти заново: codex login"))
+    if state["engine"] == "codex" and not others:
+        return  # Codex answers and did not tell how long. The next look will know.
     spare = bool(others) and all(row["left"] > LOW_PERCENT for row in others)
     if spare and state["engine"] != "codex":
         return
@@ -111,7 +120,10 @@ async def warn_owners(pool, state: dict) -> None:
         if others:
             text += f"У запасной модели, Codex, тоже мало: {_left(others)}. "
         text += "Когда лимит кончается, клиентам я пишу, что отвечу позже, и отвечаю сам, как только он вернётся."
+    await _tell_owners(pool, f"quota_{'codex' if spare else 'low'}:{row['name']}:{row['resets'][:16]}", text)
+
+
+async def _tell_owners(pool, once: str, text: str) -> None:
     for phone in settings.manager_whatsapp_numbers_list:
         await postgres.insert_outbound_event(
-            pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
-            idempotency_key=f"quota_{'codex' if spare else 'low'}:{row['name']}:{row['resets'][:16]}:{phone}")
+            pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{once}:{phone}")

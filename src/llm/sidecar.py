@@ -29,7 +29,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_watchin
 
 @app.exception_handler(OutOfQuota)
 async def _out_of_quota(_request, exc: OutOfQuota):
-    return JSONResponse({"seconds": exc.seconds}, 429)
+    return JSONResponse({"seconds": exc.seconds, "only_voices": exc.only_voices}, 429)
 
 
 @app.post("/usage")

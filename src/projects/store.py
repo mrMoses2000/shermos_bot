@@ -9,6 +9,7 @@ from src.config import settings
 from src.projects.spec import Item
 
 ACTIVE_HOURS = 12  # After that the chat of the master is an ordinary one again. The project stays.
+DRAWING = 2  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
 MAX_ATTEMPTS = 3
 
 
@@ -115,6 +116,15 @@ async def take_task(pool, long: bool) -> dict | None:
     return dict(row) if row else None
 
 
+async def read_again(pool, project_id: int, name: str) -> bool:
+    """Wake the reading of this file that has failed. It goes on where it stopped."""
+    return bool(await pool.fetchval("""
+        UPDATE project_tasks SET status='pending', attempts=0, error=NULL, run_after=now(), updated_at=now(),
+               state = state - 'told_away' - 'told_limit'
+        WHERE id = (SELECT id FROM project_tasks WHERE project_id=$1 AND kind='read' AND status='failed' AND state->'files' ? $2
+                    ORDER BY id DESC LIMIT 1) RETURNING true""", project_id, name))
+
+
 async def keep_state(pool, task_id: int, state: dict) -> None:
     await pool.execute("UPDATE project_tasks SET state=$2, updated_at=now() WHERE id=$1", task_id, state)
 
@@ -122,8 +132,8 @@ async def keep_state(pool, task_id: int, state: dict) -> None:
 async def went_on(pool, task_id: int, state: dict) -> bool:
     """A long task got further, so earlier failures do not count any more. False: the project was closed."""
     return bool(await pool.fetchval("""
-        UPDATE project_tasks t SET state=$2, attempts=1, updated_at=now() FROM projects p
-        WHERE t.id=$1 AND p.id=t.project_id RETURNING p.status='open'""", task_id, state))
+        WITH task AS (UPDATE project_tasks SET state=$2, attempts=1, updated_at=now() WHERE id=$1 RETURNING project_id)
+        UPDATE projects SET updated_at=now() FROM task WHERE projects.id=task.project_id RETURNING projects.status='open'""", task_id, state))
 
 
 async def finish(pool, task_id: int, error: str | None = None) -> None:
@@ -173,7 +183,7 @@ def picture_job(item: Item) -> dict:
 
 
 def picture_key(job: dict) -> str:
-    return hashlib.sha256(json.dumps(job, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
+    return hashlib.sha256(json.dumps([DRAWING, job], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
 
 
 async def order_picture(pool, item: Item) -> str:

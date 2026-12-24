@@ -61,13 +61,13 @@ async def test_words_of_a_voice_message_become_the_message(monkeypatch):
     name = await voice.store(b"OggS", "ogg")
     job = Job(update_id=1, chat_id=5, user_id=5, channel="whatsapp", msg_type="voice", media_path=name,
               text="Пользователь отправил в WhatsApp голосовое сообщение.")
-    assert await worker._write_down(job)
+    assert not await worker._write_down(job)
     assert job.text == f"{voice.MARK}\nСаламатсызбы, 3 метр тосмо керек" and job.msg_type == "text"
     assert without_quote(job.text) == "Саламатсызбы, 3 метр тосмо керек", "a spoken «да» must work like a written one"
     assert "command(*)" in " ".join(calls[1])
 
     silent = Job(update_id=1, chat_id=5, user_id=5, channel="whatsapp", msg_type="voice", media_path="gone.ogg")
-    assert not await worker._write_down(silent) and silent.text == voice.UNCLEAR
+    assert "расслышать" in await worker._write_down(silent) and silent.text == voice.UNCLEAR
 
 
 def test_private_hear_endpoint_validates_input(monkeypatch):

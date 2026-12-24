@@ -1,4 +1,5 @@
 """Codex answers while the limit of agy is spent, and agy answers again as soon as it can."""
+import asyncio
 import base64
 import importlib.machinery
 import importlib.util
@@ -9,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -18,7 +20,9 @@ from src.config import settings
 from src.engine import voice
 from src.llm import codex, engine, executor, hear, quota, sidecar, transcript
 from src.llm.quota import OutOfQuota
+from src.models import Job
 from src.projects import ask
+from src.queue import worker
 
 FREE = [{"name": "Weekly", "left": 60, "resets": "2027-01-03T12:00:00Z"}, {"name": "Five Hour", "left": 90, "resets": "2026-12-30T12:00:00Z"}]
 
@@ -31,6 +35,8 @@ def rows(five_hour, weekly=60, hours=2.0):
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     engine.switch_to_agy()
+    monkeypatch.setattr(engine, "_silent", 0)
+    monkeypatch.setattr(ask, "_codex_rests_until", 0.0)
     monkeypatch.setattr(settings, "inference_url", "")
     yield
     engine.switch_to_agy()
@@ -141,15 +147,30 @@ async def test_both_spent_means_the_sooner_of_both(two):
     for _ in range(2):
         with pytest.raises(OutOfQuota) as limit:
             await engine.answer(agy, other)
-        assert limit.value.seconds == 900
+        assert 899 <= limit.value.seconds <= 900
+    assert (agy.await_count, other.await_count) == (1, 2)
 
 
-@pytest.mark.parametrize("agy_says, other_says, heard", [
-    (OutOfQuota(4000), RuntimeError("signed out"), OutOfQuota),  # The client waits for agy.
-    (RuntimeError("broken"), OutOfQuota(9000), RuntimeError)])   # agy may work in a minute: nobody waits for hours.
-async def test_agy_decides_what_the_client_hears(two, agy_says, other_says, heard):
-    with pytest.raises(heard):
-        await engine.answer(*models(agy_says, other_says))
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("stumble, asked", [(RuntimeError("429 Too Many Requests"), 2), (TimeoutError(), 1)])
+async def test_a_stumble_of_codex_does_not_cost_the_client_days(two, known, stumble, asked):
+    if known:
+        engine.switch_to_codex(432_000)
+    agy, other = models(OutOfQuota(432_000), stumble)
+    with pytest.raises(OutOfQuota) as limit:
+        await engine.answer(agy, other)
+    assert limit.value.seconds == 900 and other.await_count == asked and agy.await_count == (0 if known else 1)
+
+
+async def test_second_try_of_codex_helps(two):
+    agy, other = models(OutOfQuota(432_000), [RuntimeError("stream closed"), "ответ"])
+    assert await engine.answer(agy, other) == "ответ"
+
+
+@pytest.mark.parametrize("other_says", [OutOfQuota(9000), RuntimeError("signed out"), TimeoutError()])
+async def test_a_failure_of_agy_makes_nobody_wait_for_hours(two, other_says):
+    with pytest.raises(RuntimeError, match="broken"):
+        await engine.answer(*models(RuntimeError("broken"), other_says))
 
 
 async def test_one_failure_of_agy_is_no_switch(two):
@@ -157,10 +178,10 @@ async def test_one_failure_of_agy_is_no_switch(two):
     assert await engine.answer(agy, other) == "ответ" and engine.current() == "agy"
 
 
-async def test_agy_helps_when_codex_fails_and_stays(two):
-    engine.switch_to_codex(4000)
-    agy, other = models("снова тут", RuntimeError("signed out"))
-    assert await engine.answer(agy, other) == "снова тут" and engine.current() == "agy"
+async def test_after_the_minute_of_return_agy_is_asked_although_nobody_looked(two):
+    engine.switch_to_codex(-1)
+    agy, other = models("снова тут", "ответ")
+    assert await engine.answer(agy, other) == "снова тут" and engine.current() == "agy" and other.await_count == 0
 
 
 async def test_without_codex_everything_is_as_before(monkeypatch):
@@ -170,7 +191,8 @@ async def test_without_codex_everything_is_as_before(monkeypatch):
         await engine.answer(agy, other)
     assert other.await_count == 0 and engine.current() == "agy"
     monkeypatch.setattr(executor, "agy_limits", AsyncMock(return_value=rows(0)))
-    assert await engine.check() == {"engine": "agy", "limits": await executor.agy_limits(), "codex": []}
+    state = await engine.check()
+    assert (state["engine"], state["codex"], state["codex_out"]) == ("agy", [], False)
 
 
 async def test_check_switches_there_and_back(two, monkeypatch):
@@ -186,7 +208,7 @@ async def test_check_switches_there_and_back(two, monkeypatch):
     await engine.check()
     assert 60 < engine.pause() < 215, "look at the minute when the limit is due back"
     left.return_value = rows(100)
-    assert (await engine.check()) == {"engine": "agy", "limits": left.return_value, "codex": FREE}
+    assert (await engine.check()) == {"engine": "agy", "limits": left.return_value, "codex": FREE, "codex_out": False}
     assert engine.pause() == 900
 
 
@@ -194,6 +216,22 @@ async def test_spent_week_keeps_codex_although_five_hours_are_free(two, monkeypa
     monkeypatch.setattr(executor, "agy_limits", AsyncMock(return_value=rows(100, weekly=0)))
     monkeypatch.setattr(codex, "limits", AsyncMock(return_value=FREE))
     assert (await engine.check())["engine"] == "codex"
+
+
+async def test_owners_learn_that_codex_is_signed_out(two, monkeypatch):
+    told = AsyncMock()
+    monkeypatch.setattr(quota.postgres, "insert_outbound_event", told)
+    monkeypatch.setattr(settings, "manager_whatsapp_numbers", "996700000004")
+    monkeypatch.setattr(executor, "agy_limits", AsyncMock(return_value=rows(90)))
+    silent = AsyncMock(side_effect=RuntimeError("signed out"))
+    monkeypatch.setattr(codex, "limits", silent)
+    for expected in (0, 0, 1):  # One silent look may be the network.
+        await quota.warn_owners(object(), await engine.check())
+        assert told.await_count == expected
+    assert "codex login" in told.await_args.args[2]
+    silent.side_effect, silent.return_value = None, []  # It answers, but tells of windows that we do not know.
+    for _ in range(4):
+        assert not (await engine.check())["codex_out"]
 
 
 async def test_watch_survives_a_failure_and_goes_on(two, monkeypatch):
@@ -219,9 +257,28 @@ async def test_words_and_pictures_go_to_codex_and_voices_do_not(two, monkeypatch
     assert await executor.look_at_file("Опиши", "example.jpg", b"JPG", 45)
     assert [call.args[:2] for call in asked.await_args_list] == [("Привет", {}), ("Опиши", {"example.jpg": b"JPG"})]
     assert 44 < asked.await_args.args[3] <= 45
-    with pytest.raises(OutOfQuota):
+    engine.switch_to_agy()
+    with pytest.raises(OutOfQuota) as limit:
         await hear.hear(b"OggS", "ogg")
-    assert asked.await_count == 2
+    assert asked.await_count == 2 and limit.value.only_voices and engine.current() == "codex"
+
+
+async def test_both_models_share_the_time_of_one(two, monkeypatch):
+    clock, given = [1000.0], []
+    monkeypatch.setattr(executor.time, "monotonic", lambda: clock[0])
+
+    async def run(command, stdin, cwd, seconds):
+        given.append(seconds)
+        clock[0] += 170
+        raise OutOfQuota(600)
+
+    async def asked(prompt, files, level, seconds, model=""):
+        given.append(seconds)
+        return "ответ"
+    monkeypatch.setattr(executor, "_run_cli", run)
+    monkeypatch.setattr(codex, "ask", asked)
+    assert await executor.call_llm("?") == "ответ"
+    assert given == [settings.llm_timeout_seconds, 20.0]
 
 
 def test_container_reads_sheets_with_the_model_that_was_chosen(monkeypatch):
@@ -235,9 +292,16 @@ def test_container_reads_sheets_with_the_model_that_was_chosen(monkeypatch):
     assert client.post("/read", json={**body, "engine": "other"}).status_code == 422
 
 
+def test_container_says_that_only_voices_have_to_wait(monkeypatch):
+    monkeypatch.setattr(sidecar, "hear", AsyncMock(side_effect=OutOfQuota(600, only_voices=True)))
+    answer = TestClient(sidecar.app).post("/hear", json={"audio": "QUJD" * 40, "kind": "ogg"})
+    assert answer.status_code == 429 and answer.json() == {"seconds": 600.0, "only_voices": True}
+
+
 @pytest.mark.parametrize("ours, others, anyway, engine_name", [
     (rows(90), FREE, False, "agy"), (rows(30), FREE, False, "codex"), (rows(90, weekly=12), FREE, False, "codex"),
-    (rows(30), rows(35), True, "agy"), (rows(0), rows(20), True, "codex"), (rows(30), [], True, "agy"), ([], FREE, False, "codex")])
+    (rows(30), rows(35), True, "agy"), (rows(0), rows(20), True, "codex"), (rows(30), [], True, "agy"), ([], FREE, False, "codex"),
+    (rows(30), FREE, True, "codex")])  # The permission does not matter while somebody has enough.
 async def test_project_takes_the_model_that_has_enough_for_the_clients(monkeypatch, ours, others, anyway, engine_name):
     monkeypatch.setattr(ask.inference, "ask", AsyncMock(return_value={"engine": "agy", "limits": ours, "codex": others}))
     assert await ask.allowance(anyway) == engine_name
@@ -250,14 +314,49 @@ async def test_project_waits_for_the_model_that_returns_first(monkeypatch):
         await ask.allowance()
     assert (kept.value.name, kept.value.left) == ("Five Hour", 20) and 10_000 < kept.value.seconds <= 10_800, "the week of agy ends later"
     monkeypatch.setattr(ask.inference, "ask", AsyncMock(return_value={"engine": "agy", "limits": [], "codex": []}))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ask.Unreachable):
         await ask.allowance()
+
+
+@pytest.mark.parametrize("ours, others, offered", [(rows(30), rows(3), True), (rows(5), rows(3), False), (rows(5), [], False)])
+async def test_going_on_is_offered_only_when_it_helps(monkeypatch, ours, others, offered):
+    monkeypatch.setattr(ask.inference, "ask", AsyncMock(return_value={"engine": "agy", "limits": ours, "codex": others}))
+    with pytest.raises(ask.Reserved) as kept:
+        await ask.allowance()
+    assert kept.value.anyway is offered
+
+
+@pytest.mark.parametrize("ours, after", [(rows(20), ask.Reserved), (rows(90), aiohttp.ClientResponseError)])
+async def test_failing_codex_leaves_the_project_to_agy(monkeypatch, ours, after):
+    state = {"engine": "agy", "limits": rows(20), "codex": FREE}
+    asked = []
+
+    async def model(name, body, seconds, base=""):
+        if name == "usage":
+            return state
+        asked.append(body["engine"])
+        state["limits"] = ours
+        raise aiohttp.ClientResponseError(None, (), status=504)
+    monkeypatch.setattr(ask.inference, "ask", model)
+    monkeypatch.setattr(ask, "_codex_rests_until", 0.0)
+    with pytest.raises(after):
+        await ask.ask("?", {}, "xhigh")
+    with pytest.raises((ask.Reserved, aiohttp.ClientResponseError)):
+        await ask.ask("?", {}, "xhigh")
+    assert asked[0] == "codex" and "codex" not in asked[1:]
+
+
+async def test_lost_container_is_no_failure_of_the_project(monkeypatch):
+    monkeypatch.setattr(ask.inference, "ask", AsyncMock(side_effect=aiohttp.ClientConnectionError))
+    with pytest.raises(ask.Unreachable):
+        await ask.ask("?", {})
 
 
 @pytest.mark.parametrize("state, words", [
     ({"engine": "agy", "limits": rows(5), "codex": FREE}, None),
     ({"engine": "codex", "limits": rows(0), "codex": FREE}, "Пока отвечает запасная, Codex: у неё осталось 60 % недельного и 90 % пятичасового лимита"),
     ({"engine": "codex", "limits": rows(0), "codex": rows(3)}, "У запасной модели, Codex, тоже мало"),
+    ({"engine": "codex", "limits": rows(0), "codex": []}, None),  # It answers and did not say how long.
     ({"engine": "agy", "limits": rows(12), "codex": []}, "Осталось 12 % пятичасового лимита помощника")])
 async def test_owners_hear_what_matters(monkeypatch, state, words):
     told = AsyncMock()
@@ -273,10 +372,13 @@ async def test_owners_hear_what_matters(monkeypatch, state, words):
 @pytest.fixture
 async def assembly(monkeypatch):
     """A server that answers like AssemblyAI."""
-    state = {"result": {"status": "completed", "language_code": "ru", "language_confidence": 0.97, "text": " Нужна душевая "}, "calls": []}
+    state = {"result": {"status": "completed", "language_code": "ru", "language_confidence": 0.91, "confidence": 0.94, "text": " Нужна душевая "}, "calls": []}
 
     async def answer(request):
         state["calls"].append((request.method, request.path))
+        if request.method == "DELETE" and state.get("stuck"):
+            state["stuck"] -= 1
+            await asyncio.sleep(0.5)
         assert request.headers["Authorization"] == "key"
         if state.get("broken"):
             return web.json_response({"error": "no"}, status=state["broken"])
@@ -294,19 +396,36 @@ async def assembly(monkeypatch):
     async with TestServer(app) as server:
         monkeypatch.setattr(transcript, "URL", str(server.make_url("")).rstrip("/"))
         monkeypatch.setattr(transcript, "PAUSE_SECONDS", 0.01)
+        monkeypatch.setattr(transcript, "FORGET_SECONDS", 0.1)
+        monkeypatch.setattr(transcript, "FORGET_PAUSES", (0, 0, 0))
         monkeypatch.setattr(settings, "assemblyai_api_key", "key")
         yield state
 
 
+async def _forgotten():
+    while transcript._forgetting:
+        await asyncio.sleep(0.01)
+
+
 async def test_russian_voice_is_written_down_and_removed_there(assembly):
     assert await transcript.hear(b"OggS") == "Нужна душевая"
+    await _forgotten()
     assert assembly["asked"]["speech_models"][0] == "assemblyai-stt-3-7" and assembly["calls"][-1] == ("DELETE", "/v2/transcript/7")
+
+
+async def test_slow_removal_costs_the_client_nothing(assembly):
+    assembly["stuck"] = 2
+    started = time.monotonic()
+    assert await transcript.hear(b"OggS") == "Нужна душевая" and time.monotonic() - started < 0.4
+    await _forgotten()
+    assert [call[0] for call in assembly["calls"]].count("DELETE") == 3
 
 
 @pytest.mark.parametrize("result", [
     {"status": "completed", "language_code": "kk", "language_confidence": 0.73, "text": "салам"},
     {"status": "completed", "language_code": "en", "language_confidence": 0.02, "text": "Salam"},
-    {"status": "completed", "language_code": "ru", "language_confidence": 0.96, "text": ""},
+    {"status": "completed", "language_code": "ru", "language_confidence": 0.96, "confidence": 0.99, "text": ""},
+    {"status": "completed", "language_code": "ru", "language_confidence": 0.89, "confidence": 0.9, "text": "Ханша трада, нужна душевая"},
     {"status": "error", "error": "no spoken audio"}])
 async def test_words_that_cannot_be_trusted_are_left_to_agy(assembly, monkeypatch, tmp_path, result):
     assembly["result"] = result
@@ -315,7 +434,43 @@ async def test_words_that_cannot_be_trusted_are_left_to_agy(assembly, monkeypatc
     monkeypatch.setattr(hear, "hear", listened)
     assert await voice.words(await voice.store(b"OggS", "ogg")) == "Саламатсызбы"
     listened.assert_awaited_once_with(b"OggS", "ogg")
+    await _forgotten()
     assert assembly["calls"][-1][0] == "DELETE"
+
+
+async def test_who_speaks_kyrgyz_is_heard_by_agy_first(assembly, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "renders_dir", str(tmp_path))
+    listened = AsyncMock(return_value=hear.Heard(language="ky", text="Саламатсызбы"))
+    monkeypatch.setattr(hear, "hear", listened)
+    name = await voice.store(b"OggS", "ogg")
+    assert await voice.words(name, "ky") == "Саламатсызбы" and not assembly["calls"]
+    listened.side_effect = OutOfQuota(600, only_voices=True)
+    assert await voice.words(name, "ky") == "Нужна душевая", "he may speak Russian this time"
+    assembly["result"] = {"status": "completed", "language_code": "en", "language_confidence": 0.02, "text": "Salam"}
+    with pytest.raises(OutOfQuota):
+        await voice.words(name, "ky")
+    await _forgotten()
+
+
+async def test_client_is_asked_for_words_when_only_words_get_an_answer(monkeypatch):
+    monkeypatch.setattr(voice, "words", AsyncMock(side_effect=OutOfQuota(7200, only_voices=True)))
+    job = Job(update_id=1, chat_id=5, user_id=5, channel="whatsapp", msg_type="voice", media_path="x.ogg")
+    sorry = await worker._write_down(job, "ky")
+    assert "Напишите, пожалуйста, словами, тогда отвечу сразу" in sorry and job.text == voice.UNCLEAR
+    monkeypatch.setattr(voice, "words", AsyncMock(side_effect=OutOfQuota(7200)))
+    with pytest.raises(OutOfQuota):  # Nobody answers anything: the message waits.
+        await worker._write_down(job.model_copy(update={"msg_type": "voice"}))
+
+
+async def test_a_voice_that_nobody_can_hear_does_not_hold_the_words_back(monkeypatch):
+    monkeypatch.setattr(voice, "words", AsyncMock(side_effect=OutOfQuota(259_200, only_voices=True)))
+    monkeypatch.setattr(settings, "message_pause_seconds", 1)
+    monkeypatch.setattr(worker.postgres, "get_client_by_chat_id", AsyncMock(return_value={"language": "ky"}))
+    monkeypatch.setattr(worker.postgres, "take_following_messages", AsyncMock(return_value=[
+        {"update_id": 2, "external_message_id": "a", "text": "", "media_path": "x.ogg", "msg_type": "voice", "reply_to": None}]))
+    job = Job(update_id=1, chat_id=5, user_id=5, channel="whatsapp", text="Сколько стоит душевая?")
+    assert await worker._join_following(job, object(), AsyncMock(), 1) == [2]
+    assert job.text == f"Сколько стоит душевая?\n{voice.UNCLEAR}"
 
 
 @pytest.mark.parametrize("broken", [401, 500])
@@ -351,6 +506,11 @@ def test_the_bot_cannot_sign_the_owner_out(monkeypatch, tmp_path, days, renewed)
     script, calls = _key_script(), []
     monkeypatch.setattr(script, "SOURCE", tmp_path / "auth.json")
     monkeypatch.setattr(script, "TARGET", tmp_path / "data" / "auth.json")
+    program = tmp_path / "release" / "codex"
+    program.parent.mkdir()
+    program.write_text("first")
+    (tmp_path / "codex").symlink_to(program)
+    monkeypatch.setattr(script, "CODEX", str(tmp_path / "codex"))
     script.SOURCE.write_text(_sign_in(days))
 
     def renew():
@@ -362,3 +522,13 @@ def test_the_bot_cannot_sign_the_owner_out(monkeypatch, tmp_path, days, renewed)
     assert len(calls) == renewed and "SECRET" not in script.TARGET.read_text() and copy["tokens"]["refresh_token"] == ""
     assert copy["tokens"]["id_token"] == "i" and script.days_left(copy) > 8
     assert stat.S_IMODE(script.TARGET.stat().st_mode) == 0o600 and "SECRET" in script.SOURCE.read_text()
+    copied = script.TARGET.with_name("codex")
+    assert copied.read_text() == "first" and not copied.is_symlink() and copied.stat().st_mode & 0o111
+    program.write_text("second release")
+    script.main()
+    assert copied.read_text() == "second release", "an update of Codex reaches the bot"
+    program.unlink()
+    script.SOURCE.write_text(_sign_in(5))
+    with pytest.raises(SystemExit, match="program of Codex is not there"):
+        script.main()
+    assert copied.read_text() == "second release" and 4 < script.days_left(json.loads(script.TARGET.read_text())) < 6

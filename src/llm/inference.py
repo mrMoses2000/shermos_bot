@@ -22,7 +22,8 @@ async def ask(name: str, body: dict, seconds: float, base: str = "") -> dict:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=seconds)) as session:
                 async with session.post(url, json=body) as response:
                     if response.status == 429:
-                        raise OutOfQuota((await response.json())["seconds"])
+                        limit = await response.json()
+                        raise OutOfQuota(limit["seconds"], limit.get("only_voices", False))
                     response.raise_for_status()
                     return await response.json()
         except aiohttp.ClientConnectionError as exc:

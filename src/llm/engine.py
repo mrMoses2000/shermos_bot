@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from src.llm import codex
-from src.llm.quota import OutOfQuota
+from src.llm.quota import UNKNOWN_SECONDS, OutOfQuota
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -20,6 +20,7 @@ SPENT_PERCENT = 1  # One percent is less than one answer.
 
 _codex_answers = False
 _back_at = 0.0  # When the limit of agy is due back, in seconds of the clock.
+_silent = 0  # How many looks in a row Codex did not tell its limits.
 
 
 def current() -> str:
@@ -42,50 +43,71 @@ def switch_to_agy() -> None:
 
 
 async def answer(agy: Callable[[], Awaitable[str]], other: Callable[[], Awaitable[str]]) -> str:
-    """Ask the model whose turn it is, and the other one when it cannot answer. A timeout is not asked twice."""
+    """Ask the model whose turn it is, and the other one when it cannot answer.
+
+    With a spent agy the client waits for whoever returns first. A Codex that only stumbled is asked again soon, because
+    the limit of agy may last for days.
+    """
     if not codex.ready():
         return await agy()
-    outcome: dict[str, Exception] = {}
-    for name in ("codex", "agy") if _codex_answers else ("agy", "codex"):
+    limit = failure = None
+    if not (_codex_answers and time.time() < _back_at):  # After that minute agy is asked, whatever the watcher knows.
         try:
-            text = await (agy if name == "agy" else other)()
-        except (OutOfQuota, RuntimeError) as exc:
-            outcome[name] = exc
-            if name == "agy" and isinstance(exc, OutOfQuota):
-                switch_to_codex(exc.seconds)
-            logger.warning("model_cannot_answer", extra={"model": name, "reason": type(exc).__name__, "error": str(exc)[:200]})
+            text = await agy()
+        except OutOfQuota as exc:
+            limit = exc
+            switch_to_codex(exc.seconds)
+        except RuntimeError as exc:
+            failure = exc
+            _cannot("agy", exc)
         else:
-            if name == "agy":
-                switch_to_agy()
+            switch_to_agy()
             return text
-    # agy decides what the client hears: with a limit he waits for it, with a failure he may write again.
-    if isinstance(outcome["agy"], OutOfQuota) and isinstance(outcome["codex"], OutOfQuota):
-        raise min(outcome.values(), key=lambda limit: limit.seconds)
-    raise outcome["agy"]
+    for last in (False, True):
+        try:
+            return await other()
+        except OutOfQuota as exc:
+            _cannot("codex", exc)
+            if failure:
+                raise failure from exc
+            raise OutOfQuota(min(exc.seconds, limit.seconds if limit else _back_at - time.time())) from exc
+        except (RuntimeError, TimeoutError, OSError) as exc:
+            _cannot("codex", exc)
+            if failure:
+                raise failure from exc  # The client may write again.
+            if last or isinstance(exc, TimeoutError):
+                raise OutOfQuota(min(UNKNOWN_SECONDS, limit.seconds if limit else _back_at - time.time())) from exc
+    raise AssertionError
+
+
+def _cannot(name: str, exc: Exception) -> None:
+    logger.warning("model_cannot_answer", extra={"model": name, "reason": type(exc).__name__, "error": str(exc)[:200]})
 
 
 async def check() -> dict:
     """Look at the limits, which is free, and let agy answer again as soon as it can."""
+    global _silent
     from src.llm.executor import agy_limits
 
-    async def left(ask) -> list[dict]:
+    async def left(ask) -> list[dict] | None:
         try:
             return await ask()
         except (OutOfQuota, RuntimeError, TimeoutError, OSError, ValueError) as exc:
             logger.warning("limits_unknown", extra={"error": f"{type(exc).__name__}: {str(exc)[:200]}"})
-            return []
+            return None
 
     async def nothing() -> list[dict]:
         return []
 
     ours, others = await asyncio.gather(left(agy_limits), left(codex.limits if codex.ready() else nothing))
-    if spent := [row for row in ours if row["left"] <= SPENT_PERCENT]:
+    if spent := [row for row in ours or [] if row["left"] <= SPENT_PERCENT]:
         back = max(datetime.fromisoformat(row["resets"].replace("Z", "+00:00")) for row in spent)
         if codex.ready():
             switch_to_codex(max(60.0, (back - datetime.now(UTC)).total_seconds()))
     elif ours:
         switch_to_agy()
-    return {"engine": current(), "limits": ours, "codex": others}
+    _silent = _silent + 1 if others is None else 0
+    return {"engine": current(), "limits": ours or [], "codex": others or [], "codex_out": _silent >= 3}
 
 
 def pause() -> float:

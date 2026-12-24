@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Give the containers of the bot a sign-in for Codex that cannot renew itself.
+"""Give the containers of the bot Codex and a sign-in for it that cannot renew itself.
 
 Codex renews its sign-in with a key that works once. Two programs with the same key sign each other out, so the key stays
 with the Codex of the owner on this computer, and the bot gets a copy without it, again after every change
 (deploy/codex.sh sets that up). When the owner has not used his Codex for days, it is asked to renew the sign-in itself.
+
+The program is a copy too. A container whose mounted file is gone does not start, and the first model lives in the same one.
 """
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,21 +51,39 @@ def renew() -> None:
         process.kill()
 
 
+def copy_program() -> None:
+    source, target = Path(CODEX).resolve(), TARGET.with_name("codex")
+    new, old = source.stat(), target.stat() if target.exists() else None
+    if old and (old.st_size, int(old.st_mtime)) == (new.st_size, int(new.st_mtime)):
+        return
+    part = target.with_suffix(".part")
+    shutil.copy2(source, part)
+    part.chmod(0o755)
+    os.replace(part, target)  # A question that is being answered keeps the old one.
+
+
 def main() -> None:
+    TARGET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    problem = None
+    try:
+        copy_program()
+    except OSError as exc:  # The bot keeps its older copy, which needs the new sign-in all the same.
+        problem = f"The program of Codex is not there: {exc}"
     sign_in = json.loads(SOURCE.read_text())
-    if days_left(sign_in) < RENEW_DAYS:
+    if days_left(sign_in) < RENEW_DAYS and not problem:
         renew()
         sign_in = json.loads(SOURCE.read_text())
     left = days_left(sign_in)
     sign_in["tokens"]["refresh_token"] = ""
-    TARGET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=TARGET.parent)  # Readable for the owner only.
     with os.fdopen(handle, "w") as file:
         json.dump(sign_in, file)
     os.replace(name, TARGET)
     print(f"The sign-in for the bot is good for {left:.1f} days")
     if left < 1:
-        sys.exit("Codex did not renew the sign-in: run `codex login` on this computer")
+        problem = "Codex did not renew the sign-in: run `codex login` on this computer"
+    if problem:
+        sys.exit(problem)
 
 
 if __name__ == "__main__":

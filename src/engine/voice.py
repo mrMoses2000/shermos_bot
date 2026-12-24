@@ -10,7 +10,7 @@ from uuid import uuid4
 from src.config import settings
 
 MAX_BYTES = 10 * 1024 * 1024
-KEEP_SECONDS = 2 * 24 * 3600
+KEEP_SECONDS = 8 * 24 * 3600  # A spent limit of the week may keep one waiting that long.
 KINDS = {"audio/ogg": "ogg", "audio/opus": "ogg", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a",
          "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/wav": "wav", "audio/x-wav": "wav"}
 _NAME = re.compile(r"[0-9a-f]{32}\.(?:ogg|mp3|m4a|aac|wav)")
@@ -48,12 +48,22 @@ def path_of(name: str | None) -> Path | None:
     return path if path.is_file() else None
 
 
-async def words(name: str | None) -> str:
-    """What the voice message says. An empty string means that nobody could make it out."""
+async def words(name: str | None, language: str = "") -> str:
+    """What the voice message says. An empty string means that nobody could make it out.
+
+    ``language`` is what the client usually speaks: with Kyrgyz or Kazakh it is agy who understands.
+    """
     from src.llm import hear, transcript
 
     path = path_of(name)
     if not path:
         return ""
     audio = await asyncio.to_thread(path.read_bytes)
-    return await transcript.hear(audio) or (await hear.hear(audio, path.suffix[1:])).text.strip()
+    if language not in ("ky", "kk"):
+        return await transcript.hear(audio) or (await hear.hear(audio, path.suffix[1:])).text.strip()
+    try:
+        return (await hear.hear(audio, path.suffix[1:])).text.strip()
+    except Exception:  # Many of them speak Russian too.
+        if text := await transcript.hear(audio):
+            return text
+        raise
