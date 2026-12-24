@@ -139,6 +139,8 @@ async def test_moved_door_makes_a_new_picture_in_the_same_order(shop):
     office = {"place": "office", "system": "frameless", "shape": "П-образная", "partition_type": "swing", "width_a": 5,
               "width_b": 3, "width_c": 3, "door_width": 1}
     await shop.ask("да, покажи", change=office)
+    first = (await shop.staff())[-1]
+    assert "Новый расчёт" in first and "стены 5, 3 и 3 м, высота" in first and "ширина 1 м" in first
     await photo_jobs.claim(shop.pool)
     await shop.ask("дверь должна быть слева, вторая створка", reply="Переношу дверь",
                    change={**office, "door_wall": "left", "door_section": 2})

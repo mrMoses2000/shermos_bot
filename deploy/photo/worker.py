@@ -26,6 +26,18 @@ def call(method, path, body=None, content="application/json"):
         return response.read()
 
 
+def deliver(*args, tries=12, pause=10):
+    """Send a result. The site is away for half a minute during an update, a drawn picture must not get lost then."""
+    for left in reversed(range(tries)):
+        try:
+            return call(*args)
+        except (urllib.error.URLError, OSError) as exc:
+            if not left or getattr(exc, "code", 500) < 500:
+                raise
+            print("wait", type(exc).__name__, getattr(exc, "code", ""), flush=True)
+            time.sleep(pause)
+
+
 def render(job, folder):
     source, target = Path(folder, "job.json"), Path(folder, "photo.png")
     source.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
@@ -47,11 +59,11 @@ def once():
     try:
         with tempfile.TemporaryDirectory(prefix="photo-") as folder:
             picture = render(task["job"], folder)
-        call("PUT", place, picture, "image/png")
+        deliver("PUT", place, picture, "image/png")
         print("done", place, round(time.monotonic() - started), "s", flush=True)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         print("failed", place, str(exc)[-400:], flush=True)
-        call("POST", place + "/fail", json.dumps({"error": str(exc)[-1500:]}).encode())
+        deliver("POST", place + "/fail", json.dumps({"error": str(exc)[-1500:]}).encode())
     return True
 
 

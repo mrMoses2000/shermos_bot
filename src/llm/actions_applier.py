@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
 from src.db import postgres
-from src.engine.business import changed_wishes, convert_price, describe, difference, price_label, product_name
+from src.engine.business import changed_wishes, convert_price, describe, difference, price_label
 from src.engine.fsm import is_valid_transition
 from src.engine.measurement_service import (
     get_active_measurement_for_chat,
@@ -377,7 +377,7 @@ async def apply_actions(
                         f"Клиент: +{chat_id}"
                         + ("\nВы его уже согласовали, поэтому он снова ждёт решения." if revised["status"] == "confirmed" else "")
                     ) if change else (
-                        f"<b>Новый расчёт.</b> {product_name(normalized)}.\n"
+                        f"<b>Новый расчёт.</b> {describe({'details_json': normalized, 'price': price})}.\n"
                         f"Цена: {price_label(price)}\n"
                         f"Клиент: +{chat_id}\n"
                         f"Номер заказа: {request_id.split('-')[0]}"

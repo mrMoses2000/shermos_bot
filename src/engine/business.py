@@ -74,7 +74,7 @@ def describe(order: dict) -> str:
     parts = [product_name(details)]
     if widths and details.get("height"):
         parts.append(f"{widths[0]} на {_number(details['height'])} м" if len(widths) == 1 else
-                     f"стены {' и '.join(widths)} м, высота {_number(details['height'])} м")
+                     f"стены {', '.join(widths[:-1])} и {widths[-1]} м, высота {_number(details['height'])} м")
     if place := door_place(details):
         parts.append(f"дверь {place}")
     if details.get("pane_width"):

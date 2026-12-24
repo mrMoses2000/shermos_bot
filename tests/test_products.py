@@ -254,3 +254,30 @@ def test_viewer_stands_at_the_wall_with_the_door():
     assert build(details("office", **OFFICE, door_wall="left"))["side_door"] == "left"
     assert build(details("office", **OFFICE, door_wall="right"))["side_door"] == "right"
     assert not build(details("office", **OFFICE))["side_door"]
+
+
+def test_drawn_picture_waits_for_the_site(monkeypatch):
+    """24 December: a picture was ready while the site was being updated, and it was lost."""
+    import runpy
+    from pathlib import Path
+    from urllib.error import HTTPError
+
+    for name in ("SITE", "PHOTO_WORKER_TOKEN", "BLENDER"):
+        monkeypatch.setenv(name, "https://site.test")
+    worker = runpy.run_path(str(Path(__file__).parents[1] / "deploy/photo/worker.py"))
+    answers = []
+
+    def call(*args):
+        answers.append(args)
+        if len(answers) < 3:
+            raise HTTPError("https://site.test", code, "", {}, None)
+        return b"ok"
+
+    monkeypatch.setitem(worker["deliver"].__globals__, "call", call)
+    code = 502
+    assert worker["deliver"]("PUT", "a/1", b"png", pause=0) == b"ok" and len(answers) == 3
+    answers.clear()
+    code = 409  # The order has changed meanwhile, the old picture is not needed.
+    with pytest.raises(HTTPError):
+        worker["deliver"]("PUT", "a/1", b"png", pause=0)
+    assert len(answers) == 1
