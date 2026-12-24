@@ -209,7 +209,7 @@ async def insert_inbound_event(
     )
 
 
-async def take_following_messages(pool, chat_id: int, update_id: int) -> list[dict[str, Any]]:
+async def take_following_messages(pool, chat_id: int, update_id: int, minutes: int = 10) -> list[dict[str, Any]]:
     """What the client sent right after this message, before anyone began to answer.
 
     Stops at a message that needs its own handling: a command, an answer about a visit, a second picture.
@@ -223,11 +223,12 @@ async def take_following_messages(pool, chat_id: int, update_id: int) -> list[di
         FROM inbound_events e JOIN processed_updates p USING (telegram_update_id)
         WHERE e.chat_id=$1 AND p.status IN ('received', 'processing')
           AND e.id > (SELECT max(id) FROM inbound_events WHERE telegram_update_id=$2)
-          AND e.created_at > now() - interval '10 minutes'
+          AND e.created_at > now() - $3::int * interval '1 minute'
         ORDER BY e.id LIMIT 10
         """,
         chat_id,
         update_id,
+        minutes,
     )
     taken = []
     for row in rows:

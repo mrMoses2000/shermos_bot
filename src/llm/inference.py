@@ -5,6 +5,7 @@ import time
 import aiohttp
 
 from src.config import settings
+from src.llm.quota import OutOfQuota
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -20,6 +21,8 @@ async def ask(name: str, body: dict, seconds: float) -> dict:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=seconds)) as session:
                 async with session.post(url, json=body) as response:
+                    if response.status == 429:
+                        raise OutOfQuota((await response.json())["seconds"])
                     response.raise_for_status()
                     return await response.json()
         except aiohttp.ClientConnectionError as exc:

@@ -1,14 +1,28 @@
 """Private inference endpoint. Only the worker shares this container network."""
 import base64
+import os
+import re
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
-from src.llm.executor import call_llm
+from src.llm.executor import call_llm, look_at_files, usage
 from src.llm.hear import hear
 from src.llm.look import look
+from src.llm.quota import OutOfQuota
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(OutOfQuota)
+async def _out_of_quota(_request, exc: OutOfQuota):
+    return JSONResponse({"seconds": exc.seconds}, 429)
+
+
+@app.post("/usage")
+async def left():
+    return {"limits": await usage()}
 
 
 class Inference(BaseModel):
@@ -35,6 +49,33 @@ async def hear_to(body: Voice):
         return await hear(base64.b64decode(body.audio, validate=True), body.kind)
     except (TimeoutError, RuntimeError, ValueError) as exc:
         raise HTTPException(502, "No answer") from exc
+
+
+class Sheets(BaseModel):
+    """Work on a design project. It takes minutes, so it has a container of its own and never a client's turn."""
+    prompt: str = Field(min_length=1, max_length=60_000)
+    files: dict[str, str] = Field(max_length=60)
+    level: str = Field(pattern=r"^(medium|high|xhigh)$")
+    seconds: int = Field(ge=30, le=900)
+
+    @field_validator("files")
+    @classmethod
+    def _names(cls, value):
+        if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}\.(jpg|txt|json)", name) for name in value):
+            raise ValueError("file name")
+        return value
+
+
+@app.post("/read")
+async def read(body: Sheets):
+    if os.environ.get("PROJECT_WORK") != "1":
+        raise HTTPException(404)
+    try:
+        files = {name: base64.b64decode(data, validate=True) for name, data in body.files.items()}
+        return {"text": await look_at_files(body.prompt, files, body.seconds, f"gemini-helium-{body.level}")}
+    except (TimeoutError, RuntimeError, ValueError) as exc:
+        # The words of the program show a spent quota. They hold nothing of the project.
+        raise HTTPException(504 if isinstance(exc, TimeoutError) else 502, str(exc)[-300:]) from exc
 
 
 @app.post("/look")

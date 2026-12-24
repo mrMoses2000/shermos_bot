@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 
 from src.config import settings
-from src.llm.executor import call_llm
+from src.llm.executor import call_llm, usage
+from src.llm.quota import warn_owners
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -18,10 +19,17 @@ def is_gemini_healthy() -> bool:
     return _gemini_healthy
 
 
-async def _one_tick() -> None:
+async def _one_tick(pool=None) -> None:
     """Run a single health-check iteration (extracted for testability)."""
     global _gemini_healthy
     try:
+        if settings.inference_url and pool is not None:
+            # Asking how much is left also shows that the program works, and it costs nothing of the limit.
+            rows = await usage()
+            _gemini_healthy = bool(rows) and all(row["left"] > 0 for row in rows)
+            logger.info("model_limits", extra={"left": {row["name"]: row["left"] for row in rows}})
+            await warn_owners(pool, rows)
+            return
         result = await call_llm(_HEALTH_PROMPT)
         if "ok" in result.lower():
             if not _gemini_healthy:
@@ -37,10 +45,10 @@ async def _one_tick() -> None:
         logger.critical("gemini_health_check_failed", extra={"error": str(exc)})
 
 
-async def run_gemini_health_check(interval: int | None = None) -> None:
+async def run_gemini_health_check(interval: int | None = None, pool=None) -> None:
     if interval is None:
-        interval = settings.gemini_health_check_seconds
+        interval = 600 if settings.inference_url and pool is not None else settings.gemini_health_check_seconds
     await asyncio.sleep(30)
     while True:
-        await _one_tick()
+        await _one_tick(pool)
         await asyncio.sleep(interval)

@@ -33,6 +33,7 @@ from src.llm.health_check import run_gemini_health_check
 from src.llm.hear import ATTEMPTS as HEAR_ATTEMPTS, SECONDS as HEAR_SECONDS
 from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
+from src.llm.quota import OutOfQuota, clock, later, tell_owners_of_client, until
 from src.llm.translate import CODE as LANGUAGE, in_client_language
 from src.models import Job
 from src.queue.outbox_dispatcher import run_outbox_dispatcher
@@ -77,6 +78,23 @@ async def _schedule_locked_client_job(redis_client: RedisClient, job: Job) -> No
             "delay_seconds": delay,
         },
     )
+
+
+async def _hold(job: Job, spoken: str, limit: OutOfQuota, pg_pool, redis_client: RedisClient, sender: WhatsAppSender) -> None:
+    """Nobody can think of an answer now. Keep the message until the limit is back and say so once."""
+    at = until(limit.seconds)
+    # Everybody returns at the same moment, but one client's messages stay in their order.
+    await redis_client.schedule_job(CLIENT_DELAYED_QUEUE, job.model_copy(update={"held": True}), limit.seconds + 60)
+    logger.warning("client_job_held_by_limit", extra={"chat_id": job.chat_id, "update_id": job.update_id, "seconds": round(limit.seconds)})
+    told = f"quota_told:{job.chat_id}"
+    if await redis_client.get_cached(told):
+        return
+    await redis_client.set_cached(told, "1", round(limit.seconds) + 300)
+    client = await postgres.get_client_by_chat_id(pg_pool, job.chat_id) or {}
+    words = later(at, client.get("language") or "ru")
+    await send_and_record(pg_pool, sender, "", job.chat_id, words, sent_text=words)
+    await postgres.insert_chat_message(pg_pool, job.chat_id, "assistant", words)  # The later answer has to know of it.
+    await tell_owners_of_client(pg_pool, job.chat_id, spoken, at)
 
 
 async def _load_available_slots(pg_pool) -> dict[str, list[str]]:
@@ -602,7 +620,7 @@ async def _join_following(job: Job, pg_pool, sender: WhatsAppSender, after: int)
     """Add what the client wrote after this update to the message. Return the joined updates."""
     if settings.message_pause_seconds <= 0 or job.msg_type not in ("text", "image"):
         return []
-    following = await postgres.take_following_messages(pg_pool, job.chat_id, after)
+    following = await postgres.take_following_messages(pg_pool, job.chat_id, after, **({"minutes": 720} if job.held else {}))
     joined = []
     for message in following:
         words = message["text"]
@@ -742,7 +760,7 @@ async def process_client_job(
     if job.channel == "whatsapp":
         sender = whatsapp_sender
     # Voice and pictures change the text. The queue finds a finished job by its original content.
-    job = job.model_copy()
+    original, job = job, job.model_copy()
 
     # A second copy of an answered message must not wait for the chat, or it comes back again and again.
     status = await postgres.get_update_status(pg_pool, job.update_id)
@@ -946,6 +964,8 @@ async def process_client_job(
         await _remember(pg_pool, job, str(exc))
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+    except OutOfQuota as limit:
+        await _hold(original, job.text, limit, pg_pool, redis_client, sender)
     except TimeoutError as exc:
         timeout_reply = (
             "Простите, не успел ответить. Ваше сообщение вижу. Напишите что угодно, и продолжим с него."
@@ -1524,6 +1544,8 @@ async def process_manager_job(
                     reply = await dispatch(pg_pool, tool, args, by=str(job.chat_id))
                     if reply is None:
                         reply = f"Неизвестная команда: {tool}"
+            except OutOfQuota:
+                raise
             except Exception as exc:
                 logger.warning("manager_nl_routing_failed", extra={"error": str(exc), "text": text[:80]})
                 reply = (
@@ -1533,6 +1555,12 @@ async def process_manager_job(
             await send_and_record(
                 pg_pool, sender, "", job.chat_id, reply, bot_type="manager",
             )
+        await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+    except OutOfQuota as limit:
+        await send_and_record(
+            pg_pool, sender, "", job.chat_id,
+            f"У меня закончился лимит, обычные слова и голосовые снова пойму около {clock(until(limit.seconds))}. "
+            "Заказы и замеры можно посмотреть и сейчас: /orders, /measurements.", bot_type="manager")
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except Exception as exc:
         logger.exception("manager_job_failed", extra={"update_id": job.update_id, "error": str(exc)})
@@ -1610,7 +1638,7 @@ async def run_worker() -> None:
         *(asyncio.create_task(_client_loop(pg_pool, redis_client, whatsapp_sender)) for _ in range(CLIENT_LOOPS)),
         asyncio.create_task(_manager_loop(pg_pool, redis_client, manager_whatsapp_sender)),
         asyncio.create_task(run_outbox_dispatcher(pg_pool)),
-        asyncio.create_task(run_gemini_health_check()),
+        asyncio.create_task(run_gemini_health_check(pool=pg_pool)),
         *([] if settings.manual_confirmation else [asyncio.create_task(_measurement_auto_confirm_loop(pg_pool, whatsapp_sender))]),
         asyncio.create_task(_measurement_reminder_loop(pg_pool)),
         asyncio.create_task(_maintenance_loop(pg_pool)),

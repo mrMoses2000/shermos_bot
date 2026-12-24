@@ -23,6 +23,7 @@ class Job(BaseModel):
     media_mime: Optional[str] = None
     raw_update: dict = Field(default_factory=dict)
     attempt: int = 0
+    held: bool = False  # It waited for the limit of the model.
     received_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     bot_type: str = "client"
     bridge_role: Optional[str] = None

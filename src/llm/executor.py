@@ -14,6 +14,7 @@ from pathlib import Path
 
 from src.config import settings
 from src.llm.inference import ask
+from src.llm.quota import limits, spent
 from src.utils.logger import setup_logger
 from src.utils.metrics import llm_call_duration_seconds
 
@@ -101,13 +102,28 @@ _LOOK_SETTINGS = json.dumps({"permissions": {"deny": [
 
 async def look_at_file(prompt: str, name: str, content: bytes, timeout_s: float) -> str:
     """Ask the model about one file. It runs in a temporary folder that holds nothing else."""
+    return await look_at_files(prompt, {name: content}, timeout_s)
+
+
+async def look_at_files(prompt: str, files: dict[str, bytes], timeout_s: float, model: str = "") -> str:
+    """The same for several files. ``model`` replaces the usual one, for work that needs more thinking."""
     flags = shlex.split(settings.llm_cli_flags)
     if flags[-1:] != ["-p"]:
         raise RuntimeError("Looking at files needs CLI flags that end with -p")
+    if model:
+        flags[flags.index("--model") + 1] = model
     with tempfile.TemporaryDirectory(prefix="look-") as folder:
-        await asyncio.to_thread((Path(folder) / name).write_bytes, content)
+        for name, content in files.items():
+            await asyncio.to_thread((Path(folder) / name).write_bytes, content)
         command = [settings.llm_cli_command, *flags[:-1], "--settings", _LOOK_SETTINGS, "-p", prompt]
         return await _run_cli(command, None, folder, timeout_s)
+
+
+async def usage() -> list[dict]:
+    """How much of the subscription is left. This question itself is free."""
+    if settings.inference_url:
+        return (await ask("usage", {}, 60))["limits"]
+    return limits(await _run_cli([settings.llm_cli_command, "usage"], None, tempfile.gettempdir(), 45))
 
 
 async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, timeout_s: float) -> str:
@@ -162,9 +178,9 @@ async def _run_cli(command: list[str], stdin_bytes: bytes | None, cwd: str, time
         )
         if process.returncode != 0:
             llm_call_duration_seconds.labels(status="error").observe(duration)
-            raise RuntimeError(
-                f"Gemini CLI failed with code {process.returncode}: "
-                f"{stderr.decode('utf-8', errors='ignore')}"
-            )
+            words = stderr.decode("utf-8", errors="ignore")
+            if limit := spent(words):
+                raise limit
+            raise RuntimeError(f"Gemini CLI failed with code {process.returncode}: {words}")
         llm_call_duration_seconds.labels(status="success").observe(duration)
         return _clean_output(stdout.decode("utf-8", errors="ignore"))
