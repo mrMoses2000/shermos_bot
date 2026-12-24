@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from src.projects import ask, sheets
-from src.projects.spec import Item, human
+from src.projects.spec import Item, clip, human
 
 THUMB = 430          # Width of one page on an overview.
 PER_OVERVIEW = 12
@@ -168,7 +168,7 @@ def unprinted(item: Item, printed: set[int]) -> list[int]:
 
 
 def _doubts(raw) -> list[dict]:
-    return [{key: str(one.get(key) or "")[:300] for key in ("what", "sheet", "why")} for one in raw or [] if isinstance(one, dict) and one.get("what")][:12]
+    return [{key: clip(str(one.get(key) or ""), 300) for key in ("what", "sheet", "why")} for one in raw or [] if isinstance(one, dict) and one.get("what")][:12]
 
 
 def _names(one) -> list[str]:
@@ -339,7 +339,7 @@ def merge(items: list[dict], doubts: list[dict], answer: dict) -> dict:
             names = [name.strip() for name in f"{left[keep]['sheets']}, {other['sheets']}".split(",") if name.strip()]
             left[keep]["sheets"] = ", ".join(dict.fromkeys(names))[:120]
         if drop and one.get("ask"):
-            left[keep]["ask"] = [*left[keep]["ask"], str(one["ask"])[:200]][:6]
+            left[keep]["ask"] = [*left[keep]["ask"], clip(str(one["ask"]), 200)][:6]
     order = [number for number in dict.fromkeys(_numbers(answer.get("order"))) if number in left]
     order += [number for number in left if number not in order]
     stay = answer.get("doubts")

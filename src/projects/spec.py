@@ -35,6 +35,11 @@ def human(text: str) -> str:
     return text
 
 
+def clip(text: str, limit: int) -> str:
+    """Long remarks end at a word, with a sign that something is left out."""
+    return text if len(text) <= limit else text[:limit - 1].rsplit(None, 1)[0].rstrip(" ,;:—-") + "…"
+
+
 class Leaf(BaseModel):
     width: int = Field(ge=30, le=6000)
     opens: Opens = "fixed"

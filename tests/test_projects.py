@@ -255,3 +255,10 @@ def test_total_of_the_estimate_never_stands_alone(monkeypatch, count):
     build_pdf(BytesIO(), "Дом", "", "", items, price_project(items, PricingCache()), {}, [])
     last = next(words for words in seen if "Итого" in words)
     assert last.count("Пробная") >= 3
+
+
+def test_long_remarks_end_at_a_word():
+    from src.projects.spec import clip
+    assert clip("коротко", 300) == "коротко"
+    cut = clip("нарисована как ванна без стекла и без дуги открывания двери", 50)
+    assert cut == "нарисована как ванна без стекла и без дуги…" and len(cut) <= 50

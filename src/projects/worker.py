@@ -26,7 +26,7 @@ from src.projects import inbox, reader, sheets, store, talk
 from src.projects.ask import Reserved, Unreachable
 from src.projects.estimate import price_project
 from src.projects.pdf import build, usd
-from src.projects.spec import Item
+from src.projects.spec import Item, clip
 from src.projects.words import pieces, sheets as sheets_word
 from src.utils.logger import setup_logger
 
@@ -209,7 +209,7 @@ def _same(entry: dict, new: Item) -> str:
     old = Item.model_validate(entry["item"])
     changed = "; ".join(talk.difference(old, new))
     if changed:
-        old.ask = [*old.ask, f"В другом файле{f' (лист {new.sheets})' if new.sheets else ''} иначе: {changed}. Что верно?"[:400]]
+        old.ask = [*old.ask, f"В другом файле{f' (лист {new.sheets})' if new.sheets else ''} иначе: {clip(changed, 300)}. Что верно?"]
         entry["item"] = old.model_dump()
     return talk.label(entry["number"], old) + (f": в новом файле {changed}" if changed else "")
 
