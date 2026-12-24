@@ -256,3 +256,21 @@ def test_the_model_is_told_to_name_only_what_is_there():
 
     prompt = build_prompt("Хочу такую", None, None, [], catalog="каталог")
     assert "Называй только то, что в перегородке есть" in prompt and "Перемычки и ручку назови обязательно" in prompt
+
+
+def test_place_of_the_door_on_the_photo_becomes_the_place_in_the_order():
+    """24 December: «вторая слева» meant the front wall, as on the photo, and the door went into the side wall."""
+    def told(**seen):
+        return look.describe(look.Seen(**{"subject": "partition", "place": "office", "shape": "corner", "opening": "swing", **seen}))
+
+    text = told(door_wall="main", door_leaf=2)
+    assert "дверь в передней (основной) стене, 2-я створка слева" in text and "door_wall=front, door_section=2" in text
+    assert "door_wall=side, door_section=1" in told(door_wall="side", door_leaf=1)
+    # Three walls: the photo does not say whether the side wall is the left one.
+    text = told(shape="three_walls", door_wall="side", door_leaf=1)
+    assert "дверь в боковой стене" in text and "door_wall" not in text and "door_section" not in text
+    text = told(door_leaf=2)
+    assert "door_section=2" in text and "door_wall" not in text and "стене" not in text
+    for other in ({"opening": "sliding_2"}, {"place": "bathroom"}):
+        assert "door_" not in told(door_wall="main", door_leaf=2, **other)
+    assert look.parse('{"subject":"partition","opening":"swing","door_wall":"unknown","door_leaf":"unknown"}').door_leaf is None

@@ -50,7 +50,7 @@ def _matting(details: dict) -> str:
     return (style or MATTING.get(kind, "Матировка")).lower()
 
 
-_WALLS = {"front": "на основной стене", "main": "на основной стене", "side": "на боковой стене",
+_WALLS = {"front": "на передней стене", "main": "на передней стене", "side": "на боковой стене",
           "left": "на левой стене", "right": "на правой стене"}
 
 

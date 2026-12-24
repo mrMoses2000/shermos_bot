@@ -36,6 +36,9 @@ leaves: сколько створок или частей стоит в ряд �
 bars_vertical: сколько тонких вертикальных перемычек внутри ОДНОЙ створки, без её рамы. 0, если их нет
 bars_horizontal: сколько горизонтальных перемычек внутри ОДНОЙ створки, без верхнего и нижнего профиля. Посчитай линии \
 сверху вниз. 0, если их нет
+door_wall: main, side или unknown — в какой стене дверь. main — передняя, самая длинная стена с проходом перед ней, даже \
+если на снимке она уходит вдаль. side — короткая боковая. Дверь выдают петли, ручка, своя рама или разрыв в нижнем профиле
+door_leaf: какая по счёту в этой стене створка с дверью, считая слева, если стоять снаружи лицом к этой стене. Число или unknown
 handle: yes, no или unknown — видна ли ручка
 handle_leaf: номер створки с ручкой, считая слева, или unknown
 handle_edge: left, right, center или unknown — у какого края этой створки ручка"""
@@ -55,6 +58,8 @@ class Seen(BaseModel):
     leaves: int | None = Field(default=None, ge=1, le=12)
     bars_vertical: int | None = Field(default=None, ge=0, le=12)
     bars_horizontal: int | None = Field(default=None, ge=0, le=12)
+    door_wall: Literal["main", "side"] | None = None
+    door_leaf: int | None = Field(default=None, ge=1, le=20)
     handle: Literal["yes", "no"] | None = None
     handle_leaf: int | None = Field(default=None, ge=1, le=12)
     handle_edge: Literal["left", "right", "center"] | None = None
@@ -111,6 +116,20 @@ def _bars_and_handle(seen: Seen) -> tuple[list[str], list[str]]:
     return words, codes
 
 
+def _door(seen: Seen) -> tuple[list[str], list[str]]:
+    """Where the hinged door stands. «Вторая слева» in the client's words is counted along this wall."""
+    if seen.opening != "swing" or seen.place == "bathroom" or not (seen.door_wall or seen.door_leaf):
+        return [], []
+    side = seen.door_wall == "side" and seen.shape in ("corner", "three_walls")
+    words = "дверь" + ("" if not seen.door_wall else " в боковой стене" if side else " в передней (основной) стене")
+    codes = [f"door_wall={'side' if side else 'front'}"] if seen.door_wall else []
+    if seen.door_leaf:
+        words += f", {seen.door_leaf}-я створка слева"
+        codes.append(f"door_section={seen.door_leaf}")
+    # The photo does not tell the left side wall of three from the right one, so the client has to say it.
+    return [words], [] if side and seen.shape == "three_walls" else codes
+
+
 def describe(seen: Seen) -> str:
     """Facts for the dialogue: words for the client and codes for the order."""
     if seen.subject == "other":
@@ -149,8 +168,8 @@ def describe(seen: Seen) -> str:
         codes.append(_MATTING[seen.matting][1])
     if seen.metal:
         words.append(f"цвет металла — {_METAL[seen.metal]}")
-    more = _bars_and_handle(seen)
-    words, codes = words + more[0], codes + more[1]
+    for more in (_door(seen), _bars_and_handle(seen)):
+        words, codes = words + more[0], codes + more[1]
     if not words:
         return describe(Seen(subject="other"))
     return f"[Картинка клиента. Видно: {'; '.join(words)}. Коды: {', '.join(codes)}.]"

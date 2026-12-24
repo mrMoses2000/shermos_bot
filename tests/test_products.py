@@ -214,7 +214,8 @@ def _door(order):
 
 @pytest.mark.parametrize("named,expected", [
     ({}, ("front", 3.1, 5)),
-    # 24 December: «боковые по 3 метра, каждая створка метровая, вторая створка слева распашная».
+    # 24 December: «каждая створка метровая, вторая створка слева распашная», the front wall as on the photo.
+    ({"door_wall": "front", "door_section": 2, "pane_width": 1, "door_width": 1}, ("front", 1.0, 5)),
     ({"door_wall": "left", "door_section": 2, "pane_width": 1, "door_width": 1}, ("left", 1.0, 3)),
     ({"door_wall": "слева", "door_section": "2", "pane_width": "100"}, ("left", 1.0, 3)),
     ({"door_wall": "right", "door_section": 3, "pane_width": 1}, ("right", 2.0, 3)),
