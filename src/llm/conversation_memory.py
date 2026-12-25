@@ -58,6 +58,7 @@ _FACT_KEYS = (
     "handle_wall",
     "handle_sections",
     "door_wall",
+    "door_at",
     "door_section",
     "rows",
     "cols",

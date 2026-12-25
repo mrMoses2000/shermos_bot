@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from src.render.photo.layout import LEAVES, door_leaves, product
+from src.render.photo.layout import LEAVES, PENTAGON, door_leaves, door_walls, free_screen, product, usual_end
 
 SHAPE_ALIASES = {
     "прямая": "Прямая",
@@ -143,6 +143,14 @@ WALL_ALIASES = {
 }
 
 
+# The end of a shower wall where the door is. The narrow fixed pane takes the other end.
+DOOR_AT = {
+    "corner": "corner", "угол": "corner", "у угла": "corner", "от угла": "corner",
+    "wall": "wall", "стена": "wall", "у стены": "wall",
+    "left": "left", "слева": "left", "лево": "left", "right": "right", "справа": "right", "право": "right",
+}
+
+
 def normalize_shape(value: str | None) -> str:
     if not value:
         return "Прямая"
@@ -199,6 +207,20 @@ def _alias(params: dict[str, Any], key: str, aliases: dict[str, str]) -> None:
         params[key] = aliases.get(value, value)
     else:
         params.pop(key, None)
+
+
+def _door_at(params: dict[str, Any]) -> str | None:
+    """Only a shower door beside one fixed pane has two possible ends. In other places door_section names the pane."""
+    value, kind = DOOR_AT.get(str(params.get("door_at") or "").strip().lower()), params["partition_type"]
+    if (not value or product(params)[0] != "bathroom" or params["shape"] == PENTAGON or params.get("corner_entry")
+            or not (kind == "sliding_2" or (kind == "swing" and door_leaves(params) == 1))):
+        return None
+    main, _, last = door_walls(params)
+    if not last or 0 < main < last:  # Both ends are alike: two walls of a niche or two glass corners.
+        return value if value in ("left", "right") and not free_screen(params) else None
+    if value in ("left", "right"):  # Said for one wall, it would turn over when the door moves to the other one.
+        return "corner" if value == usual_end(main, last) else "wall"
+    return value
 
 
 def _millimetres(value: Any) -> int | None:
@@ -316,6 +338,10 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
         if normalized.get("door_wall") not in ("front", "main", None):
             normalized["door_wall"] = "front"
 
+    if (end := _door_at(normalized)) is None:
+        normalized.pop("door_at", None)
+    else:
+        normalized["door_at"] = end
     if normalized.get("door_section") is not None:
         normalized["door_sections"] = [int(normalized["door_section"])]
     return normalized

@@ -61,6 +61,7 @@ class RenderPartitionAction(BaseModel):
     handle_wall: Optional[str] = None
     handle_sections: Optional[list[int]] = None
     door_wall: Optional[str] = None
+    door_at: Optional[str] = None
     door_sections: Optional[list[int]] = None
     door_section: Optional[int] = None
     rows_front: Optional[int] = None

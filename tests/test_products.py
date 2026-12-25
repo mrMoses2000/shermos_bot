@@ -1,5 +1,5 @@
 """Bathroom, office and room products: questions, geometry, price and names."""
-from math import cos, radians, sin
+from math import atan2, cos, degrees, radians, sin
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +11,7 @@ from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import missing_render_params
 from src.llm.live_catalog import price_args
 from src.models import RenderPartitionAction
-from src.render.photo.layout import build, draws_from_layout, glass_width, matte_zones
+from src.render.photo.layout import build, door_walls, draws_from_layout, glass_width, matte_zones
 from src.utils.query_parser import normalize_render_params
 
 BASE = {"height": 2.0, "width_a": 1.2, "glass_type": "1", "frame_color": "1", "matting": "none"}
@@ -387,3 +387,179 @@ def test_double_door_is_named_priced_and_kept():
     wishes = changed_wishes({"details_json": one}, {"door_leaves": 2, "ceiling_gap_mm": 0}, {})
     assert "двустворчатой" in wishes and wishes.endswith("до потолка")
     assert price_args(two)["door_leaves"] == 2 and price_args(one)["door_leaves"] == 1
+
+
+def _in_wall(plan, part, index):
+    """Middle of a part in the frame of a glass wall: along it from the left, and outwards from it."""
+    (x0, y0), (x1, y1) = plan["points"][index:index + 2]
+    length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    dx, dy = part["c"][0] - x0, part["c"][1] - y0
+    return dx * ux + dy * uy, dx * uy - dy * ux
+
+
+SLIDING = {**{name: SHOWERS[name] for name in ("niche", "niche3", "corner", "entry", "walls3")},
+           "niche4": {"shape": "Прямая", "partition_type": "sliding_4", "width_a": 2.0},
+           "side": {**SHOWERS["corner"], "shape_side": "right", "door_wall": "side"},
+           "walls3 side": {**SHOWERS["walls3"], "door_wall": "right"},
+           "on bath": {"shape": "Прямая", "partition_type": "sliding_4", "on_bath": True, "height": 1.5, "width_a": 1.7},
+           "corner bath": {**SHOWERS["corner"], "on_bath": True, "height": 1.5, "width_a": 1.7}}
+
+
+@pytest.mark.parametrize("name", SLIDING)
+def test_shower_doors_slide_behind_the_fixed_glass(name):
+    """As in every real shower: the pane outside, then the rail, then the door. Nothing sticks out or runs into a pane."""
+    plan = build(details(**SLIDING[name]))
+    yaws = [round(degrees(atan2(y1 - y0, x1 - x0)), 3) for (x0, y0), (x1, y1) in zip(plan["points"], plan["points"][1:])]
+    boxes, doors = [], 0
+    for part in (p for p in plan["parts"] if p["m"] == "glass"):
+        index = yaws.index(part["yaw"])
+        out = _in_wall(plan, part, index)[1]
+        assert out == pytest.approx(0, abs=0.001) or out == pytest.approx(-0.046, abs=0.001)
+        doors += out < -0.01
+        half = [part["s"][0] / 2, part["s"][1] / 2][::1 if index == plan["points"].index([0.0, 0.0]) else -1]
+        boxes.append([(part["c"][i] - half[i], part["c"][i] + half[i]) for i in (0, 1)] + [out])
+    assert doors == {"niche4": 2, "on bath": 2, "entry": 2}.get(name, 1)
+    for k, a in enumerate(boxes):
+        for b in boxes[k + 1:]:
+            if a[2] < -0.01 or b[2] < -0.01:  # Two fixed panes touch at the corner, a door touches nothing.
+                assert any(a[i][1] <= b[i][0] + 0.001 or b[i][1] <= a[i][0] + 0.001 for i in (0, 1)), (a, b)
+    # Rails end inside the cabin too, at the corner as well.
+    xs, ys = zip(*plan["points"])
+    for part in plan["parts"]:
+        if part["k"] == "box" and part["m"] == "metal":
+            assert min(xs) - 0.02 <= part["c"][0] <= max(xs) + 0.02 and min(ys) - 0.02 <= part["c"][1]
+
+
+def _fixed_beside_door(order):
+    """Which end of the wall with the door has the fixed pane, and which end carries the hinge or the closing edge."""
+    plan = build(order)
+    main, _, last = door_walls(order)
+    glass = [p for p in plan["parts"] if p["m"] == "glass"]
+    length = {0: order["width_b"] if last and order.get("shape_side") == "left" else order["width_a"]}.get(
+        main, order.get("width_b")) if order["shape"] != "П-образная" else (order["width_b"], order["width_a"], order["width_c"])[main]
+    yaw = {(0, 1): -90.0 if order.get("shape_side") == "left" else 0.0, (1, 1): 0.0 if order.get("shape_side") == "left" else 90.0,
+           (0, 2): -90.0, (1, 2): 0.0, (2, 2): 90.0, (0, 0): 0.0}[(main, last)]
+    (pane,) = [p for p in glass if p["yaw"] == yaw and abs(_in_wall(plan, p, main)[1]) < 0.001]
+    middle = _in_wall(plan, pane, main)[0]
+    return "left" if middle < length / 2 else "right"
+
+
+@pytest.mark.parametrize("kind", ["swing", "sliding_2"])
+@pytest.mark.parametrize("wish,pane", [
+    # The pane stands at the room wall and the door opens from the glass corner, on either side. So are all real jobs.
+    ({"shape_side": "right"}, "left"), ({"shape_side": "right", "door_wall": "side"}, "right"),
+    ({"shape_side": "left"}, "right"), ({"shape_side": "left", "door_wall": "side"}, "left"),
+    # The client may want the other way round.
+    ({"shape_side": "right", "door_at": "wall"}, "right"), ({"shape_side": "right", "door_wall": "side", "door_at": "wall"}, "left"),
+    ({"shape_side": "left", "door_wall": "side", "door_at": "wall"}, "right"),
+    ({"shape_side": "right", "door_wall": "side", "door_at": "corner"}, "right"),
+    ({"shape": "П-образная", "door_wall": "left"}, "left"), ({"shape": "П-образная", "door_wall": "right"}, "right"),
+    ({"shape": "П-образная"}, "left"), ({"shape": "П-образная", "door_at": "left"}, "right"),
+    ({"shape": "Прямая"}, "left"), ({"shape": "Прямая", "door_at": "слева"}, "right"), ({"shape": "Прямая", "door_at": "right"}, "left"),
+])
+def test_narrow_pane_stands_where_it_was_asked(kind, wish, pane):
+    order = details(**{"shape": "Г-образная", "width_a": 1.2, "width_b": 1.0, "width_c": 1.0, "partition_type": kind, **wish})
+    assert _fixed_beside_door(order) == pane
+
+
+def test_hinges_of_a_shower_sit_on_the_narrow_pane_and_the_grip_is_at_the_other_end():
+    for wish in ({}, {"door_wall": "side"}, {"door_wall": "side", "door_at": "wall"}):
+        order = details(shape="Г-образная", shape_side="right", width_b=1.0, width_a=1.0, partition_type="swing", **wish)
+        plan, (main, _, _) = build(order), door_walls(order)
+        plates = [_in_wall(plan, p, main)[0] for p in plan["parts"] if p["k"] == "box" and p["m"] == "metal"
+                  and p["s"][1:] == [0.030, 0.09] and p["yaw"] in (0.0, 90.0)]
+        pane_first = _fixed_beside_door(order) == "left"
+        assert len(plates) == 2 and all((u < 0.5) == pane_first for u in plates), wish
+        towel = max((p for p in plan["parts"] if p["k"] == "rod" and abs(p["a"][2] - p["b"][2]) < 0.001),
+                    key=lambda p: abs(p["a"][0] - p["b"][0]) + abs(p["a"][1] - p["b"][1]))
+        ends = [_in_wall(plan, {"c": towel[key]}, main) for key in ("a", "b")]
+        assert all(out > 0.04 for _, out in ends)  # Outside the cabin.
+        bolt = ends[0][0]
+        assert (bolt > 0.75) if pane_first else (bolt < 0.25)
+
+
+@pytest.mark.parametrize("kind,wall", [("swing", "side"), ("swing", "front"), ("sliding_2", "side"), ("sliding_2", "front")])
+def test_left_and_right_cabins_are_mirror_images(kind, wall):
+    def shape(side):
+        plan = build(details(shape="Г-образная", shape_side=side, width_a=1.1, width_b=0.9, partition_type=kind, door_wall=wall))
+        turn = (lambda x: 1.1 - x) if side == "left" else (lambda x: x)
+        return sorted((p["m"], round(turn(p["c"][0]), 3) + 0.0, round(p["c"][1], 3) + 0.0, round(p["c"][2], 3))
+                      for p in plan["parts"] if p["k"] == "box")
+    for a, b in zip(shape("left"), shape("right"), strict=True):
+        assert a[0] == b[0] and a[1:] == pytest.approx(b[1:], abs=0.003)
+
+
+def test_place_of_a_shower_door_is_kept_as_its_end_of_the_wall():
+    side = {"shape": "Г-образная", "shape_side": "right", "width_b": 1.0, "partition_type": "swing", "door_wall": "side"}
+    assert details(**side, door_at="left")["door_at"] == "corner" and details(**side, door_at="right")["door_at"] == "wall"
+    # Words that do not say whether the door or the pane goes there are not guessed.
+    for wish in ({"door_at": "к стене"}, {"door_at": ""}, {"door_at": None}, {"door_at": "wall", "door_leaves": 2},
+                 {"door_at": "wall", "partition_type": "fixed"}, {"door_at": "wall", "partition_type": "sliding_4", "corner_entry": True},
+                 {"door_at": "wall", "shape": "Пятиугольная"}, {"door_at": "wall", "shape": "Прямая"},
+                 {"door_at": "left", "shape": "Прямая", "on_bath": True}):  # 1.2 m: a leaf with a free end.
+        assert "door_at" not in details(**{**side, **wish}), wish
+    assert "door_at" not in details("office", **{**OFFICE, "door_at": "wall"})
+    RenderPartitionAction(**details(**side, door_at="corner"))
+    assert job_payload({"details_json": details(**side, door_at="wall"), "price": None})["details"]["door_at"] == "wall"
+
+
+def test_place_of_a_shower_door_is_told_in_words():
+    side = {"shape": "Г-образная", "shape_side": "right", "width_b": 1.0, "partition_type": "swing", "door_wall": "side"}
+    before, after = details(**side), details(**side, door_at="corner")
+    assert door_place(before) == "на боковой стене"
+    assert door_place(after) == "на боковой стене, у стеклянного угла, неподвижное стекло у стены комнаты"
+    price = {"details": {}}
+    assert "дверь на боковой стене, у стеклянного угла" in difference(before, price, after, price)
+    order = {"details_json": before, "price": {}}
+    assert "у стены комнаты" in changed_wishes(order, {"door_at": "wall"}, {}) and not changed_wishes(order, {}, {})
+    niche = details(shape="Прямая", partition_type="sliding_2", door_at="left")
+    assert door_place(niche) == "слева, неподвижное стекло справа"
+
+
+def test_wide_bath_has_a_pane_and_a_door_that_may_change_places():
+    bath = {"shape": "Прямая", "on_bath": True, "partition_type": "swing", "width_a": 1.7, "height": 1.5}
+    assert details(**bath, door_at="left")["door_at"] == "left"
+    assert (_fixed_beside_door(details(**bath)), _fixed_beside_door(details(**bath, door_at="left"))) == ("left", "right")
+
+
+def test_a_named_pane_is_drawn_on_a_short_wall_and_never_promised_in_vain():
+    short = {"shape": "Г-образная", "shape_side": "right", "width_b": 0.8, "partition_type": "swing", "door_wall": "side"}
+    panes = lambda order: sum(p["m"] == "glass" for p in build(order)["parts"])  # noqa: E731
+    assert panes(details(**short)) == 2, "a wall of 0.8 m is one door"
+    asked = details(**short, door_at="corner")
+    assert panes(asked) == 3 and _fixed_beside_door(asked) == "right"
+    assert "неподвижное стекло у стены комнаты" in door_place(asked)
+    # The door is as wide as the wall: nothing is left for a pane, and the words say so.
+    full = details(**short, door_at="corner", door_width=0.8)
+    assert panes(full) == 2
+    assert door_place(full) == "на боковой стене, открывается от стеклянного угла, ширина 0,8 м"
+
+
+def test_master_hears_of_another_door_only_when_the_client_changed_it():
+    """The dialogue keeps the words of the model, the order keeps them in its own form."""
+    side = {"shape": "Г-образная", "shape_side": "right", "width_b": 1.0, "partition_type": "swing", "door_wall": "side"}
+    for said in ({**side, "door_at": "left"}, {**side, "door_at": "у угла"}, {**side, "door_at": "corner", "door_leaves": 2},
+                 {**side, "door_at": "corner", "partition_type": "sliding_3"},
+                 {**side, "shape": "П-образная", "width_c": 1.0, "door_wall": "front", "door_at": "wall"}):
+        assert not changed_wishes({"details_json": details(**said), "price": {}}, {**BASE, **said}, {}), said
+
+
+def test_left_is_forgotten_with_its_wall_and_the_end_at_the_corner_is_not():
+    from src.llm.actions_applier import _forget_end_of_another_wall
+
+    three = {"place": "bathroom", "partition_type": "swing", "shape": "П-образная", "door_wall": "front", "door_at": "left"}
+    side = {"place": "bathroom", "partition_type": "swing", "shape": "Г-образная", "shape_side": "right", "door_wall": "side"}
+    for state, told, stays in (
+            (three, {"door_wall": "left", "door_at": "left"}, False), (three, {"door_wall": "right"}, False),
+            (three, {"door_at": "right", "door_wall": "right"}, True), (three, {"glass_type": "2"}, True),
+            ({**three, "shape": "Прямая"}, {"shape": "Г-образная", "shape_side": "left"}, False),
+            ({**side, "door_at": "wall"}, {"door_wall": "front"}, True), ({**side, "door_at": "wall"}, {"door_wall": "right"}, True),
+            ({"door_at": "wall", "door_wall": "side"}, side, True), ({"door_at": None}, side, True), ({}, side, True)):
+        saved, patch, action = dict(state), dict(told), dict(told)
+        _forget_end_of_another_wall(saved, patch, action)
+        assert ("door_at" in saved) == (stays and "door_at" in state), (state, told)
+        assert action == (told if stays else {key: value for key, value in told.items() if key != "door_at"})
+    # The same for the master when only the wishes were written down.
+    order = {"details_json": details(**{**three, "width_b": 1.0, "width_c": 1.0}), "price": {}}
+    assert changed_wishes(order, {"door_wall": "left"}, {}) == "дверь на левой стене"

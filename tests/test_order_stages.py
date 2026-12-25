@@ -65,7 +65,8 @@ async def test_visit_moves_only_its_own_stage_db(reset_integration_db, pg_pool_i
     await pool.execute("DELETE FROM orders WHERE request_id='stage'")
     await postgres.create_client(pool, 77, "Тест", "")
     await pool.execute("INSERT INTO orders(request_id,chat_id,status,manager_note) VALUES ('stage',77,'new','Код домофона 12')")
-    slot = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
+    day = datetime.now(UTC).date() + timedelta(days=2)
+    slot = (day + timedelta(days=day.weekday() == 6)).isoformat()  # No visits on Sundays.
 
     async def order():
         return next(row for row in await postgres.list_orders(pool) if row["request_id"] == "stage")

@@ -151,6 +151,48 @@ async def test_moved_door_makes_a_new_picture_in_the_same_order(shop):
     assert again["attempt"] == 2 and again["job"]["details"]["door_wall"] == "left"
 
 
+SHOWER = {"place": "bathroom", "system": "frameless", "shape": "Г-образная", "shape_side": "right", "height": 2, "width_a": 1.2,
+          "width_b": 1, "partition_type": "swing", "door_wall": "side", "rows": 1, "cols": 1, "add_handle": False}
+
+
+async def _saved(shop):
+    return json.loads(await shop.pool.fetchval("SELECT collected_params::text FROM conversation_state WHERE chat_id=$1", CHAT))
+
+
+async def test_narrow_pane_of_a_shower_moves_and_the_end_does_not_outlive_its_wall(shop):
+    await shop.ask("посчитайте", change=SHOWER)
+    await photo_jobs.claim(shop.pool)
+    await shop.ask("узкое стекло к углу", change={**SHOWER, "door_at": "right"})
+    (order,) = await shop.orders()
+    assert order["details_json"]["door_at"] == "wall" == (await _saved(shop))["door_at"]
+    assert (await photo_jobs.claim(shop.pool))["job"]["details"]["door_at"] == "wall"
+    assert "неподвижное стекло у стеклянного угла" in (await shop.staff())[-1]
+    # In three walls «слева» is said about the front. The model repeats it when the door goes to a side wall.
+    three = {**SHOWER, "shape": "П-образная", "width_c": 1, "door_wall": "front"}
+    await shop.ask("три стенки, дверь спереди слева", change={**three, "door_at": "left"})
+    (order,) = await shop.orders()
+    assert order["details_json"]["door_at"] == "left" == (await _saved(shop))["door_at"]
+    await shop.ask("дверь в левой стенке", change={**three, "door_wall": "left", "door_at": "left"})
+    (order,) = await shop.orders()
+    assert order["details_json"]["door_wall"] == "left" and "door_at" not in order["details_json"]
+    assert "door_at" not in await _saved(shop)
+
+
+async def test_shower_drawn_with_the_doors_outside_is_drawn_again_once(shop):
+    sliding = {**SHOWER, "partition_type": "sliding_2"}
+    await shop.ask("посчитайте", change=sliding)
+    await photo_jobs.claim(shop.pool)
+    # As before 25 December. The master has agreed to the order already.
+    await shop.pool.execute("UPDATE orders SET details_json = details_json - 'doors_inside', status='confirmed'")
+    told = len(await shop.staff())
+    await shop.ask("двери же внутри должны ходить", reply="Вы правы, рисую заново", change=sliding)
+    assert shop.sent[-1] == "Вы правы, рисую заново" and (await photo_jobs.claim(shop.pool))["attempt"] == 2
+    await shop.ask("двери же внутри должны ходить", change=sliding)
+    assert await photo_jobs.claim(shop.pool) is None
+    (order,) = await shop.orders()
+    assert order["status"] == "confirmed" and not order["versions"] and len(await shop.staff()) == told
+
+
 async def test_no_picture_is_promised_when_nothing_changes(shop):
     await shop.ask("посчитайте", change={})
     design = {**DESIGN}

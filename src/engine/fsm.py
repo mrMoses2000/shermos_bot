@@ -118,6 +118,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "cols_right": "Колонки правой стены",
         "frame_thickness": "Толщина рамы",
         "add_handle": "Ручка",
+        "door_at": "Дверь душевой у угла или у стены",
         "handle_side": "Сторона ручки",
         "handle_wall": "Стена ручки",
         "handle_sections": "Секции ручки",

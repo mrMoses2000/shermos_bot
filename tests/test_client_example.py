@@ -276,6 +276,19 @@ def test_place_of_the_door_on_the_photo_becomes_the_place_in_the_order():
     assert look.parse('{"subject":"partition","opening":"swing","door_wall":"unknown","door_leaf":"unknown"}').door_leaf is None
 
 
+def test_fixed_glass_of_a_shower_on_the_photo_tells_the_end_of_the_door():
+    def told(**seen):
+        return look.describe(look.Seen(**{"subject": "partition", "place": "bathroom", "shape": "corner", "opening": "swing", **seen}))
+
+    text = told(fixed_glass="wall")
+    assert "неподвижное стекло у стены комнаты, дверь у стеклянного угла" in text and "door_at=corner" in text
+    assert "door_at=wall" in told(fixed_glass="corner", opening="sliding_2")
+    for other in ({"fixed_glass": "unknown"}, {"shape": "straight"}, {"place": "office"}, {"opening": "sliding_4"},
+                  {"corner_entry": True, "opening": "sliding_2"}, {"door_leaves": 2}):
+        assert "door_at" not in told(**{"fixed_glass": "wall", **other}), other
+    assert "door_leaves=2" in told(fixed_glass="wall", door_leaves=2)
+
+
 def test_two_leaves_and_a_tall_door_are_read_from_the_photo():
     def told(**seen):
         return look.describe(look.Seen(**{"subject": "partition", "place": "room", "shape": "straight", "opening": "swing", **seen}))

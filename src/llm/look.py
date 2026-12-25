@@ -41,6 +41,8 @@ door_wall: main, side или unknown — в какой стене дверь. ma
 door_leaf: какая по счёту в этой стене створка с дверью, считая слева, если стоять снаружи лицом к этой стене. Число или unknown
 door_leaves: 2, если распашная дверь состоит из двух створок, которые открываются в разные стороны от середины. 1, если \
 створка одна. Иначе unknown
+fixed_glass: только для угловой душевой с одной дверью — у чего стоит неподвижное стекло рядом с дверью, в той же стенке: \
+wall — у стены комнаты, corner — у стеклянного угла, или unknown
 door_top: full, если створка распашной двери идёт до самого верха перегородки, transom, если над ней есть ещё стекло, или unknown
 handle: yes, no или unknown — видна ли ручка
 handle_leaf: номер створки с ручкой, считая слева, или unknown
@@ -64,6 +66,7 @@ class Seen(BaseModel):
     door_wall: Literal["main", "side"] | None = None
     door_leaf: int | None = Field(default=None, ge=1, le=20)
     door_leaves: int | None = Field(default=None, ge=1, le=2)
+    fixed_glass: Literal["wall", "corner"] | None = None
     door_top: Literal["full", "transom"] | None = None
     handle: Literal["yes", "no"] | None = None
     handle_leaf: int | None = Field(default=None, ge=1, le=12)
@@ -123,6 +126,12 @@ def _bars_and_handle(seen: Seen) -> tuple[list[str], list[str]]:
 
 def _door(seen: Seen) -> tuple[list[str], list[str]]:
     """Where the hinged door stands. «Вторая слева» in the client's words is counted along this wall."""
+    if seen.place == "bathroom" and seen.opening in ("swing", "sliding_2") and not seen.corner_entry \
+            and seen.shape in ("corner", "three_walls") and seen.fixed_glass and seen.door_leaves != 2:
+        # On a photo of a mirrored cabin the ends of the wall mean the same, the left and right side do not.
+        wall = seen.fixed_glass == "wall"
+        return (["неподвижное стекло у стены комнаты, дверь у стеклянного угла" if wall else
+                 "неподвижное стекло у стеклянного угла, дверь у стены комнаты"], [f"door_at={'corner' if wall else 'wall'}"])
     if seen.opening != "swing":
         return [], []
     kind = (["у двери две створки"], ["door_leaves=2"]) if seen.door_leaves == 2 else ([], [])

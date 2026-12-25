@@ -1,7 +1,8 @@
 """Owner settings and a rate snapshot for each new estimate."""
 from decimal import Decimal, ROUND_HALF_UP
 
-from src.render.photo.layout import door_leaves, product
+from src.render.photo.layout import door_leaves, is_another_wall, pane_beside_door, product
+from src.utils.query_parser import normalize_render_params
 
 
 async def get_policy(pool):
@@ -58,6 +59,12 @@ def _matting(details: dict) -> str:
 _WALLS = {"front": "на передней стене", "main": "на передней стене", "side": "на боковой стене",
           "left": "на левой стене", "right": "на правой стене"}
 
+# Where a shower door is when a fixed pane stands beside it, and from which end it opens when it takes the whole wall.
+_DOOR_AT = {"corner": ("у стеклянного угла, неподвижное стекло у стены комнаты", "открывается от стеклянного угла"),
+            "wall": ("у стены комнаты, неподвижное стекло у стеклянного угла", "открывается от стены комнаты"),
+            "left": ("слева, неподвижное стекло справа", "открывается с левого края"),
+            "right": ("справа, неподвижное стекло слева", "открывается с правого края")}
+
 
 def door_place(details: dict) -> str:
     """«на левой стене, 2-я створка слева, ширина 1 м». Only what the client has named."""
@@ -65,6 +72,8 @@ def door_place(details: dict) -> str:
         return ""
     wall = _WALLS.get(details.get("door_wall")) if details.get("shape") in ("Г-образная", "П-образная") else None
     parts = [wall] if wall else []
+    if end := _DOOR_AT.get(details.get("door_at")):
+        parts.append(end[0] if pane_beside_door(details) else end[1])
     if number := details.get("door_section"):
         both = door_leaves(details) == 2
         parts.append(f"{number}-я и {int(number) + 1}-я створки слева, если смотреть снаружи" if both
@@ -126,8 +135,12 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
             continue
     if wanted.get("ceiling_gap_mm") not in (None, "") and ceiling_gap({**details, **wanted}) != ceiling_gap(details):
         found.append(ceiling_gap({**details, **wanted}))
-    named = {key: wanted[key] for key in ("door_wall", "door_section", "door_full_height")
+    named = {key: wanted[key] for key in ("door_wall", "door_at", "door_section", "door_full_height")
              if wanted.get(key) or wanted.get(key) is False}
+    if named.get("door_at"):  # The words of the dialogue. The order keeps them in its own form, or not at all.
+        named["door_at"] = normalize_render_params({**details, **named}).get("door_at")
+    elif details.get("door_at") in ("left", "right") and is_another_wall(details, {**details, **named}):
+        named["door_at"] = None  # It was said about the previous wall.
     place = door_place({**details, **named})
     if named and place != door_place(details):
         found.append(f"дверь {place}")

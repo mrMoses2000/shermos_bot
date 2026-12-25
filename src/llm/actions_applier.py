@@ -21,6 +21,7 @@ from src.engine.render_requirements import merge_render_params, missing_render_p
 from src.engine import example, photo_jobs
 from src.engine.render_engine import render_partition
 from src.llm.live_catalog import current_quote, price_args
+from src.render.photo.layout import is_another_wall, product
 from src.models import (
     ActionsJson,
     RenderPartitionAction,
@@ -30,7 +31,7 @@ from src.models import (
     UpdateMeasurementAction,
 )
 from src.utils.json_tools import ensure_json_object
-from src.utils.query_parser import normalize_render_params
+from src.utils.query_parser import DOOR_AT, normalize_render_params
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -77,6 +78,26 @@ def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: 
              if key not in collected or str(value) != str(collected[key]) or key == "place"
              or (key in _SIZES and _names_size(said, value))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
+
+
+def _forget_end_of_another_wall(collected: dict, patch: dict, action: dict) -> None:
+    """«Дверь слева» was said about one wall. On another wall the same word would put the narrow pane at the glass corner.
+
+    "corner" and "wall" mean the same everywhere, so they stay.
+    """
+    said, told = collected.get("door_at"), {**patch, **action}
+    if DOOR_AT.get(str(said or "").strip().lower()) not in ("left", "right") or not collected.get("shape") \
+            or str(told.get("door_at") or said) != str(said):
+        return
+    if is_another_wall(normalize_render_params(collected), normalize_render_params({**collected, **told})):
+        for known in (collected, patch, action):
+            known.pop("door_at", None)
+
+
+def _doors_drawn_outside(details: dict, order: dict) -> bool:
+    """Until 25 December 2026 the doors of a sliding shower were drawn outside. Such a picture is drawn again when asked."""
+    return (str(details.get("partition_type")).startswith("sliding") and product(details)[0] == "bathroom"
+            and not order["details_json"].get("doors_inside"))
 
 
 def _measurement_state_payload(collected_params: dict) -> dict[str, str]:
@@ -151,6 +172,9 @@ async def apply_actions(
         # The mark stays until the next calculation, which must not touch the first order.
         if current_collected.get("_rendered_order_id"):
             current_collected["_another"] = True
+    if design := ensure_json_object(actions.actions.get("render_partition")):
+        actions.actions["render_partition"] = design
+    _forget_end_of_another_wall(current_collected, patch_collected, design)
     merged_collected = {**current_collected, **patch_collected}
     live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
@@ -276,7 +300,14 @@ async def apply_actions(
                 # scheduling). Worker._send_render_result skips when paths is
                 # absent, so the client gets only the reply_text.
                 result["price"] = existing_order.get("price")
-                result["render_reused"] = True
+                if live and getattr(settings, "photo_worker_token", "") and _doors_drawn_outside(normalized, existing_order):
+                    # The order, its price and its status stay as they are. Only the picture is drawn again.
+                    async with pg_pool.acquire() as conn, conn.transaction():
+                        await conn.execute("""UPDATE orders SET details_json = details_json || '{"doors_inside": true}'::jsonb
+                                              WHERE request_id=$1""", existing_order["request_id"])
+                        await photo_jobs.add(conn, existing_order["request_id"])
+                else:
+                    result["render_reused"] = True
             else:
                 if existing_order:
                     # Clean up the stale rendered draft reference so we force a new one
@@ -331,6 +362,8 @@ async def apply_actions(
                     if live:
                         price["materials"] = materials
                         await convert_price(pg_pool, price)
+                    if normalized["partition_type"].startswith("sliding") and product(normalized)[0] == "bathroom":
+                        normalized["doors_inside"] = True
                     if merged_collected.get("object_type"):
                         normalized["object_type"] = str(merged_collected["object_type"])[:80]
                     if live and await asyncio.to_thread(example.attach, current_collected.get("_example"), request_id):
@@ -368,6 +401,11 @@ async def apply_actions(
                     render_created_order = True
                     system_collected_patch["_rendered_order_id"] = request_id
                     current_collected.pop("_another", None)
+                    # In the form of the order, see _forget_end_of_another_wall.
+                    for known in (current_collected, patch_collected):
+                        known.pop("door_at", None)
+                    if normalized.get("door_at"):
+                        system_collected_patch["door_at"] = normalized["door_at"]
 
                     _new_order_text = (
                         f"<b>Клиент изменил заказ {request_id.split('-')[0]}.</b>\n"

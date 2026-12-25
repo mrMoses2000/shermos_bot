@@ -429,9 +429,11 @@ def bath(x0, x1, depth):
     span(left, right, front + 0.012, front + 0.03, 0, BASE - 0.025, STONE["y"])
     if CORNER:
         span(min(side, side - FLIP * 0.018), max(side, side - FLIP * 0.018), front + 0.03, depth, 0, BASE - 0.025, STONE["x"])
+    rim = 0.055 + 0.07 * P["kind"].startswith("sliding")  # Sliding doors stand on the rim behind the fixed glass.
     loft([ring(x, y, BASE - 0.03, hx, hy, 60), ring(x, y, BASE - 0.004, hx, hy, 60), ring(x, y, BASE - 0.0005, hx - 0.004, hy - 0.004, 40),
-          ring(x, y, BASE - 0.0005, hx - 0.055, hy - 0.055, 7), ring(x, y, BASE - 0.012, hx - 0.075, hy - 0.072, 6),
-          ring(x, y, 0.24, hx - 0.17, hy - 0.13, 5), ring(x, y, 0.17, hx - 0.23, hy - 0.18, 4)], CERAMIC, False, True)
+          ring(x, y, BASE - 0.0005, hx - rim, hy - rim, 7), ring(x, y, BASE - 0.012, hx - rim - 0.02, hy - rim - 0.017, 6),
+          ring(x, y, 0.24, hx - rim - 0.115, hy - rim - 0.075, 5), ring(x, y, 0.17, hx - rim - 0.175, hy - rim - 0.125, 4)],
+         CERAMIC, False, True)
 
 
 def outline(margin):
@@ -453,12 +455,20 @@ def outline(margin):
     return out
 
 
+SIDE_WALLS = []  # Of a bathroom, with the x of the side that looks into the room.
+
+
 def bathroom():
     closed = P["shape"] == "Прямая" and not P["free_end"]
     three = P["shape"] == "П-образная"
     x0, x1, front = (-0.95 if three else 0.0), W + (1.75 if CORNER else 1.3), -3.2
     if P["kind"] == "plan":  # Up to three metres high: the camera stands further away.
         x1, front = W + (3.4 if CORNER else 1.7), -4.6
+    door = P.get("side_door")  # The viewer goes round to the wall with the door, from the front he would see its edge only.
+    if door == "left" and three:
+        x0 = -2.2
+    elif door:
+        x1 = max(x1, W + 2.2)
     tub_end = max(1.7, W) if P["free_end"] and P["on_bath"] else W
     if P["free_end"] and P["on_bath"]:
         x1 = tub_end
@@ -468,8 +478,8 @@ def bathroom():
     mspan(x0, x1, D, D + 0.1, 0, ceiling, SLATE["y"] if closed or P["free_end"] else MARBLE["y"])
     if CORNER:  # Darker tile inside the cabin, as on most of the real jobs.
         mspan(x0, W + 0.055, D - 0.004, D, 0, ceiling, SLATE["y"])
-    mspan(x0 - 0.1, x0, front, D, 0, ceiling, MARBLE["x"])
-    mspan(x1, x1 + 0.1, front, D, 0, ceiling, MARBLE["x"])
+    SIDE_WALLS.append((mspan(x0 - 0.1, x0, front, D, 0, ceiling, MARBLE["x"]), mx(x0)))
+    SIDE_WALLS.append((mspan(x1, x1 + 0.1, front, D, 0, ceiling, MARBLE["x"]), mx(x1)))
     mspan(x0, x1, front - 0.1, front, 0, ceiling, PAINT).visible_camera = False
     if closed:  # The opening is a niche: a solid block stands next to it.
         span(W, x1, 0.0, D, 0, ceiling, MARBLE["y"])
@@ -490,13 +500,17 @@ def bathroom():
     elif closed:
         vanity(W + 0.62, 0.0)
     elif three:
-        toilet(W + 0.5, D)
+        toilet(W + (0.9 if door == "right" else 0.5), D)  # Not in the way of a door in this wall.
     elif x1 > W + 0.7 and not P["on_bath"]:
         toilet(W + 0.52, D)
     spots = [(mx(W * 0.5), D * 0.5), (mx(W * 0.5), -0.75), (mx(W + 0.8), min(D * 0.4, 0.5) if not closed else -0.75),
              (mx(W * 0.5), -2.0), (mx(W + 0.8), -2.0)]
     downlights(spots, ceiling, 38)
     lamp("AREA", (mx((x0 + x1) / 2), -1.3, ceiling - 0.05), 20, (1, 0.96, 0.91), (1.6, 1.8), (0, 0, -1))
+    if door:
+        return (-0.82 if three and door == "left" else 0.82, -0.57), 1.50
+    if P["free_end"] and P["on_bath"] and W >= 1.3:  # As long as the bath: from the side the viewer would stand in the wall.
+        return (0.15, -0.99), 1.50
     return ((0.60, -0.80) if CORNER else (0.40, -0.92) if three else (0.42, -0.90) if P["free_end"] else (0.20, -0.98)), 1.50
 
 
@@ -844,6 +858,8 @@ if P["room"] == "fins":
     SCENE.camera.location, SCENE.camera.rotation_euler = (W * 0.56, -1.45, 1.5), (radians(90), 0, radians(3))
 else:
     camera(*(bathroom() if P["place"] == "bathroom" and P["room"] != "screen" else room()))
+    for wall, x in SIDE_WALLS:  # A viewer behind a wall, or right beside it, looks through it.
+        wall.visible_camera = (SCENE.camera.location.x - x) * (W / 2 - x) > 0 and abs(SCENE.camera.location.x - x) > 0.05
 world = bpy.data.worlds.new("w")
 SCENE.world = world
 world.use_nodes = True
