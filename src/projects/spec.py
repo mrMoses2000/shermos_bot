@@ -20,7 +20,7 @@ _SERVICE = {
     "slide_left": "«сдвигается влево»", "slide_right": "«сдвигается вправо»", "swing_left": "«петли слева»", "swing_right": "«петли справа»",
     "fixed": "глухая", "none": "нет", "null": "неизвестно", "cols": "деление по ширине", "rows": "деление по высоте", "panes": "ячейки",
     "leaves": "створки", "tiers": "ярусы", "handle": "ручка", "profile": "профиль", "frame": "профиль", "glass": "стекло", "opens": "открывание",
-    "base": "под стеклом", "above": "до потолка", "casing": "наличник", "matte": "матовое", "panel": "глухая вставка", "plate": "пластина с замком",
+    "base": "под стеклом", "above": "до потолка", "matte": "матовое", "panel": "глухая вставка", "plate": "пластина с замком",
     "pull": "вертикальная ручка", "bar": "длинная штанга", "knob": "кнопка", "towel": "полотенцедержатель", "width": "ширина", "height": "высота",
 }
 _SLIPS = ((re.compile(r"\b(?:cols\s*(?:/|и|,)\s*rows|rows\s*(?:/|и|,)\s*cols)\b(?:\s+(?:пуст\w+|\[\]))?"), "деление на ячейки не указано"),
@@ -81,10 +81,7 @@ class Item(BaseModel):
     profile_known: bool = True
     glass: Pane = "1"
     frame: Literal["1", "2", "3", "4", "5"] = "1"
-    casing: Literal["", "wood", "bronze", "stone"] = ""
-    room: Literal["", "terrace", "hall", "kitchen", "bedroom", "bathroom"] = ""
-    look: Literal["", "dark"] = ""                         # The interior around it, as on the pictures of the project.
-    stone: Literal["", "green", "black", "brown", "white"] = ""
+    room: Literal["", "hall", "kitchen", "bedroom", "bathroom"] = ""  # Drawn as for every client: the interior of the project is not copied.
     view: Literal["open", "closed"] = "open"  # The picture shows how it opens, unless the master wants it closed.
     pattern: bool = False                   # Bars that are not an even grid: a surcharge of the price list.
     guess: str = Field("", max_length=300)  # Why the price is an assumption: the price list has no exact row.
@@ -105,7 +102,7 @@ class Item(BaseModel):
     @classmethod
     def _room(cls, value):
         """The words of a sheet, also names of the people who live there, must not reach the drawing computer."""
-        return value if value in ("terrace", "hall", "kitchen", "bedroom", "bathroom") else ""
+        return value if value in ("hall", "kitchen", "bedroom", "bathroom") else ""
 
     @model_validator(mode="after")
     def _walls(self):
@@ -163,7 +160,7 @@ class Item(BaseModel):
 
     def plan(self) -> dict:
         """What the drawing of the parts needs, without Pydantic: the picture server has the standard library only."""
-        return self.model_dump(include={"kind", "walls", "base", "above", "glass", "frame", "casing", "room", "look", "stone", "count", "view"})
+        return self.model_dump(include={"kind", "walls", "base", "above", "glass", "frame", "room", "count", "view"})
 
 
 def problems(item: Item) -> list[str]:

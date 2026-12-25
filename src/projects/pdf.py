@@ -259,7 +259,7 @@ def build(target, title: str, place: str, date: str, items: list[Item], result: 
     doc.c.setFillColor(TAPE)
     doc.c.rect(M, doc.y - 4.6 * mm, 26 * mm, 1.6 * mm, stroke=0, fill=1)
     doc.y -= 11 * mm
-    doc.text("Чертежи с размерами, как это будет выглядеть, цена каждой перегородки и общая смета.", size=12, color=INK2)
+    doc.text("Чертежи с размерами, как это будет выглядеть, цена каждой перегородки и общая смета. Обстановка на картинках условная.", size=12, color=INK2)
     doc.y -= 5 * mm
     if cover:
         doc.picture(cover, M, doc.y, W - 2 * M, 118 * mm, cover=True, pixels=1800)

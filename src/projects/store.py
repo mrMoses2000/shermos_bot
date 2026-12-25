@@ -9,7 +9,7 @@ from src.config import settings
 from src.projects.spec import Item
 
 ACTIVE_HOURS = 12  # After that the chat of the master is an ordinary one again. The project stays.
-DRAWING = 3  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
+DRAWING = 4  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
 MAX_ATTEMPTS = 3
 
 
@@ -184,7 +184,7 @@ async def forget_rule(pool, rule_id: int) -> str | None:
 def picture_job(item: Item) -> dict:
     """Only geometry and colours go to the drawing computer: no names, places or marks of the project."""
     return {"details": {"place": "bathroom" if item.kind in ("shower", "screen") else "room", "plan": item.plan()},
-            "materials": {}, "exposure": 0.7 if item.look else 0.25}
+            "materials": {}}
 
 
 def picture_key(job: dict) -> str:

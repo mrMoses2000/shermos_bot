@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.engine.pricing_cache import PricingCache
+from src.projects import store
 from src.projects.estimate import price_item, price_project
 from src.projects.pdf import build as build_pdf
 from src.projects.spec import Item, Leaf, Tier, Wall, problems
@@ -115,7 +116,28 @@ def test_ordinary_orders_do_not_go_through_the_plan():
     order = {"shape": "Прямая", "place": "room", "partition_type": "sliding_2", "height": 2.5, "width_a": 2.0, "cols": 2, "rows": 1,
              "glass_type": "1", "frame_color": "1", "matting": "none"}
     drawn = build(order)
-    assert "look" not in drawn and drawn.get("kind") != "plan" and build({**order, "plan": None}) == drawn
+    assert drawn.get("kind") != "plan" and build({**order, "plan": None}) == drawn
+
+
+def test_pictures_of_a_project_have_our_interior_and_not_the_one_of_the_house():
+    """Projects read before 25 December 2026 still hold the walls, stone and casings of the house."""
+    leaf = {"width": 800, "opens": "swing_left", "panes": {"1-1": "3"}}
+    plain = item(leaf, kind="door", frame="4", room="hall")
+    house = Item.model_validate({**plain.model_dump(), "look": "dark", "stone": "green", "casing": "stone"})
+    assert store.picture_job(house) == store.picture_job(plain)
+    assert not {"look", "stone", "casing"} & set(store.picture_job(house)["details"]["plan"])
+    drawn = build(store.picture_job(house)["details"])
+    assert drawn["metal"] == "4" and {part["m"].partition(":")[0] for part in drawn["parts"]} == {"metal", "glass"}
+    assert item(leaf, room="terrace").room == ""
+
+
+@pytest.mark.parametrize("ways", [("slide_right", "fixed"), ("fixed", "slide_left")])
+def test_sliding_door_of_a_shower_runs_inside(ways):
+    leaves = [{"width": 600, "opens": way} for way in ways]
+    for kind, inside in (("shower", True), ("loft", False)):
+        plan = build(store.picture_job(item(*leaves, kind=kind))["details"])
+        depths = sorted({round(part["c"][1], 3) for part in plan["parts"] if part["m"].startswith("glass")}, key=abs)
+        assert depths[0] == 0 and (depths[1] > 0.03) is inside and (depths[1] < -0.03) is not inside
 
 
 def test_words_of_a_sheet_do_not_reach_the_drawing_computer():
@@ -193,10 +215,10 @@ def test_every_question_is_on_a_page(tmp_path):
     assert all(any(f"Вопрос {number}" in text and 0 < y < 985 for _, y, text in rows) for number in range(1, 9))
 
 
-def test_corrections_name_the_podium_and_the_casing():
+def test_corrections_name_the_podium():
     from src.projects.talk import difference
     before = item({"width": 800}, base=100)
-    assert difference(before, item({"width": 800}, base=150, casing="wood")) == ["под стеклом 100 мм → 150 мм", "поменялся наличник"]
+    assert difference(before, item({"width": 800}, base=150)) == ["под стеклом 100 мм → 150 мм"]
 
 
 def test_changes_name_only_what_changed():
@@ -322,6 +344,27 @@ def test_rail_under_a_ceiling_is_a_box_that_is_seen():
 
 def test_a_door_without_a_neighbour_runs_on_a_rail_in_front_of_the_wall():
     (begin, out), = _panes("slide_right")
-    assert begin == pytest.approx(0.55, abs=0.06) and out > 0.115  # The casing of the opening ends there.
+    assert begin == pytest.approx(0.55, abs=0.06) and out > 0.115  # In front of the wall.
     plan = build({"place": "bathroom", "plan": item({"width": 1000, "opens": "slide_right"}, kind="shower").plan()})
     assert next(-part["c"][1] for part in plan["parts"] if part["m"].startswith("glass")) == 0
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_closed_sliding_doors_at_a_shower_corner_do_not_cross(side):
+    fixed, left, right = {"width": 500}, {"width": 600, "opens": "slide_left"}, {"width": 600, "opens": "slide_right"}
+    front, beside = ([right, fixed], [fixed, left]) if side == "left" else ([fixed, left], [right, fixed])
+    for other in (beside, [{"width": 1100}]):
+        shower = Item(kind="shower", name="Угол", view="closed", walls=[
+            {"side": "front", "tiers": [{"height": 2000, "leaves": front}]}, {"side": side, "tiers": [{"height": 2000, "leaves": other}]}])
+        panes = [part for part in build(store.picture_job(shower)["details"])["parts"] if part["m"] == "metal" and part["s"][2] > 1.5]
+        away = [(part["c"][0] if side == "left" else 1.1 - part["c"][0], part["c"][1], part["yaw"] == 0) for part in panes]  # From the corner.
+        assert min(x for x, y, along in away if along and y > 0.02) - 0.01 >= 0.0159 + 0.042 * (other is beside)
+        if other is beside:
+            assert min(y for x, y, along in away if not along and x > 0.02) - 0.01 >= 0.0579
+
+
+def test_towel_bar_of_a_sliding_shower_door_does_not_reach_the_fixed_glass():
+    door = {"width": 500, "opens": "slide_right", "handle": "towel"}
+    plan = build(store.picture_job(item(door, {"width": 500}, kind="shower"))["details"])
+    bars = [part for part in plan["parts"] if part["k"] == "rod"]
+    assert bars and all(min(part["a"][1], part["b"][1]) > 0.03 for part in bars)

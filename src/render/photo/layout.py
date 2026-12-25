@@ -596,12 +596,14 @@ def _slid(leaves, outside: bool) -> dict[int, float]:
     return out
 
 
-def _rails(wall, leaves, z0, z1, outer, slid, free):
-    """The channel above the leaves and the guide on the floor. They are seen where a leaf is slid aside. ``free``: from the leaves to the ceiling."""
+def _rails(wall, leaves, z0, z1, outer, slid, behind, free):
+    """The channel above the leaves and the guide on the floor. They are seen where a leaf is slid aside. ``free``: from the leaves to the ceiling.
+    ``behind``: the leaves run behind the fixed ones."""
     tracks, u = _tracks(leaves), 0.0
     inside = [i for i, leaf in enumerate(leaves) if leaf["opens"].startswith("slide") and i not in outer]
     if inside:
         near, far = -0.020, max(tracks[i] for i in inside) * 0.042 + 0.020
+        near, far = (-far, -near) if behind else (near, far)
         for low, high in ((z1 - 0.012, z1), (z0, z0 + 0.007)):
             wall.box("metal", 0.0, sum(leaf["width"] for leaf in leaves) / 1000, low, high, (near + far) / 2, far - near)
     for i, leaf in enumerate(leaves):
@@ -641,11 +643,23 @@ def _plan_grip(wall, kind, u, z0, z1, way=1, n=0.0):
         _pull(wall, u, middle - 0.11, middle + 0.11, n, 0.007, 0.045)
     elif kind == "knob":
         _knob(wall, u, middle, n)
-    elif kind == "towel":  # A short level bar that starts at the free edge.
-        for side in (-1, 1):
+    elif kind == "towel":  # A short level bar that starts at the free edge. A door that runs behind a fixed pane has it only inside.
+        for side in (-1, 1) if n >= 0 else (-1,):
             wall.rod("metal", (u, n + side * 0.05, middle), (u - way * 0.24, n + side * 0.05, middle), 0.009)
             for at in (u - way * 0.02, u - way * 0.22):
                 wall.rod("metal", (at, n, middle), (at, n + side * 0.05, middle), 0.007)
+
+
+def _corner_cuts(plan: dict, side: str, index: int) -> tuple[float, float]:
+    """How much a sliding shower door is shorter at its ends: it stops before the glass or the door of the other wall."""
+    leaves = {wall["side"]: wall["tiers"][-1]["leaves"] for wall in plan["walls"]}
+    beside = {("front", 0): ("left", -1), ("front", 1): ("right", 0), ("left", 1): ("front", 0), ("right", 0): ("front", -1)}
+    cuts = [0.0, 0.0]
+    for end, at in ((0, 0), (1, len(leaves[side]) - 1)):
+        other, near = beside.get((side, end), ("", 0))
+        if index == at and other in leaves:
+            cuts[end] = 0.016 + _tracks(leaves[other])[near] * 0.042
+    return cuts[0], cuts[1]
 
 
 def build_plan(plan: dict, place: str = "room") -> dict:
@@ -674,7 +688,7 @@ def build_plan(plan: dict, place: str = "room") -> dict:
             z0, u = z1 - tier["height"] / 1000, 0.0
             outer = _outer(tier["leaves"]) if outside else set()
             slid, doors = (_slid(tier["leaves"], outside), _doors(tier["leaves"], 75 if left or right else 98)) if opened else ({}, {})
-            _rails(wall, tier["leaves"], z0, z1, outer, slid, top - z1 + (0.30 if above is None else max(0.015, above / 1000)))
+            _rails(wall, tier["leaves"], z0, z1, outer, slid, place == "bathroom", top - z1 + (0.30 if above is None else max(0.015, above / 1000)))
             reach = 0.17 if outer else reach
             for index, (leaf, track) in enumerate(zip(tier["leaves"], _tracks(tier["leaves"]))):
                 u0, u, opens = u, u + leaf["width"] / 1000, leaf["opens"]
@@ -685,18 +699,14 @@ def build_plan(plan: dict, place: str = "room") -> dict:
                     _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, plan["glass"])
                     _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
                 else:
-                    by, n = slid.get(index, 0) / 1000, RAIL if index in outer else track * 0.042
-                    _chain_leaf(wall, u0 + by, u + by, z0, z1, leaf, n, plan["glass"])
+                    # In a shower the sliding leaves run inside, behind the fixed ones.
+                    by, n = slid.get(index, 0) / 1000, RAIL if index in outer else track * (-0.042 if place == "bathroom" else 0.042)
+                    a0, a1 = _corner_cuts(plan, item["side"], index) if n < 0 else (0.0, 0.0)
+                    _chain_leaf(wall, u0 + by + a0, u + by - a1, z0, z1, _fit(leaf, u - u0 - a0 - a1, z1 - z0) if a0 or a1 else leaf, n, plan["glass"])
                     if leaf["handle"] != "none":
-                        grip = (u - 0.02 if opens == "slide_left" else u0 + 0.02) + by
+                        grip = (u - 0.02 - a1 if opens == "slide_left" else u0 + 0.02 + a0) + by
                         _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, n)
             z1 = z0
-    if plan.get("casing") and not (left or right or fins):
-        for x0, x1, z0, z1 in ((-0.10, 0.0, 0.0, top + 0.10), (a, a + 0.10, 0.0, top + 0.10), (0.0, a, top, top + 0.10)):
-            for side in (-1, 1):
-                Wall(parts, 0, 0, 0).box("casing:" + plan["casing"], x0, x1, z0, z1, side * 0.10, 0.030)
-            Wall(parts, 0, 0, 0).box("casing:" + plan["casing"], *(
-                (x0 + 0.085, x1) if x1 <= 0 else (x0, x1 - 0.085) if x0 >= a else (x0, x1)), z0, z1 if x1 <= 0 or x0 >= a else z0 + 0.015, 0, 0.20)
     screen = plan["kind"] == "screen"
     return {
         "parts": parts, "place": place, "system": "framed", "shape": "П-образная" if left and right else "Г-образная" if left or right else "Прямая",
@@ -707,7 +717,6 @@ def build_plan(plan: dict, place: str = "room") -> dict:
         "room": "fins" if fins else "screen" if screen else "closet" if front else plan.get("room") or place,
         **({"sections": _sections(plan["walls"][0]["tiers"][-1]["leaves"])} if front else {}),
         **({"reach": reach} if front or reach else {}),  # Leaves stand out of the opening, and a rail above it.
-        "look": plan.get("look") or "", "stone": plan.get("stone") or "",
         "hinge": "right" if [leaf["opens"] for leaf in plan["walls"][0]["tiers"][-1]["leaves"]] == ["swing_right"] else "",
         "glass": "1" if plan["glass"] in ("matte", "panel") else plan["glass"], "metal": plan["frame"],
     }
