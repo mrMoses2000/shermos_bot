@@ -1,4 +1,5 @@
 """The last step of a picture: agy or Codex repaints our frame. Invented partitions, no model and no Blender."""
+import calendar
 import json
 import os
 import runpy
@@ -186,8 +187,9 @@ def step(monkeypatch, tmp_path):
             for name in names:
                 (folder / name).write_bytes(b"picture")
         if what == "judge":
-            name = names[-1].removesuffix(".json")
-            (folder / f"{name}_out.png").write_bytes(name.encode())
+            turn = names[-1].removesuffix(".json")
+            name = turn.rstrip("0123456789")
+            (folder / f"{turn}_out.png").write_bytes(name.encode())
             (folder / names[-1]).write_text(json.dumps({"ok": finish.good[name]}))
 
     def painter(name, error=""):
@@ -240,7 +242,58 @@ def test_a_painter_that_got_too_little_time_does_not_rest(step, monkeypatch, tmp
     assert max(step._rests.values()) <= time.monotonic()
     monkeypatch.setattr(step, "ALL", 260)
     assert step.paint(JOB, new(tmp_path), "blender", 700) is None
-    assert step._rests["agy"] > time.monotonic() + 800
+    assert step._rests["agy"] > time.monotonic() + 800 and step._rests["codex"] > time.monotonic() + 800
+
+
+def test_a_painter_silent_for_its_whole_time_is_not_asked_twice(step, monkeypatch, tmp_path):
+    def silent(folder, words, seconds):
+        step.asked.append("codex")
+        raise step.Silent("no answer")
+
+    monkeypatch.setitem(step._BY_NAME, "codex", silent)
+    step._rests["agy"] = time.monotonic() + 1000
+    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked == ["codex"]
+    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked == ["codex"], "the next order does not wait for it"
+
+
+def test_the_last_painter_gets_a_second_try(step, monkeypatch, tmp_path):
+    """Two of five connections to OpenAI break off, and a handle lost in one picture is there in the next one."""
+    good = step._BY_NAME["codex"]
+
+    def once_broken(folder, words, seconds):
+        if step.asked.count("codex"):
+            return good(folder, words, seconds)
+        step.asked.append("codex")
+        raise step.Failed("error sending request: connection reset")
+
+    monkeypatch.setitem(step._BY_NAME, "codex", once_broken)
+    step.painter("agy", "RESOURCE_EXHAUSTED, resets in 2h")
+    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"codex" and step.asked == ["agy", "codex", "codex"]
+    assert step._rests["codex"] <= time.monotonic(), "it works, the next order asks it"
+    step.good["codex"] = False
+    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked[3:] == ["codex", "codex"], "twice and no more"
+    step.painter("codex", "error sending request: connection reset")
+    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked[5:] == ["codex", "codex"]
+    assert step._rests["codex"] > time.monotonic() + 800
+
+
+def test_owners_can_be_told_who_paints_now(step, tmp_path):
+    assert step.out() is None
+    step.painter("agy", "HTTP 429: You have exhausted your capacity on this model. Your quota will reset after 3h24m21s.")
+    step.paint(JOB, new(tmp_path), "blender", 700)
+    first, back, spare = step.out()
+    assert (first, spare) == ("agy", "codex")
+    assert calendar.timegm(time.strptime(back, "%Y-%m-%dT%H:%MZ")) - time.time() == pytest.approx(3 * 3600 + 24 * 60 + 51, abs=65)
+    step.painter("codex", "You've hit your usage limit.")
+    step.paint(JOB, new(tmp_path), "blender", 700)
+    assert step.out() == ("agy", back, "")
+    # The limit is back, and then something else goes wrong: that is no news about a limit.
+    step._rests.clear()
+    assert step.out() is None
+    step.painter("agy", "no picture")
+    step.painter("codex")
+    step.paint(JOB, new(tmp_path), "blender", 700)
+    assert step._rests["agy"] > time.monotonic() and step.out() is None
 
 
 def test_a_picture_with_wrong_sizes_goes_to_the_next_and_then_to_nobody(step, tmp_path):
@@ -452,6 +505,22 @@ def test_a_failed_frame_is_reported_as_before(worker, last_step, monkeypatch, pa
     assert worker["once"]()
     assert [(method, path, json.loads(body)) for method, path, body in worker["sent"]] == [
         ("POST", "order-1/2/fail", {"error": "no such sizes"})]
+
+
+@pytest.mark.parametrize("out, header", [
+    (lambda: ("agy", "2026-12-26T21:05Z", "codex"), {"X-Painter-Out": "agy;2026-12-26T21:05Z;codex"}),
+    (lambda: ("agy", "", ""), {"X-Painter-Out": "agy;;"}), (lambda: None, {}), (lambda: 1 / 0, {})])
+def test_the_site_hears_with_the_picture_whose_limit_is_spent(worker, last_step, out, header):
+    last_step.out, ask, heard = staticmethod(out), worker["call"], []
+
+    def call(method, path, body=None, content="", more=None):
+        heard.extend([more] if method == "PUT" else [])
+        return ask(method, path, body)
+
+    worker["call"] = call
+    assert worker["once"]()
+    worker["PAINTING"].shutdown()
+    assert heard == [header] and worker["sent"] == [("PUT", "order-1/2", b"photograph")]
 
 
 def test_a_picture_of_an_outdated_order_stops_nothing(worker, last_step):

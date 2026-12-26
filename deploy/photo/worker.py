@@ -30,9 +30,9 @@ TAKING = threading.Lock()
 WIDTH, SAMPLES = os.environ.get("WIDTH", "1080"), os.environ.get("SAMPLES", "32")
 
 
-def call(method, path, body=None, content="application/json"):
+def call(method, path, body=None, content="application/json", more=None):
     request = urllib.request.Request(SITE + "/api/photo-jobs/" + path, data=body, method=method, headers={
-        "Authorization": "Bearer " + TOKEN, "Content-Type": content, "User-Agent": "photo-worker"})
+        "Authorization": "Bearer " + TOKEN, "Content-Type": content, "User-Agent": "photo-worker", **(more or {})})
     with urllib.request.urlopen(request, timeout=60) as response:
         return response.read()
 
@@ -79,10 +79,18 @@ def finish(task, folder, picture, started):
         return picture
 
 
+def news():
+    """Goes to the site with a picture: whose limit is spent. The site tells the owners once."""
+    with contextlib.suppress(Exception):  # Never a reason to lose a picture.
+        out = sys.modules["finish"].out()  # Loaded only when the last step is on and has worked.
+        return {"X-Painter-Out": ";".join(out)} if out else {}
+    return {}
+
+
 def send(task, picture, started):
     place = f"{task['id']}/{task['attempt']}"
     try:
-        deliver("PUT", place, picture, "image/png")
+        deliver("PUT", place, picture, "image/png", news())
         print("done", place, round(time.monotonic() - started), "s", flush=True)
     except OSError as exc:
         failed(task, exc)

@@ -3,6 +3,9 @@
 Everything before it stays as it is. The frame of Blender is always there first, and whatever goes wrong here (no limit
 left, no answer in time, a part of the partition moved) the client simply gets that frame.
 
+Who paints changes by itself, as it does with the answers in src/llm/engine.py: the first one of PAINTERS does, while its
+limit is spent the same frame goes to the next one at once, and from the minute the limit is back the first one paints again.
+
 Environment, all optional:
     PAINTERS       who paints, in this order: "agy,codex", "agy", "codex". Empty: this step is off.
     AGY, CODEX     paths to the programs, both signed in under the user of this service.
@@ -32,6 +35,7 @@ _SPENT = re.compile(r"RESOURCE_EXHAUSTED|ResourceExhausted|quota (?:reached|exce
                     r"|hit your usage limit|usage[ _]limit[ _]reached", re.I)
 _RESETS = re.compile(r"resets? (?:in|after) ((?:\d+[dhms]\s*)+)", re.I)
 _rests = {}                  # Painter -> time.monotonic() until which it is not asked.
+_spent = {}                  # Painter whose limit is over -> when it returns, UTC, or "" when it did not say.
 
 GLASS = {"1": "clear colourless transparent glass",
          "2": "grey tinted transparent glass, everything seen through it has the grey tint of Image 1",
@@ -200,6 +204,25 @@ def _pause(words):
     return 30 + sum(int(n) * units[unit] for n, unit in re.findall(r"(\d+)([dhms])", found[1].lower())) if found else REST
 
 
+def out():
+    """For the owners: whose limit is spent, until when, and who paints instead. None while the first painter can work."""
+    awake = [name for name in PAINTERS if name in _BY_NAME and _rests.get(name, 0) <= time.monotonic()]
+    first = PAINTERS[0] if PAINTERS else ""
+    return None if first in awake or first not in _spent else (first, _spent[first], awake[0] if awake else "")
+
+
+def _leave_alone(name, said, again):
+    """After a failure: until its limit returns, for a while, or not at all when it is about to get a second try."""
+    pause = _pause(said)
+    if _SPENT.search(said):
+        _spent[name] = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(time.time() + pause)) if _RESETS.search(said) else ""
+    else:
+        _spent.pop(name, None)  # The limit is back, this is another trouble.
+        pause = 0 if again else pause
+    _rests[name] = time.monotonic() + pause
+    print("not painted", name, "rests", round(pause), "s:", said[-300:].replace("\n", " "), flush=True)
+
+
 def _blender(blender, folder, seconds, what, *names):
     """The check runs inside Blender. The last name is the file it writes at the very end."""
     done = subprocess.run([blender, "-b", "--factory-startup", "-P", str(HERE / "check.py"), "--", what, *(str(folder / name) for name in names)],
@@ -217,25 +240,29 @@ def paint(job, folder, blender, seconds):
         return None
     _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", "edges.json")
     words = request(job["details"])
-    for name in ready:
+    # The last one gets a second try: one connection breaks off and one picture loses a small handle, the next one is fine.
+    turns = [*ready, ready[-1]]
+    for turn, name in enumerate(turns):
         left, started = end - time.monotonic(), time.monotonic()
         if left < LEAST:
             break
-        given, own = min(ONE, left - 15), folder / name  # The painter sees the frame only, not the order and not what the check compares with.
+        if _rests.get(name, 0) > started:
+            continue
+        mine = f"{name}{turn}"
+        given, own = min(ONE, left - 15), folder / mine  # The painter sees the frame only, not the order and not what the check compares with.
         try:
             own.mkdir()
             shutil.copy(folder / _TAKES[name], own)
             answer = _BY_NAME[name](own, words, given)
         except (Failed, OSError) as exc:
-            # It is not to blame when the one before it left too little time.
-            pause = 0 if isinstance(exc, Silent) and given < ONE else _pause(str(exc))
-            _rests[name] = time.monotonic() + pause
-            print("not painted", name, "rests", round(pause), "s:", str(exc)[-300:].replace("\n", " "), flush=True)
+            # Silent for its whole time: no second try. With less than that it is not to blame, the one before it took the time.
+            again = given < ONE if isinstance(exc, Silent) else name in turns[turn + 1:] and end - time.monotonic() >= LEAST
+            _leave_alone(name, str(exc), again)
             continue
         took = round(time.monotonic() - started)
-        _blender(blender, folder, CHECK, "judge", "edges.json", "photo.png", f"{name}/{Path(answer).name}", f"{name}_out.png", f"{name}.json")
-        verdict = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+        _blender(blender, folder, CHECK, "judge", "edges.json", "photo.png", f"{mine}/{Path(answer).name}", f"{mine}_out.png", f"{mine}.json")
+        verdict = json.loads((folder / f"{mine}.json").read_text(encoding="utf-8"))
         print("painted" if verdict["ok"] else "refused", name, took, "s", json.dumps(verdict), flush=True)
         if verdict["ok"]:
-            return (folder / f"{name}_out.png").read_bytes()
+            return (folder / f"{mine}_out.png").read_bytes()
     return None

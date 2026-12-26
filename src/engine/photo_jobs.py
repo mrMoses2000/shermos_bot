@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from src.config import settings
 from src.db import postgres
+from src.llm.quota import clock
 from src.llm.translate import in_client_language
 from src.models import RenderPartitionAction
 from src.utils.logger import setup_logger
@@ -143,6 +147,31 @@ async def admit_delay(pool) -> int:
                     + " Клиента я предупредил. Проверьте компьютер, который рисует.",
                     channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{key}:{phone}")
     return len(rows)
+
+
+_PAINTERS = {"agy": "agy", "codex": "Codex"}
+_OUT = re.compile(r"(agy|codex);(\d{4}-\d\d-\d\dT\d\d:\d\dZ)?;(agy|codex)?")
+
+
+async def tell_owners_who_paints(pool, out: str) -> None:
+    """The limit of the painter is spent. Owners hear it once, as they do when the second model takes over the answers.
+
+    ``out`` comes from deploy/photo/finish.py: who is out, when it returns (UTC, may be empty), who paints instead (or nobody).
+    """
+    if not (found := _OUT.fullmatch(out)):
+        return
+    first, back, spare = found.groups()
+    text = f"Лимит картинок у {_PAINTERS[first]} закончился"
+    if back:
+        at = datetime.fromisoformat(back.replace("Z", "+00:00")).astimezone(ZoneInfo(settings.timezone))
+        text += f", он обновится {clock(at)}"
+    text += (f". Пока фотографии из кадров делает запасная программа, {_PAINTERS[spare]}. На основную вернусь сам." if spare else
+             ". Заменить её сейчас некому, поэтому клиенты пока получают обычные картинки. Как только лимит вернётся, фотографии "
+             "начнутся сами.")
+    once = f"painter_out:{first}:{(back or f'{datetime.now(UTC):%Y-%m-%d}')[:13]}:{spare or 'nobody'}"
+    for phone in settings.manager_whatsapp_numbers_list:
+        await postgres.insert_outbound_event(
+            pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{once}:{phone}")
 
 
 async def send_loop(pool, sender) -> None:

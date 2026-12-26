@@ -12,6 +12,9 @@ from src.api.deps import get_pool
 from src.config import settings
 from src.engine import photo_jobs
 from src.projects import store
+from src.utils.logger import setup_logger
+
+logger = setup_logger(__name__)
 
 MAX_BYTES = 12_000_000
 PLAN = "plan-"  # Partitions of a design project. A client who waits for a picture always goes first.
@@ -72,6 +75,11 @@ async def complete(request_id: str, attempt: int, request: Request, pool=Depends
     if not await (store.picture_done(pool, key, attempt, str(path)) if key else
                   photo_jobs.complete(pool, request_id, attempt, str(path))):
         raise HTTPException(409)
+    if out := request.headers.get("x-painter-out"):
+        try:
+            await photo_jobs.tell_owners_who_paints(pool, out)
+        except Exception as exc:  # The picture is stored, that is what counts.
+            logger.warning("painter_news_failed", extra={"error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     return {"ok": True}
 
 

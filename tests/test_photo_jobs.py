@@ -131,3 +131,29 @@ async def test_bathroom_orders_see_bathroom_works_only(shop):
     for bathroom, expected in ((True, {"душ раздвижной"}), (False, {"кухня", "старая"})):
         works = await postgres.pick_random_gallery_works(shop.pool, "sliding_2", bathroom=bathroom)
         assert {work["title"] for work in works} == expected
+
+
+async def test_owners_hear_once_that_the_other_painter_took_over(shop, monkeypatch):
+    monkeypatch.setattr(photo_jobs, "settings", SimpleNamespace(
+        waha_send_images=True, timezone="Asia/Bishkek", manager_whatsapp_numbers_list=["996700000001", "996700000002"]))
+
+    async def deliver(name, out):
+        await shop.order(name)
+        await shop.http.post("/api/photo-jobs/claim")
+        answer = await shop.http.put(f"/api/photo-jobs/{name}/1", content=picture(), headers={"X-Painter-Out": out} if out else {})
+        assert answer.status_code == 200
+        return [row["reply_text"] for row in await shop.pool.fetch(
+            "SELECT reply_text FROM outbound_events WHERE idempotency_key LIKE 'painter_out:%' ORDER BY id")]
+
+    assert await deliver("one", "") == []
+    assert await deliver("two", "agy; DROP TABLE orders;codex") == [], "only what our own program says"
+    told = await deliver("three", "agy;2026-12-26T21:05Z;codex")
+    assert len(told) == 2 and "Лимит картинок у agy закончился" in told[0] and "03:05" in told[0] and "Codex" in told[0]
+    assert await deliver("four", "agy;2026-12-26T21:05Z;codex") == told
+    told = await deliver("five", "agy;2026-12-26T21:05Z;")
+    assert len(told) == 4 and "обычные картинки" in told[-1]
+    assert await deliver("six", "agy;2026-12-26T21:05Z;codex") == told
+    # Trouble with the message is no trouble for the picture.
+    monkeypatch.setattr(photo_jobs, "tell_owners_who_paints", AsyncMock(side_effect=RuntimeError("any")))
+    assert await deliver("seven", "agy;;codex") == told
+    assert await shop.pool.fetchval("SELECT count(*) FROM photo_jobs WHERE status='ready'") == 7
