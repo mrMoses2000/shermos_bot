@@ -49,12 +49,13 @@ async def claim(pool) -> dict | None:
             WHERE attempts < last_attempt AND created_at > now() - interval '1 day'
               AND (status='pending' OR (status='rendering' AND updated_at < now() - interval '15 minutes'))
             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING request_id, attempts
+        RETURNING request_id, attempts, extract(epoch FROM now() - created_at)::int AS waited
     """)
     if not row:
         return None
     order = await postgres.get_order(pool, row["request_id"])
-    return {"id": row["request_id"], "attempt": row["attempts"], "job": job_payload(order)}
+    # The computer that draws leaves out its last step when the client has waited for long.
+    return {"id": row["request_id"], "attempt": row["attempts"], "waited": row["waited"], "job": job_payload(order)}
 
 
 async def is_current(pool, request_id: str, attempt: int) -> bool:

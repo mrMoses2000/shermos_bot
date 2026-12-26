@@ -1,0 +1,231 @@
+"""The last step of a picture: agy or Codex turns our finished frame into a photograph of the same place.
+
+Everything before it stays as it is. The frame of Blender is always there first, and whatever goes wrong here (no limit
+left, no answer in time, a part of the partition moved) the client simply gets that frame.
+
+Environment, all optional:
+    PAINTERS       who paints, in this order: "agy,codex", "agy", "codex". Empty: this step is off.
+    AGY, CODEX     paths to the programs, both signed in under the user of this service.
+    AGY_MODEL, CODEX_MODEL
+Standard library only. It needs scene.py, layout.py and check.py beside it.
+"""
+import contextlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+PAINTERS = [name.strip() for name in os.environ.get("PAINTERS", "").split(",") if name.strip()]
+AGY, AGY_MODEL = os.environ.get("AGY", "agy"), os.environ.get("AGY_MODEL", "gemini-helium-low")
+CODEX, CODEX_MODEL = os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL", "gpt-6.2-sol")
+HERE = Path(__file__).resolve().parent
+ONE, ALL = 150, 260          # Seconds for one painter and for the whole step: a client is waiting.
+CHECK = 90                   # The check takes about ten seconds, more while Blender draws the next frame beside it.
+LEAST = 60                   # With less time left the next painter is not even asked.
+REST = 900                   # After a failure a painter is left alone for a while, so that not every order waits for nothing.
+_SPENT = re.compile(r"RESOURCE_EXHAUSTED|ResourceExhausted|quota (?:reached|exceeded)|exhausted your (?:capacity|quota)"
+                    r"|hit your usage limit|usage[ _]limit[ _]reached", re.I)
+_RESETS = re.compile(r"resets? (?:in|after) ((?:\d+[dhms]\s*)+)", re.I)
+_rests = {}                  # Painter -> time.monotonic() until which it is not asked.
+
+GLASS = {"1": "clear colourless transparent glass",
+         "2": "grey tinted transparent glass, everything seen through it has the grey tint of Image 1",
+         "3": "bronze tinted transparent glass, everything seen through it is as brown as in Image 1, unlike what is seen past it",
+         "4": "fluted reeded glass with dense narrow straight vertical ribs in every pane, as strong and as private as in Image 1: "
+              "behind it only soft blurred bands of colour, no recognisable furniture"}
+METAL = {"1": "matte black", "2": "white", "3": "pale silver aluminium", "4": "warm orange-brown bronze", "5": "warm yellow gold"}
+FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing can be made out behind it. ",
+         "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
+                            "stripe is equally clear in every pane and keeps its height, thickness and place. "}
+
+
+class Failed(Exception):
+    pass
+
+
+class Silent(Failed):
+    """No answer in the given time."""
+
+
+def request(details):
+    """The words for the painter. Only our own words: nothing that a client wrote gets in here."""
+    kind, home = str(details.get("partition_type") or "fixed"), details.get("place")
+    room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
+    door = ""
+    if kind == "swing":
+        door = " The hinged door stands open at the same angle and on the same side, its handle keeps its shape and its place."
+    elif kind.startswith("sliding"):
+        door = " The sliding leaves stay exactly where they are, none is opened or closed."
+    return "\n".join([
+        "Use case: sketch-to-render, precise edit of Image 1",
+        "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light",
+        f"Primary request: turn Image 1, a {room}, into a photorealistic interior photograph of exactly the same scene from the same spot",
+        "Style/medium: photorealistic, real interior photography, natural material grain, fabric weave, soft contact shadows",
+        "Lighting/mood: the light of Image 1: even, soft, overcast daylight and the lamps that are already lit; no direct sun, "
+        "no sun patches, no shadows of leaves or window frames on walls and floor",
+        "Materials/textures: every wall, floor, ceiling and piece of furniture keeps its own material, colour and pattern from Image 1, "
+        "only with real texture; the same floor boards or tiles, the same marble veins",
+        f"Subject: the made-to-measure glass partition. Glass: {GLASS.get(str(details.get('glass_type') or '1'), 'the same glass')}. "
+        f"{FROST.get(details.get('matting'), '')}Metal: {METAL.get(str(details.get('frame_color') or '1'), 'the same colour')}, "
+        f"the very shade and saturation of Image 1, not greyer, not darker, flat plain profiles.{door} "
+        "No hinge, lock, keyhole, clamp or screw is added where Image 1 has none. Reflections in the glass are faint and show only what stands in this room. "
+        "Seen through the glass is only what Image 1 shows there: what is blurred or unclear stays unclear, never guess a window, a wall, "
+        "furniture or appliances behind it",
+        "Constraints: change only how real the picture looks; keep layout, proportions, perspective, camera, framing and picture format "
+        "of Image 1; every metal profile, glass edge, joint, hinge, handle and rail keeps its exact position, length, thickness and "
+        "colour; the same number of glass panes and bars; walls, floor, ceiling and furniture stay in place",
+        "Avoid: added or removed profiles, bars, handles, doors, windows, trees, lamps, furniture or decoration; cropping, zoom, shift; "
+        "people; text; watermark"])
+
+
+def run(command, folder, seconds, words=None):
+    """Start a program and stop it with everything it started when the time is over. It never sees the key of the site."""
+    env = {name: value for name, value in os.environ.items() if name not in ("PHOTO_WORKER_TOKEN", "SITE")}
+    # The answer goes to a file: a child that outlives the program could hold a pipe open for ever.
+    with open(folder / "said.txt", "w+b") as said:
+        process = subprocess.Popen(command, cwd=folder, env=env, start_new_session=True, stdout=said, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.PIPE if words else subprocess.DEVNULL)
+        try:
+            process.communicate(words and words.encode(), timeout=seconds)
+        except subprocess.TimeoutExpired:
+            raise Silent(f"no answer in {round(seconds)} s") from None
+        finally:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        said.seek(0)
+        return said.read().decode("utf-8", "replace")
+
+
+# It may only read the picture in its own folder and draw, as in src/llm/executor.py.
+_AGY = json.dumps({"permissions": {"deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]}})
+
+
+def agy(folder, words, seconds):
+    """agy keeps its pictures in its own folder, so the picture gets a name nobody else has. It knows no 5:4, only 4:3."""
+    name, home = "shermos_" + uuid.uuid4().hex, Path.home() / ".gemini/antigravity-cli"
+    try:
+        return _agy(folder, words, seconds, name, home)
+    finally:
+        _tidy(home, name)
+
+
+def _tidy(home, name):
+    """Two talks of about a megabyte stay behind every picture. Only those go away that speak of our own unique name."""
+    for talk in (home / "brain").glob("*"):
+        with contextlib.suppress(OSError):  # Another painter may be tidying up beside us.
+            if time.time() - talk.stat().st_mtime < 3600 and any(
+                    name.encode() in one.read_bytes() for one in talk.rglob("*") if one.is_file() and one.stat().st_size < 5_000_000):
+                shutil.rmtree(talk, ignore_errors=True)
+                for one in (home / "conversations").glob(talk.name + ".db*"):
+                    one.unlink()
+
+
+def _agy(folder, words, seconds, name, home):
+    said = run([AGY, "--model", AGY_MODEL, "--mode", "accept-edits", "--settings", _AGY, "--print-timeout", f"{round(seconds)}s", "-p",
+                f'Call the generate_image tool exactly once (through the image-generator subagent if you do not have it yourself) '
+                f'with ImageName "{name}" and AspectRatio "4:3". Pass this file as the reference image of the tool: {folder / "wide.png"}. '
+                "Pass the prompt below word for word, do not shorten or improve it. Run no commands, open no files, make no other pictures. "
+                "Then answer with the path of the saved file only, or with the exact error text if the tool failed.\n\nPROMPT:\n" + words],
+               folder, seconds + 5)
+    made = [path for path in (home / "brain").glob(f"*/{name}*")
+            if path.suffix in (".png", ".jpg", ".jpeg")]
+    if not made:
+        raise Failed(said.strip()[-600:] or "no picture")
+    return shutil.move(made[0], folder / ("agy" + made[0].suffix))
+
+
+# It gets the frame and nothing to act with, see src/llm/codex.py. Only drawing stays on.
+_QUIET = ["web_search=disabled", "project_doc_max_bytes=0", "agents.enabled=false", "skills.bundled.enabled=false",
+          "model_reasoning_effort=low", *(f"features.{name}=false" for name in (
+              "shell_tool", "unified_exec", "view_image", "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
+              "in_app_browser", "computer_use", "multi_agent", "hooks", "tool_suggest", "goals", "sleep_tool",
+              "workspace_dependencies", "shell_snapshot", "skill_mcp_dependency_install"))]
+
+
+def codex(folder, words, seconds):
+    """Codex draws with gpt-image-2, there is no other model and no setting. It takes our 5:4 frame as it is."""
+    try:
+        return _codex(folder, words, seconds)
+    finally:  # Also when it was stopped: the picture may have been drawn by then.
+        with contextlib.suppress(OSError):
+            home = _drawn((folder / "said.txt").read_text(encoding="utf-8", errors="replace"))
+            if home:
+                shutil.rmtree(home, ignore_errors=True)
+
+
+def _codex(folder, words, seconds):
+    said = run([CODEX, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+                "--sandbox", "read-only", "--model", CODEX_MODEL, *(word for one in _QUIET for word in ("-c", one)), "-"],
+               folder, seconds,
+               f"Call the image_gen tool exactly once with referenced_image_paths {json.dumps([str(folder / 'photo.png')])} and with the "
+               "prompt below word for word: do not shorten, extend or improve it. Do nothing else: no other tools, no second picture, no "
+               "check of the result. Then answer with one word: done, or with the exact error text of the tool.\n\nPROMPT:\n" + words)
+    home = _drawn(said)
+    made = sorted(home.glob("*.png")) if home else []
+    if not made:
+        raise Failed(said.strip()[-600:] or "no picture")
+    return shutil.move(made[-1], folder / "codex.png")
+
+
+def _drawn(said):
+    """Codex keeps the pictures of every talk in a folder with the number of the talk."""
+    talk = re.search(r'"thread_id":\s*"([0-9a-f-]{20,})"', said)
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "generated_images" / talk[1] if talk else None
+
+
+_BY_NAME = {"agy": agy, "codex": codex}
+_TAKES = {"agy": "wide.png", "codex": "photo.png"}
+
+
+def _pause(words):
+    """How long to leave a painter alone after such an answer."""
+    found = _SPENT.search(words) and _RESETS.search(words)
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return 30 + sum(int(n) * units[unit] for n, unit in re.findall(r"(\d+)([dhms])", found[1].lower())) if found else REST
+
+
+def _blender(blender, folder, seconds, what, *names):
+    """The check runs inside Blender. The last name is the file it writes at the very end."""
+    done = subprocess.run([blender, "-b", "--factory-startup", "-P", str(HERE / "check.py"), "--", what, *(str(folder / name) for name in names)],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds, cwd=folder,
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(folder)})
+    if not (folder / names[-1]).is_file():
+        raise Failed(done.stdout.decode("utf-8", "replace")[-600:])
+
+
+def paint(job, folder, blender, seconds):
+    """The photograph as bytes, or None: then the frame of Blender goes out. ``folder`` holds job.json and photo.png."""
+    folder, end = Path(folder), time.monotonic() + min(ALL, seconds)
+    ready = [name for name in PAINTERS if name in _BY_NAME and _rests.get(name, 0) <= time.monotonic()]
+    if not ready or end - time.monotonic() < LEAST:
+        return None
+    _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", "edges.json")
+    words = request(job["details"])
+    for name in ready:
+        left, started = end - time.monotonic(), time.monotonic()
+        if left < LEAST:
+            break
+        given, own = min(ONE, left - 15), folder / name  # The painter sees the frame only, not the order and not what the check compares with.
+        try:
+            own.mkdir()
+            shutil.copy(folder / _TAKES[name], own)
+            answer = _BY_NAME[name](own, words, given)
+        except (Failed, OSError) as exc:
+            # It is not to blame when the one before it left too little time.
+            pause = 0 if isinstance(exc, Silent) and given < ONE else _pause(str(exc))
+            _rests[name] = time.monotonic() + pause
+            print("not painted", name, "rests", round(pause), "s:", str(exc)[-300:].replace("\n", " "), flush=True)
+            continue
+        took = round(time.monotonic() - started)
+        _blender(blender, folder, CHECK, "judge", "edges.json", "photo.png", f"{name}/{Path(answer).name}", f"{name}_out.png", f"{name}.json")
+        verdict = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+        print("painted" if verdict["ok"] else "refused", name, took, "s", json.dumps(verdict), flush=True)
+        if verdict["ok"]:
+            return (folder / f"{name}_out.png").read_bytes()
+    return None

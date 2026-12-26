@@ -51,7 +51,7 @@ async def test_picture_reaches_the_order_and_the_client_once(shop):
     assert (await shop.http.post("/api/photo-jobs/claim")).status_code == 204
     await shop.order("one")
     task = (await shop.http.post("/api/photo-jobs/claim")).json()
-    assert task["id"] == "one" and task["job"]["details"]["place"] == "bathroom"
+    assert task["id"] == "one" and task["job"]["details"]["place"] == "bathroom" and 0 <= task["waited"] < 60
     assert "Айгерим" not in str(task) and str(CHAT) not in str(task)
     assert (await shop.http.post("/api/photo-jobs/claim")).status_code == 204
 

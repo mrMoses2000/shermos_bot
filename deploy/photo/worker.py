@@ -1,21 +1,32 @@
 """Runs on the computer with Blender. Takes orders from the site over HTTPS and returns pictures.
 
 Environment: SITE (https://…), PHOTO_WORKER_TOKEN, BLENDER (path to the program). Standard library only.
+PAINTERS turns on the last step, a photograph made from the finished frame, see finish.py. Without it nothing changes.
 """
+import contextlib
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SITE = os.environ["SITE"].rstrip("/")
 TOKEN = os.environ["PHOTO_WORKER_TOKEN"]
 BLENDER = os.environ["BLENDER"]
 SCENE = Path(__file__).resolve().parent / "scene.py"
+IN_ALL = 780  # Seconds from the order to its photograph: after 15 minutes the client is told that the picture is late.
+AT_ONCE = 2  # So many pictures are painted beside each other.
+PAINTING = ThreadPoolExecutor(AT_ONCE)  # Stands idle unless PAINTERS is set.
+WAITING = {}  # Finished frames whose photograph is being painted. None: the picture is on its way to the site.
+TAKING = threading.Lock()
 WIDTH, SAMPLES = os.environ.get("WIDTH", "1080"), os.environ.get("SAMPLES", "32")
 
 
@@ -50,25 +61,108 @@ def render(job, folder, seconds):
     return target.read_bytes()
 
 
+def photographed(task):
+    """Does this frame become a photograph? Partitions of a design project stay as they are: nobody waits for them, there are
+    dozens in one project and they would spend the limit of the pictures for clients.
+    """
+    return bool(os.environ.get("PAINTERS", "").strip()) and not str(task["id"]).startswith("plan-")
+
+
+def finish(task, folder, picture, started):
+    """The same picture as a photograph. Whatever goes wrong, the picture of Blender goes out, and on time."""
+    try:
+        import finish as last_step
+
+        return last_step.paint(task["job"], folder, BLENDER, IN_ALL - (time.monotonic() - started)) or picture
+    except Exception as exc:  # noqa: BLE001 - a finished picture must not get lost because of an extra.
+        print("not painted", type(exc).__name__, str(exc)[-300:], flush=True)
+        return picture
+
+
+def send(task, picture, started):
+    place = f"{task['id']}/{task['attempt']}"
+    try:
+        deliver("PUT", place, picture, "image/png")
+        print("done", place, round(time.monotonic() - started), "s", flush=True)
+    except OSError as exc:
+        failed(task, exc)
+
+
+def failed(task, exc):
+    place = f"{task['id']}/{task['attempt']}"
+    print("failed", place, str(exc)[-400:], flush=True)
+    deliver("POST", place + "/fail", json.dumps({"error": str(exc)[-1500:]}).encode())
+
+
+def taken(place):
+    """The frame, for the one who sends the picture: either the thread below or the end of the service, never both."""
+    with TAKING:
+        frame, WAITING[place] = WAITING.get(place), None
+    return frame
+
+
+def photograph(place, task, folder, picture, started):
+    """Runs beside the next frame: a painter works far away and must not keep Blender and the next client waiting."""
+    try:
+        picture = finish(task, folder, picture, started)
+        if taken(place):
+            send(task, picture, started)
+    except Exception as exc:  # noqa: BLE001 - nobody else would see it. An outdated picture ends here too, with 409.
+        print("site", type(exc).__name__, getattr(exc, "code", ""), flush=True)
+    finally:
+        WAITING.pop(place, None)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def leave(*_):
+    """The service is stopped: frames that still wait for their photograph go out as they are, or their clients would wait
+    until the site gives the order out again.
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for place in list(WAITING):
+        frame = taken(place)
+        if frame:
+            picture, folder = frame
+            with contextlib.suppress(OSError):
+                deliver("PUT", place, picture, "image/png", tries=3, pause=3)
+                print("done", place, "without its photograph, the service stops", flush=True)
+            shutil.rmtree(folder, ignore_errors=True)
+            WAITING.pop(place, None)
+    end = time.monotonic() + 30
+    while WAITING and time.monotonic() < end:
+        time.sleep(0.1)
+    os._exit(0)
+
+
 def once():
     answer = call("POST", "claim", b"")
     if not answer:
         return False
-    task = json.loads(answer)
-    place, started = f"{task['id']}/{task['attempt']}", time.monotonic()
+    task, folder, later = json.loads(answer), None, False
+    started = time.monotonic() - task.get("waited", 0)
     try:
-        with tempfile.TemporaryDirectory(prefix="photo-") as folder:
-            picture = render(task["job"], folder, task.get("seconds", 600))
-        deliver("PUT", place, picture, "image/png")
-        print("done", place, round(time.monotonic() - started), "s", flush=True)
+        folder = tempfile.mkdtemp(prefix="photo-")
+        picture = render(task["job"], folder, task.get("seconds", 600))
+        later = photographed(task) and len(WAITING) < AT_ONCE  # Nobody stands in line for a painter.
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        print("failed", place, str(exc)[-400:], flush=True)
-        deliver("POST", place + "/fail", json.dumps({"error": str(exc)[-1500:]}).encode())
+        failed(task, exc)
+        return True
+    finally:
+        if folder and not later:
+            shutil.rmtree(folder, ignore_errors=True)
+    if later:
+        place = f"{task['id']}/{task['attempt']}"
+        WAITING[place] = picture, folder
+        PAINTING.submit(photograph, place, task, folder, picture, started)
+    else:
+        send(task, picture, started)
     return True
 
 
 def main():
     pause = 10
+    if os.environ.get("PAINTERS", "").strip():
+        signal.signal(signal.SIGTERM, leave)
     while True:
         try:
             pause = 0 if once() else 10
@@ -79,4 +173,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(once() and 0 if "--once" in sys.argv else main())
+    if "--once" not in sys.argv:
+        main()
+    once()
+    PAINTING.shutdown()
