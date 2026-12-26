@@ -19,11 +19,12 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 
-PAINTERS = [name.strip() for name in os.environ.get("PAINTERS", "").split(",") if name.strip()]
+PAINTERS = [name for name in map(str.strip, os.environ.get("PAINTERS", "").split(",")) if name in ("agy", "codex")]
 AGY, AGY_MODEL = os.environ.get("AGY", "agy"), os.environ.get("AGY_MODEL", "gemini-helium-low")
 CODEX, CODEX_MODEL = os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL", "gpt-6.2-sol")
 HERE = Path(__file__).resolve().parent
@@ -31,11 +32,15 @@ ONE, ALL = 150, 260          # Seconds for one painter and for the whole step: a
 CHECK = 90                   # The check takes about ten seconds, more while Blender draws the next frame beside it.
 LEAST = 60                   # With less time left the next painter is not even asked.
 REST = 900                   # After a failure a painter is left alone for a while, so that not every order waits for nothing.
+LOST = 3                     # So many such rests in a row are no stumble any more: it may have lost its sign-in.
 _SPENT = re.compile(r"RESOURCE_EXHAUSTED|ResourceExhausted|quota (?:reached|exceeded)|exhausted your (?:capacity|quota)"
                     r"|hit your usage limit|usage[ _]limit[ _]reached", re.I)
 _RESETS = re.compile(r"resets? (?:in|after) ((?:\d+[dhms]\s*)+)", re.I)
+_AT = re.compile(r"try again at (?:([A-Z][a-z]{2} \d+)[a-z]{2}, (\d{4}) )?(\d+:\d\d [AP]M)", re.I)  # Codex, by the clock of this computer.
 _rests = {}                  # Painter -> time.monotonic() until which it is not asked.
-_spent = {}                  # Painter whose limit is over -> when it returns, UTC, or "" when it did not say.
+_spent = {}                  # Painter whose limit is over -> mark of this outage, and when it ends ("" if it did not say). Both UTC.
+_stumbles = {}               # Painter that fails for another reason -> how many rests in a row.
+_LOCK = threading.Lock()     # Two pictures are painted beside each other.
 
 GLASS = {"1": "clear colourless transparent glass",
          "2": "grey tinted transparent glass, everything seen through it has the grey tint of Image 1",
@@ -141,6 +146,7 @@ def _tidy(home, name):
 
 
 def _agy(folder, words, seconds, name, home):
+    started = time.monotonic()
     said = run([AGY, "--model", AGY_MODEL, "--mode", "accept-edits", "--settings", _AGY, "--print-timeout", f"{round(seconds)}s", "-p",
                 f'Call the generate_image tool exactly once (through the image-generator subagent if you do not have it yourself) '
                 f'with ImageName "{name}" and AspectRatio "4:3". Pass this file as the reference image of the tool: {folder / "wide.png"}. '
@@ -150,7 +156,8 @@ def _agy(folder, words, seconds, name, home):
     made = [path for path in (home / "brain").glob(f"*/{name}*")
             if path.suffix in (".png", ".jpg", ".jpeg")]
     if not made:
-        raise Failed(said.strip()[-600:] or "no picture")
+        # It stops by itself when its time is over, five seconds before we would do it.
+        raise (Silent if time.monotonic() - started >= seconds - 1 and not _SPENT.search(said) else Failed)(said.strip()[-600:] or "no picture")
     return shutil.move(made[0], folder / ("agy" + made[0].suffix))
 
 
@@ -197,30 +204,72 @@ _BY_NAME = {"agy": agy, "codex": codex}
 _TAKES = {"agy": "wide.png", "codex": "photo.png"}
 
 
-def _pause(words):
-    """How long to leave a painter alone after such an answer."""
-    found = _SPENT.search(words) and _RESETS.search(words)
-    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-    return 30 + sum(int(n) * units[unit] for n, unit in re.findall(r"(\d+)([dhms])", found[1].lower())) if found else REST
+def _returns(said):
+    """In how many seconds the limit is back, by the words of the program. None: it did not say."""
+    if found := _RESETS.search(said):
+        units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        return sum(int(n) * units[unit] for n, unit in re.findall(r"(\d+)([dhms])", found[1].lower()))
+    if found := _AT.search(said):
+        day, year, clock = found.groups()
+        with contextlib.suppress(ValueError, OverflowError):
+            at = time.strptime(f"{day} {year} {clock}" if day else f"{time.strftime('%b %d %Y')} {clock}", "%b %d %Y %I:%M %p")
+            left = time.mktime(at[:8] + (-1,)) - time.time()
+            return left if left > 0 else None
+    return None
 
 
-def out():
-    """For the owners: whose limit is spent, until when, and who paints instead. None while the first painter can work."""
-    awake = [name for name in PAINTERS if name in _BY_NAME and _rests.get(name, 0) <= time.monotonic()]
-    first = PAINTERS[0] if PAINTERS else ""
-    return None if first in awake or first not in _spent else (first, _spent[first], awake[0] if awake else "")
+def _utc(seconds=0.0):
+    return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(time.time() + seconds))
 
 
-def _leave_alone(name, said, again):
-    """After a failure: until its limit returns, for a while, or not at all when it is about to get a second try."""
-    pause = _pause(said)
-    if _SPENT.search(said):
-        _spent[name] = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(time.time() + pause)) if _RESETS.search(said) else ""
-    else:
-        _spent.pop(name, None)  # The limit is back, this is another trouble.
-        pause = 0 if again else pause
-    _rests[name] = time.monotonic() + pause
+def _failed(name, said, again):
+    """How long to leave a painter alone: until its limit returns, for a while, or not at all when it gets a second try."""
+    now, limit, left = time.monotonic(), _SPENT.search(said), _returns(said)
+    with _LOCK:
+        mark, back = _spent.get(name, ("", ""))
+        rest = _rests.get(name, 0) - now
+        if rest > 0 and (not limit or mark and left is None):
+            pause = rest  # The picture beside this one was faster and has learnt as much or more.
+        elif limit:
+            pause = REST if left is None else left + 30
+            ended = back and rest <= 0  # It has passed the end that was named, so this is a new outage.
+            back = "" if left is None else _utc(pause)
+            _spent[name] = (mark if mark and not ended else back or _utc()), back
+            _stumbles.pop(name, None)
+        else:
+            pause = 0 if again else REST
+            _stumbles[name] = _stumbles.get(name, 0) + bool(pause)
+            if back or name != PAINTERS[0]:
+                _spent.pop(name, None)  # The limit is back, this is another trouble. Without a named end nobody knows.
+        _rests[name] = now + pause
     print("not painted", name, "rests", round(pause), "s:", said[-300:].replace("\n", " "), flush=True)
+
+
+def _works(name):
+    with _LOCK:
+        _stumbles.pop(name, None)
+        if _rests.get(name, 0) <= time.monotonic():  # Otherwise the picture beside this one has just met a limit.
+            _spent.pop(name, None)
+
+
+def _is_out(name):
+    """It rests, and not because of a stumble."""
+    return _rests.get(name, 0) > time.monotonic() and (name in _spent or _stumbles.get(name, 0) >= LOST)
+
+
+def news(painted_by=None):
+    """What the owners should know after this picture, or "". "agy;back;mark;codex": the limit of agy, the first painter, is
+    spent, and Codex has painted this very picture. Without a last name nobody can. The mark stays the same for the whole
+    outage. A spare that only stumbled is no news.
+    """
+    first = PAINTERS[0] if PAINTERS else ""
+    with _LOCK:
+        if first not in _spent or painted_by == first or not _is_out(first):
+            return ""
+        if not painted_by and not all(map(_is_out, PAINTERS[1:])):
+            return ""
+        mark, back = _spent[first]
+    return f"{first};{back};{mark};{painted_by or ''}"
 
 
 def _blender(blender, folder, seconds, what, *names):
@@ -233,11 +282,13 @@ def _blender(blender, folder, seconds, what, *names):
 
 
 def paint(job, folder, blender, seconds):
-    """The photograph as bytes, or None: then the frame of Blender goes out. ``folder`` holds job.json and photo.png."""
+    """The photograph as bytes and news for the owners. None instead of the photograph: then the frame of Blender goes out.
+    ``folder`` holds job.json and photo.png.
+    """
     folder, end = Path(folder), time.monotonic() + min(ALL, seconds)
-    ready = [name for name in PAINTERS if name in _BY_NAME and _rests.get(name, 0) <= time.monotonic()]
+    ready = [name for name in PAINTERS if _rests.get(name, 0) <= time.monotonic()]
     if not ready or end - time.monotonic() < LEAST:
-        return None
+        return None, news()
     _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", "edges.json")
     words = request(job["details"])
     # The last one gets a second try: one connection breaks off and one picture loses a small handle, the next one is fine.
@@ -256,13 +307,13 @@ def paint(job, folder, blender, seconds):
             answer = _BY_NAME[name](own, words, given)
         except (Failed, OSError) as exc:
             # Silent for its whole time: no second try. With less than that it is not to blame, the one before it took the time.
-            again = given < ONE if isinstance(exc, Silent) else name in turns[turn + 1:] and end - time.monotonic() >= LEAST
-            _leave_alone(name, str(exc), again)
+            _failed(name, str(exc), given < ONE if isinstance(exc, Silent) else name in turns[turn + 1:] and end - time.monotonic() >= LEAST)
             continue
+        _works(name)
         took = round(time.monotonic() - started)
         _blender(blender, folder, CHECK, "judge", "edges.json", "photo.png", f"{mine}/{Path(answer).name}", f"{mine}_out.png", f"{mine}.json")
         verdict = json.loads((folder / f"{mine}.json").read_text(encoding="utf-8"))
         print("painted" if verdict["ok"] else "refused", name, took, "s", json.dumps(verdict), flush=True)
         if verdict["ok"]:
-            return (folder / f"{mine}_out.png").read_bytes()
-    return None
+            return (folder / f"{mine}_out.png").read_bytes(), news(name)
+    return None, news()

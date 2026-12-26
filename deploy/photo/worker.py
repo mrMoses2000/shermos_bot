@@ -69,28 +69,23 @@ def photographed(task):
 
 
 def finish(task, folder, picture, started):
-    """The same picture as a photograph. Whatever goes wrong, the picture of Blender goes out, and on time."""
+    """The same picture as a photograph, and news about the painters: the site tells the owners. Whatever goes wrong, the
+    picture of Blender goes out, and on time.
+    """
     try:
         import finish as last_step
 
-        return last_step.paint(task["job"], folder, BLENDER, IN_ALL - (time.monotonic() - started)) or picture
+        photo, news = last_step.paint(task["job"], folder, BLENDER, IN_ALL - (time.monotonic() - started))
+        return photo or picture, {"X-Painter-Out": news} if news else None
     except Exception as exc:  # noqa: BLE001 - a finished picture must not get lost because of an extra.
         print("not painted", type(exc).__name__, str(exc)[-300:], flush=True)
-        return picture
+        return picture, None
 
 
-def news():
-    """Goes to the site with a picture: whose limit is spent. The site tells the owners once."""
-    with contextlib.suppress(Exception):  # Never a reason to lose a picture.
-        out = sys.modules["finish"].out()  # Loaded only when the last step is on and has worked.
-        return {"X-Painter-Out": ";".join(out)} if out else {}
-    return {}
-
-
-def send(task, picture, started):
+def send(task, picture, started, more=None):
     place = f"{task['id']}/{task['attempt']}"
     try:
-        deliver("PUT", place, picture, "image/png", news())
+        deliver("PUT", place, picture, "image/png", more)
         print("done", place, round(time.monotonic() - started), "s", flush=True)
     except OSError as exc:
         failed(task, exc)
@@ -112,9 +107,9 @@ def taken(place):
 def photograph(place, task, folder, picture, started):
     """Runs beside the next frame: a painter works far away and must not keep Blender and the next client waiting."""
     try:
-        picture = finish(task, folder, picture, started)
+        picture, more = finish(task, folder, picture, started)
         if taken(place):
-            send(task, picture, started)
+            send(task, picture, started, more)
     except Exception as exc:  # noqa: BLE001 - nobody else would see it. An outdated picture ends here too, with 409.
         print("site", type(exc).__name__, getattr(exc, "code", ""), flush=True)
     finally:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from src.config import settings
@@ -150,25 +150,28 @@ async def admit_delay(pool) -> int:
 
 
 _PAINTERS = {"agy": "agy", "codex": "Codex"}
-_OUT = re.compile(r"(agy|codex);(\d{4}-\d\d-\d\dT\d\d:\d\dZ)?;(agy|codex)?")
+_AT = r"\d{4}-\d\d-\d\dT\d\d:\d\dZ"
+_OUT = re.compile(rf"(agy|codex);({_AT})?;({_AT});(agy|codex)?")
 
 
 async def tell_owners_who_paints(pool, out: str) -> None:
-    """The limit of the painter is spent. Owners hear it once, as they do when the second model takes over the answers.
+    """The limit of the first painter is spent. Owners hear it once, as when the second model takes over the answers, and once
+    more if nobody is left who can paint.
 
-    ``out`` comes from deploy/photo/finish.py: who is out, when it returns (UTC, may be empty), who paints instead (or nobody).
+    ``out`` comes from ``news`` in deploy/photo/finish.py: who is out, when it returns (may be empty), a time that marks this
+    outage, who painted this picture instead (empty: nobody can).
     """
     if not (found := _OUT.fullmatch(out)):
         return
-    first, back, spare = found.groups()
-    text = f"Лимит картинок у {_PAINTERS[first]} закончился"
+    first, back, mark, spare = found.groups()
+    text = f"Лимит картинок у основной программы, {_PAINTERS[first]}, закончился"
     if back:
-        at = datetime.fromisoformat(back.replace("Z", "+00:00")).astimezone(ZoneInfo(settings.timezone))
-        text += f", он обновится {clock(at)}"
-    text += (f". Пока фотографии из кадров делает запасная программа, {_PAINTERS[spare]}. На основную вернусь сам." if spare else
-             ". Заменить её сейчас некому, поэтому клиенты пока получают обычные картинки. Как только лимит вернётся, фотографии "
+        text += f", он обновится {clock(datetime.fromisoformat(back.replace('Z', '+00:00')).astimezone(ZoneInfo(settings.timezone)))}"
+    text += (f". Пока фотографии из кадров делает запасная, {_PAINTERS[spare]}. На основную вернусь сам." if spare else
+             ". Заменить её сейчас некому, поэтому клиенты пока получают обычные картинки. Когда лимит вернётся, фотографии "
              "начнутся сами.")
-    once = f"painter_out:{first}:{(back or f'{datetime.now(UTC):%Y-%m-%d}')[:13]}:{spare or 'nobody'}"
+    # «quota» at the start: src/projects/mode.py and last_said() know by it that this message needs no answer.
+    once = f"quota_painter:{first}:{mark[:13]}:{spare or 'nobody'}"
     for phone in settings.manager_whatsapp_numbers_list:
         await postgres.insert_outbound_event(
             pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{once}:{phone}")

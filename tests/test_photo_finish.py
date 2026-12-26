@@ -214,21 +214,25 @@ def new(folder):
     return Path(tempfile.mkdtemp(dir=folder))
 
 
+def photo(step, folder, seconds=700):
+    return step.paint(JOB, new(folder), "blender", seconds)[0]
+
+
 JOB = {"details": {"place": "office", "partition_type": "swing", "glass_type": "4", "frame_color": "5", "matting": "none"}}
 
 
 def test_first_painter_does_it_and_the_second_is_not_asked(step, tmp_path):
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"agy" and step.asked == ["agy"]
+    assert photo(step, tmp_path, 700) == b"agy" and step.asked == ["agy"]
 
 
 def test_without_a_limit_the_second_paints_and_the_first_rests_until_it_returns(step, tmp_path):
     step.painter("agy", "HTTP 429: You have exhausted your capacity on this model. Your quota will reset after 3h24m21s.")
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"codex"
+    assert photo(step, tmp_path, 700) == b"codex"
     assert step._rests["agy"] - time.monotonic() == pytest.approx(3 * 3600 + 24 * 60 + 51, abs=5)
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"codex" and step.asked == ["agy", "codex", "codex"]
+    assert photo(step, tmp_path, 700) == b"codex" and step.asked == ["agy", "codex", "codex"]
     step._rests["agy"] = 0
     step.painter("agy")
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"agy"
+    assert photo(step, tmp_path, 700) == b"agy"
 
 
 def test_a_painter_that_got_too_little_time_does_not_rest(step, monkeypatch, tmp_path):
@@ -238,10 +242,10 @@ def test_a_painter_that_got_too_little_time_does_not_rest(step, monkeypatch, tmp
     monkeypatch.setitem(step._BY_NAME, "agy", silent)
     monkeypatch.setitem(step._BY_NAME, "codex", silent)
     monkeypatch.setattr(step, "ALL", step.ONE + 5)  # 140 seconds and not the whole 150.
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None
+    assert photo(step, tmp_path, 700) is None
     assert max(step._rests.values()) <= time.monotonic()
     monkeypatch.setattr(step, "ALL", 260)
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None
+    assert photo(step, tmp_path, 700) is None
     assert step._rests["agy"] > time.monotonic() + 800 and step._rests["codex"] > time.monotonic() + 800
 
 
@@ -252,8 +256,8 @@ def test_a_painter_silent_for_its_whole_time_is_not_asked_twice(step, monkeypatc
 
     monkeypatch.setitem(step._BY_NAME, "codex", silent)
     step._rests["agy"] = time.monotonic() + 1000
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked == ["codex"]
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked == ["codex"], "the next order does not wait for it"
+    assert photo(step, tmp_path, 700) is None and step.asked == ["codex"]
+    assert photo(step, tmp_path, 700) is None and step.asked == ["codex"], "the next order does not wait for it"
 
 
 def test_the_last_painter_gets_a_second_try(step, monkeypatch, tmp_path):
@@ -268,44 +272,145 @@ def test_the_last_painter_gets_a_second_try(step, monkeypatch, tmp_path):
 
     monkeypatch.setitem(step._BY_NAME, "codex", once_broken)
     step.painter("agy", "RESOURCE_EXHAUSTED, resets in 2h")
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"codex" and step.asked == ["agy", "codex", "codex"]
+    assert photo(step, tmp_path, 700) == b"codex" and step.asked == ["agy", "codex", "codex"]
     assert step._rests["codex"] <= time.monotonic(), "it works, the next order asks it"
     step.good["codex"] = False
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked[3:] == ["codex", "codex"], "twice and no more"
+    assert photo(step, tmp_path, 700) is None and step.asked[3:] == ["codex", "codex"], "twice and no more"
     step.painter("codex", "error sending request: connection reset")
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None and step.asked[5:] == ["codex", "codex"]
+    assert photo(step, tmp_path, 700) is None and step.asked[5:] == ["codex", "codex"]
     assert step._rests["codex"] > time.monotonic() + 800
 
 
-def test_owners_can_be_told_who_paints_now(step, tmp_path):
-    assert step.out() is None
-    step.painter("agy", "HTTP 429: You have exhausted your capacity on this model. Your quota will reset after 3h24m21s.")
-    step.paint(JOB, new(tmp_path), "blender", 700)
-    first, back, spare = step.out()
-    assert (first, spare) == ("agy", "codex")
+AGY_OUT = "HTTP 429: You have exhausted your capacity on this model. Your quota will reset after 3h24m21s."
+CODEX_OUT = "You've hit your usage limit. Upgrade to Pro or try again at {}."
+
+
+@pytest.fixture
+def clock(step, monkeypatch):
+    """Time of finish.py that the test can move."""
+    class Clock:
+        ahead, sleep = 0.0, time.sleep
+        strptime, strftime, gmtime, mktime = time.strptime, time.strftime, time.gmtime, time.mktime
+        monotonic = staticmethod(lambda: time.monotonic() + Clock.ahead)
+        time = staticmethod(lambda: time.time() + Clock.ahead)
+
+    monkeypatch.setattr(step, "time", Clock)
+    return Clock
+
+
+def news(step, folder):
+    return step.paint(JOB, new(folder), "blender", 700)[1]
+
+
+def test_owners_hear_who_paints_and_until_when(step, clock, tmp_path):
+    assert news(step, tmp_path) == ""
+    step.painter("agy", AGY_OUT)
+    first, back, mark, spare = news(step, tmp_path).split(";")
+    assert (first, spare, mark) == ("agy", "codex", back)
     assert calendar.timegm(time.strptime(back, "%Y-%m-%dT%H:%MZ")) - time.time() == pytest.approx(3 * 3600 + 24 * 60 + 51, abs=65)
+    clock.ahead = 3600
+    assert news(step, tmp_path) == f"agy;{back};{mark};codex", "the same outage has the same words"
     step.painter("codex", "You've hit your usage limit.")
-    step.paint(JOB, new(tmp_path), "blender", 700)
-    assert step.out() == ("agy", back, "")
-    # The limit is back, and then something else goes wrong: that is no news about a limit.
-    step._rests.clear()
-    assert step.out() is None
-    step.painter("agy", "no picture")
+    assert news(step, tmp_path) == f"agy;{back};{mark};", "nobody is left"
+    assert news(step, tmp_path) == f"agy;{back};{mark};", "also when nobody was asked"
+    clock.ahead = 4 * 3600
+    step.painter("agy")
+    assert news(step, tmp_path) == "" and "agy" not in step._spent
+
+
+def test_a_spare_that_stumbles_is_no_news_until_it_does_so_again_and_again(step, clock, tmp_path):
+    step.painter("agy", AGY_OUT.replace("3h", "30h"))
+    step.painter("codex", "error sending request: connection reset")
+    heard = []
+    for _ in range(4):
+        heard.append(news(step, tmp_path)[-6:])
+        clock.ahead += 1000
+    assert heard[:2] == ["", ""] and heard[2].endswith("Z;") and heard[3].endswith("Z;"), "it may have lost its sign-in"
     step.painter("codex")
-    step.paint(JOB, new(tmp_path), "blender", 700)
-    assert step._rests["agy"] > time.monotonic() and step.out() is None
+    assert news(step, tmp_path).endswith(";codex") and not step._stumbles
+
+
+def test_one_outage_without_a_named_end_stays_one(step, clock, tmp_path):
+    """Codex first. It does not say when it returns, so it is asked every quarter of an hour, and a broken connection is no return."""
+    step.PAINTERS[:] = ["codex", "agy"]
+    step.painter("codex", "You've hit your usage limit.")
+    heard = {news(step, tmp_path)}
+    for said in ("You've hit your usage limit.", "connection reset", "You've hit your usage limit."):
+        clock.ahead += 1000
+        step.painter("codex", said)
+        heard.add(news(step, tmp_path))
+    assert len(heard) == 1 and heard.pop().startswith("codex;;")
+
+
+def test_the_mark_of_an_outage_stays_when_its_end_is_named_later(step, clock, tmp_path):
+    step.painter("agy", "RESOURCE_EXHAUSTED")
+    _, back, mark, _ = news(step, tmp_path).split(";")
+    assert back == "" and mark
+    clock.ahead = 1000
+    step.painter("agy", AGY_OUT)
+    _, back, again, _ = news(step, tmp_path).split(";")
+    assert back and again == mark, "the site knows by the mark that it has already told it"
+    clock.ahead += 4 * 3600
+    assert news(step, tmp_path).split(";")[2] not in ("", mark), "the named end has passed, this is another outage"
+
+
+@pytest.mark.parametrize("later", ["no answer in 150 s", "connection reset", "RESOURCE_EXHAUSTED"])
+@pytest.mark.parametrize("again", [True, False])
+def test_the_picture_beside_does_not_shorten_a_rest(step, later, again):
+    step._failed("agy", AGY_OUT, False)
+    rests, told = step._rests["agy"], step.news("codex")
+    step._failed("agy", later, again)
+    step._works("agy")
+    assert step._rests["agy"] == pytest.approx(rests, abs=1) and step.news("codex") == told and told.count("Z") == 2
+
+
+def test_two_pictures_that_fail_together_are_one_stumble(step):
+    step._failed("codex", "no answer in 150 s", False)
+    rests = step._rests["codex"]
+    step._failed("codex", "connection reset", True)
+    step._failed("codex", "connection reset", False)
+    assert step._rests["codex"] == pytest.approx(rests, abs=1) and step._stumbles == {"codex": 1}
+    step._works("codex")
+    assert not step._stumbles, "a picture that came all the same: it has not lost its sign-in"
+
+
+def test_an_old_limit_of_the_spare_is_no_news(step, clock, tmp_path):
+    step.good["agy"] = False
+    step.painter("codex", "You've hit your usage limit.")
+    assert photo(step, tmp_path) is None and "codex" in step._spent
+    clock.ahead = 3 * 86400  # agy has painted alone since then.
+    step.painter("agy", AGY_OUT)
+    assert step.paint(JOB, new(tmp_path), "blender", 700)[1].endswith(";"), "it is spent now as well"
+    clock.ahead += 86400
+    step.painter("codex", "connection reset")
+    assert news(step, tmp_path) == "", "one stumble, whatever was three days ago"
+    clock.ahead += 86400
+    step.asked.clear()
+    step._failed("agy", AGY_OUT, False)
+    assert step.news() == "", "nobody has asked the spare, so nobody knows"
+
+
+def test_codex_names_the_hour_of_its_return(step):
+    def words(seconds, form):
+        return CODEX_OUT.format(time.strftime(form, time.localtime(time.time() + seconds)))
+
+    assert step._returns(words(2 * 86400, "%b %dth, %Y %I:%M %p")) == pytest.approx(2 * 86400, abs=3700)  # A change to summer time.
+    if time.localtime(time.time() + 1800).tm_mday == time.localtime().tm_mday:
+        assert step._returns(words(1800, "%I:%M %p")) == pytest.approx(1800, abs=61)
+    assert step._returns(words(-3600 * 24, "%b %dth, %Y %I:%M %p")) is None and step._returns("try again at 99:99 PM") is None
+    assert step._returns("resets in 1d2h3m4s") == 93784
 
 
 def test_a_picture_with_wrong_sizes_goes_to_the_next_and_then_to_nobody(step, tmp_path):
     step.good["agy"] = False
-    assert step.paint(JOB, new(tmp_path), "blender", 700) == b"codex"
+    assert photo(step, tmp_path, 700) == b"codex"
     step.good["codex"] = False
-    assert step.paint(JOB, new(tmp_path), "blender", 700) is None
+    assert photo(step, tmp_path, 700) is None
     assert not step._rests, "a wrong picture says nothing about the next order"
 
 
 def test_nobody_paints_when_the_time_is_short(step, tmp_path):
-    assert step.paint(JOB, new(tmp_path), "blender", 40) is None and not step.asked
+    assert photo(step, tmp_path, 40) is None and not step.asked
 
 
 def test_words_come_from_the_order_and_never_from_the_client(step):
@@ -367,6 +472,10 @@ assert "command(*)" in settings["permissions"]["deny"]"""))
     monkeypatch.setattr(step, "AGY", program(tmp_path / "none", "print('quota exceeded, reset after 24m21s')"))
     with pytest.raises(step.Failed, match="24m21s"):
         step.agy(tmp_path, "words", 20)
+    # It stops by itself a little before we would stop it. That is silence too, and not an error to try again after.
+    monkeypatch.setattr(step, "AGY", program(tmp_path / "slow", "time.sleep(float(sys.argv[sys.argv.index('--print-timeout') + 1][:-1]))\nprint('print timeout after')\nsys.exit(3)"))
+    with pytest.raises(step.Silent):
+        step.agy(tmp_path, "words", 2)
 
 
 def test_codex_picture_is_found_by_its_talk(step, monkeypatch, tmp_path):
@@ -417,7 +526,7 @@ def worker(monkeypatch, tmp_path):
 def last_step(monkeypatch):
     """The last step is on. ``answer`` is what it gives: bytes, None or an error."""
     class Step:
-        answer, seconds = b"photograph", None
+        answer, seconds, news = b"photograph", None, ""
 
         @classmethod
         def paint(cls, job, folder, blender, seconds):
@@ -426,7 +535,7 @@ def last_step(monkeypatch):
             answer = cls.answer() if callable(cls.answer) else cls.answer
             if isinstance(answer, Exception):
                 raise answer
-            return answer
+            return answer, cls.news
 
     monkeypatch.setenv("PAINTERS", "agy,codex")
     monkeypatch.setitem(sys.modules, "finish", Step)
@@ -507,11 +616,11 @@ def test_a_failed_frame_is_reported_as_before(worker, last_step, monkeypatch, pa
         ("POST", "order-1/2/fail", {"error": "no such sizes"})]
 
 
-@pytest.mark.parametrize("out, header", [
-    (lambda: ("agy", "2026-12-26T21:05Z", "codex"), {"X-Painter-Out": "agy;2026-12-26T21:05Z;codex"}),
-    (lambda: ("agy", "", ""), {"X-Painter-Out": "agy;;"}), (lambda: None, {}), (lambda: 1 / 0, {})])
-def test_the_site_hears_with_the_picture_whose_limit_is_spent(worker, last_step, out, header):
-    last_step.out, ask, heard = staticmethod(out), worker["call"], []
+@pytest.mark.parametrize("task, news, header", [
+    ("order-1", "agy;;2026-12-26T21:05Z;codex", {"X-Painter-Out": "agy;;2026-12-26T21:05Z;codex"}), ("order-1", "", None), ("plan-7", "agy;;x;", None)])
+def test_the_site_hears_with_the_picture_whose_limit_is_spent(worker, last_step, task, news, header):
+    """Only with a picture that a painter was meant to paint: the others know nothing new."""
+    last_step.news, worker["tasks"][0]["id"], ask, heard = news, task, worker["call"], []
 
     def call(method, path, body=None, content="", more=None):
         heard.extend([more] if method == "PUT" else [])
@@ -520,7 +629,7 @@ def test_the_site_hears_with_the_picture_whose_limit_is_spent(worker, last_step,
     worker["call"] = call
     assert worker["once"]()
     worker["PAINTING"].shutdown()
-    assert heard == [header] and worker["sent"] == [("PUT", "order-1/2", b"photograph")]
+    assert heard == [header] and len(worker["sent"]) == 1
 
 
 def test_a_picture_of_an_outdated_order_stops_nothing(worker, last_step):

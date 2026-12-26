@@ -283,6 +283,23 @@ async def test_answer_to_our_own_message_belongs_to_the_project(master):
     assert await store.has_task(master.pool, 1, "talk")
 
 
+async def test_news_about_the_painters_waits_for_no_answer(master, monkeypatch):
+    """The next words of the owner are about his project, not about a client."""
+    from types import SimpleNamespace
+
+    from src.db import postgres
+    from src.engine import photo_jobs
+    from src.engine.visit_decisions import last_said
+
+    await postgres.insert_outbound_event(master.pool, STAFF, "Клиент просит замер. Сможете?", bot_type="manager", channel="whatsapp")
+    monkeypatch.setattr(photo_jobs, "settings", SimpleNamespace(timezone="Asia/Bishkek", manager_whatsapp_numbers_list=[str(STAFF)]))
+    await master.write("тест визуализации")
+    await photo_jobs.tell_owners_who_paints(master.pool, "agy;2026-12-26T21:05Z;2026-12-26T11:17Z;codex")
+    assert "Лимит картинок" in await master.pool.fetchval("SELECT reply_text FROM outbound_events WHERE chat_id=$1 ORDER BY id DESC LIMIT 1", STAFF)
+    assert await mode._belongs(master.pool, SimpleNamespace(chat_id=STAFF, update_id=10**9), "раньше было лучше") == "project"
+    assert await last_said(master.pool, STAFF, "manager") == "Клиент просит замер. Сможете?", "a short «да» is about the visit"
+
+
 async def test_file_of_another_house_does_not_slip_into_the_old_project(master):
     project = await store.start(master.pool, STAFF)
     await store.save_items(master.pool, project["id"], [{"number": 1, "item": DOOR}], 2)

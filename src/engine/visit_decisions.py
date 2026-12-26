@@ -71,12 +71,12 @@ def move_question(visit):
 async def last_said(pool, chat_id, role="client"):
     """The last message that this client, or master, got from us.
 
-    News about a colleague's decision needs no answer, so a short «да» is about the message before it.
+    News about a colleague's decision and about limits needs no answer, so a short «да» is about the message before it.
     """
     return (await pool.fetchval("""
         SELECT reply_text FROM outbound_events
         WHERE chat_id=$1 AND bot_type=$2 AND coalesce(idempotency_key, '') NOT LIKE 'decision:%'
-          AND coalesce(idempotency_key, '') NOT LIKE 'project:%'
+          AND coalesce(idempotency_key, '') NOT LIKE 'project:%' AND coalesce(idempotency_key, '') NOT LIKE 'quota%'
         ORDER BY id DESC LIMIT 1
     """, chat_id, role) or "").strip()
 
