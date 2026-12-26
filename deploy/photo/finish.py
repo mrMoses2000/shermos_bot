@@ -37,7 +37,8 @@ GLASS = {"1": "clear colourless transparent glass",
          "2": "grey tinted transparent glass, everything seen through it has the grey tint of Image 1",
          "3": "bronze tinted transparent glass, everything seen through it is as brown as in Image 1, unlike what is seen past it",
          "4": "fluted reeded glass with dense narrow straight vertical ribs in every pane, as strong and as private as in Image 1: "
-              "behind it only soft blurred bands of colour, no recognisable furniture"}
+              "behind it only soft blurred bands of colour, no recognisable furniture. A pane whose ribs are hard to see in Image 1, "
+              "such as the one beside an open door, is the same fluted glass with the same ribs, never clear glass"}
 METAL = {"1": "matte black", "2": "white", "3": "pale silver aluminium", "4": "warm orange-brown bronze", "5": "warm yellow gold"}
 FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing can be made out behind it. ",
          "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
@@ -56,11 +57,16 @@ def request(details):
     """The words for the painter. Only our own words: nothing that a client wrote gets in here."""
     kind, home = str(details.get("partition_type") or "fixed"), details.get("place")
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
-    door = ""
+    door, grip = "", details.get("add_handle", True)
     if kind == "swing":
-        door = " The hinged door stands open at the same angle and on the same side, its handle keeps its shape and its place."
+        door = " The hinged door stands open at the same angle and on the same side."
+        if grip:
+            door += (" Its vertical grip and its towel bar keep their exact shape, length, thickness and place." if home == "bathroom" else
+                     " Its handle is a slim straight bar on two thin posts, one on either side of the door: exact shape, length, thickness and place.")
     elif kind.startswith("sliding"):
         door = " The sliding leaves stay exactly where they are, none is opened or closed."
+        if grip:
+            door += " The small slim grip on the upright of a leaf is easy to miss: it must stay clearly visible in its place."
     return "\n".join([
         "Use case: sketch-to-render, precise edit of Image 1",
         "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light",
@@ -79,7 +85,7 @@ def request(details):
         "Constraints: change only how real the picture looks; keep layout, proportions, perspective, camera, framing and picture format "
         "of Image 1; every metal profile, glass edge, joint, hinge, handle and rail keeps its exact position, length, thickness and "
         "colour; the same number of glass panes and bars; walls, floor, ceiling and furniture stay in place",
-        "Avoid: added or removed profiles, bars, handles, doors, windows, trees, lamps, furniture or decoration; cropping, zoom, shift; "
+        "Avoid: added or removed profiles, bars, handles, doors, windows, trees, lamps, furniture, skirting boards or decoration; cropping, zoom, shift; "
         "people; text; watermark"])
 
 

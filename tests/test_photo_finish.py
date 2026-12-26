@@ -37,14 +37,17 @@ def partition(bars=(1.3,), posts=(1.0, 2.0)):
             "camera": [[1, 0, 0, 1.5], [0, 0, -1, -3.4], [0, 1, 0, 1.25], [0, 0, 0, 1]]}
 
 
-def drawn(scene, metal=BLACK, zoom=1.0, move=(0, 0), room=(214, 208, 200), handle=None):
+def drawn(scene, metal=BLACK, zoom=1.0, move=(0, 0), room=(214, 208, 200), handle=None, ribs=()):
     """The scene as a flat picture. ``move`` shifts it the way a painter does, ``zoom`` makes it larger.
 
-    ``handle`` is where the handle is drawn, its own place in the scene unless another one is given.
+    ``handle`` is where the handle is drawn, its own place in the scene unless another one is given. ``ribs`` are the panes with ribs.
     """
     image = Image.new("RGB", (round(WIDTH * zoom), round(HEIGHT * zoom)), room)
     pen, project = ImageDraw.Draw(image), CHECK["projector"](scene)
     pen.rectangle((0, image.height * 0.62, image.width, image.height), fill=(176, 142, 104))
+    for left in ribs:
+        for x in np.arange(left + 0.03, left + 0.93, 0.03):
+            pen.line([tuple(p * zoom) for p in project([[x, 0, 0.1], [x, 0, 2.4]])[0]], fill=(170, 165, 158), width=round(3 * zoom))
     for part in sorted(scene["parts"], key=lambda one: one["m"], reverse=True):
         (x, y, z), (w, d, h) = part["c"], part["s"]
         corners = project([[x + a * w / 2, y - d / 2, z + b * h / 2] for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])[0]
@@ -101,9 +104,52 @@ def test_a_lost_or_moved_handle_is_refused(metal):
     scene = partition(bars=()) | {"rods": [[[1.9, -0.05, 0.9], [1.9, -0.05, 1.3], 0.012]]}
     frame, verdict = drawn(scene, metal), lambda **other: CHECK["judge"](scene, frame, drawn(scene, metal, zoom=1.3, **other))[0]
     kept, elsewhere = verdict(move=(3, -2)), [[[1.1, -0.05, 0.9], [1.1, -0.05, 1.3], 0.012]]
-    assert kept["ok"] and kept["handles"][0][0] > 0.7, kept
+    assert kept["ok"] and kept["handles"][0][0] > 0.8, kept
     for handle in ([], elsewhere):
         assert verdict(handle=handle)["why"] == "a handle is lost"
+
+
+def test_a_short_lost_bar_is_refused_on_a_restless_background():
+    """Noise has any shape one looks for, and an edge this short once was not looked at."""
+    whole, waves = partition(), 0.04 * np.sin(np.mgrid[0:HEIGHT, 0:WIDTH] / 5.0).sum(0)[..., None]
+    whole["parts"].append(bar(2.5, 0.7, 0.25, 0.03))
+    frame = drawn(whole) + waves
+    assert CHECK["judge"](whole, frame, drawn(whole, move=(2, 1)) + waves)[0]["ok"]
+    assert CHECK["judge"](whole, frame, drawn(partition()) + waves)[0]["why"].startswith("a part is lost")
+
+
+def test_a_lost_profile_right_under_the_edge_of_the_wall_is_refused():
+    """The wall ends where the thin profile was and looks like its edge: only the colour of the place tells that it is gone."""
+    scene, wall = partition(), np.zeros((HEIGHT, WIDTH, 1))
+    whole = scene | {"parts": scene["parts"] + [bar(2.5, 2.3, 0.9, 0.024)]}
+    wall[:round(CHECK["projector"](scene)([[2.5, -0.02, 2.312]])[0][0, 1]), 750:930] = 1
+    frame, lost = (drawn(one, GOLD) * (1 - wall) + np.array((0.62, 0.6, 0.57)) * wall for one in (whole, scene))
+    assert CHECK["judge"](whole, frame, frame)[0]["ok"]
+    verdict, _ = CHECK["judge"](whole, frame, lost)
+    assert verdict["why"] == "no metal where a part stands", verdict
+
+
+def test_fluted_glass_that_became_clear_is_refused():
+    scene = partition(bars=())
+    for part in scene["parts"]:
+        part["m"] = part["m"].replace("glass", "glass:4")
+    frame, answer = drawn(scene, ribs=(0, 1, 2)), lambda ribs: CHECK["judge"](scene, frame, drawn(scene, zoom=1.3, move=(2, 0), ribs=ribs))[0]
+    assert answer((0, 1, 2))["ok"]
+    assert answer((0, 1))["why"] == "fluted glass became clear"
+
+
+def test_a_picture_that_breaks_the_numbers_still_gets_a_verdict(ours, monkeypatch, tmp_path):
+    """Without one the step would stop there and the second painter would never be asked."""
+    scene, frame = ours
+    (tmp_path / "edges.json").write_text(json.dumps(scene))
+    monkeypatch.setitem(CHECK["compare"].__globals__, "_read", lambda path: frame if "frame" in str(path) else np.full((800, 1000, 3), np.nan))
+    CHECK["compare"](tmp_path / "edges.json", "frame.png", "answer.png", tmp_path / "out.png", tmp_path / "verdict.json")
+    assert json.loads((tmp_path / "verdict.json").read_text())["ok"] is False and not (tmp_path / "out.png").exists()
+
+    def far(places, shifts, sure, _):
+        return np.array([3000.0, 0, 0, 0, 0, 0])
+    monkeypatch.setitem(CHECK["judge"].__globals__, "whole", far)
+    assert CHECK["judge"](scene, frame, frame)[0]["why"] == "the partition is not found"
 
 
 def test_a_shifted_or_cropped_picture_is_refused(ours):
@@ -215,6 +261,7 @@ def test_words_come_from_the_order_and_never_from_the_client(step):
     assert "ignore" not in words and "996" not in words
     assert "sliding leaves stay" in step.request({"partition_type": "sliding_3"})
     assert "every stripe is equally clear" in step.request({"matting": "matting_stripes"})
+    assert "doorway" not in words and "never clear glass" in words  # «No glass in the doorway» once made the pane beside it clear.
 
 
 def program(path, text):

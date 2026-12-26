@@ -25,7 +25,10 @@ PICTURE_MOVED = 16.0
 FOUND = 0.88
 BAR = 0.13            # So close to the colour of the metal a line across a whole pane is a bar.
 INVENTED = 0.30       # So much further from it the same place is on our own frame.
-HANDLE = 0.5          # From this likeness on a handle is there. One that hardly stands out needs half of it.
+HANDLE = 0.62         # So much of a handle has to be there. Good pictures had 0.70 and more, erased and lost handles up to 0.54.
+STEP, STEPS = 0.35, 0.30  # So much of its step of colour an edge of metal keeps, and all edges of a part together. Good: from 0.47.
+FILL, OTHER = 0.08, 0.20  # So far the middle of a part may be from its metal without a step, and in any case. Good: up to 0.15.
+RIBS = 0.0018         # Fluted glass is above it, clear glass below: 0.0028 and more against 0.0009 and less.
 COLOUR = 0.10         # Colour of the metal, parts of one: a warm bronze that turned grey is another product.
 
 
@@ -132,7 +135,7 @@ def spots(scene, frame, step=30):
                 continue
             t = (b - a) / length
             n = np.array([-t[1], t[0]])
-            for s in np.linspace(0, 1, max(1, int(length / step)) + 2)[1:-1]:
+            for s in np.linspace(0, 1, max(3 if metal else 1, int(length / step)) + 2)[1:-1]:
                 there = start + (end - start) * (s * near / (s * near + (1 - s) * far))  # Even steps on the picture, not in space.
                 p = project(there)[0]
                 if not (margin < p[0] < scene["w"] - margin and margin < p[1] < scene["h"] - margin):
@@ -146,13 +149,18 @@ def spots(scene, frame, step=30):
                     continue
                 taken.append((p, n))
                 step_mm = (project(there + inward * 0.001)[0] - p) @ n
-                found.append({**spot, "edge": (number, line), "metal": metal, "mm": 1 / max(abs(step_mm), 1e-6), "inside": np.sign(step_mm)})
+                half = min(30.0, max(1.5, part["s"][0 if line < 4 else 2] * 500 * abs(step_mm)))  # From the edge to the middle of the part.
+                found.append({**spot, "edge": (number, line), "metal": metal, "mm": 1 / max(abs(step_mm), 1e-6), "inside": np.sign(step_mm),
+                              "half": half})
     return found
 
 
-def likeness(a, b):
-    a, b = a - a.mean(), b - b.mean()
-    return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-9))
+def likeness(ours, theirs):
+    """For every shift: 1 is the same step of colour. One much weaker than ours is not it, noise has any shape one looks for."""
+    a, b = (ours - ours.mean()).ravel(), theirs.reshape(len(theirs), -1)
+    b = b - b.mean(1, keepdims=True)
+    strength = (a * a).sum()
+    return b @ a / (np.sqrt(strength * np.maximum((b * b).sum(1), 0.1 * strength)) + 1e-9)
 
 
 def curve(frame, picture, spot):
@@ -161,9 +169,9 @@ def curve(frame, picture, spot):
     size = len(base)
     soft = np.exp(-np.linspace(-1, 1, size) ** 2 * 2)
     strength, wide = np.abs(base).sum(1) * soft, np.abs(raw).sum(1)
-    signed = [likeness(base * soft[:, None], raw[i:i + size] * soft[:, None]) for i in range(len(SHIFTS))]
-    plain = np.array([likeness(strength, wide[i:i + size] * soft) for i in range(len(SHIFTS))])
-    return 0.5 * np.array(signed) + 0.5 * plain, plain
+    at = np.arange(len(SHIFTS))[:, None] + np.arange(size)
+    plain = likeness(strength, wide[at] * soft)
+    return 0.5 * likeness(base * soft[:, None], raw[at] * soft[:, None]) + 0.5 * plain, plain
 
 
 def measure(places, frame, picture):
@@ -212,6 +220,48 @@ def paint(places, image):
     return np.median(sample(image, p[:, 0], p[:, 1]), axis=0) if len(p) else None
 
 
+def gone(places, frame, picture, ours, theirs):
+    """How many edges and parts have no metal there. An erased profile often has a wall or a rail close by that looks like its edge."""
+    edges, parts, count = {}, {}, 0
+    for spot in places:
+        if spot["metal"]:
+            edges.setdefault(spot["edge"], []).append(spot)
+    for (part, _), some in edges.items():
+        p, t, into = (np.array(one) for one in zip(*((spot["p"], spot["t"], spot["n"] * spot["inside"]) for spot in some)))
+        half = np.array([[spot["half"]] for spot in some])
+
+        def pair(image, shift):
+            """Colour in the middle of the part and just beside it."""
+            lines = [p + into * (away + shift) + t * np.arange(-6, 7, 3)[:, None, None] for away in (half, -5)]
+            return [sample(image, line[..., 0], line[..., 1]).mean(0) for line in lines]
+
+        inside, beside = pair(frame, 0)
+        step, far, kept = inside - beside, [], []
+        for shift in range(-3, 4):  # A profile a little off its place is not a lost one.
+            middle, by = pair(picture, shift)
+            far.append(np.abs((middle - theirs) - (inside - ours)).max(-1))
+            kept.append(((middle - by) * step).sum(-1) / ((step * step).sum(-1) + 1e-6))
+        other, still = np.median(np.min(far, axis=0)), np.median(np.max(kept, axis=0))
+        parts.setdefault(part, []).extend([np.clip(still, -1, 1.5)] * len(some))
+        count += bool(len(some) > 1 and (other > OTHER or (other > FILL and still < STEP)))
+    return count + sum(len(some) > 1 and float(np.mean(some)) < STEPS for some in parts.values())
+
+
+def ribs(scene, part, image):
+    """How strong the upright ribs of a fluted pane are. A few joints of furniture behind clear glass do not count."""
+    project, (u, _, z) = projector(scene), axes(part)
+    middle, (x, _, h) = np.array(part["c"]), (side / 2 for side in part["s"])
+    ends = project([middle - u * x, middle + u * x, middle - z * h, middle + z * h])[0]
+    wide, high = np.hypot(*(ends[1] - ends[0])), np.hypot(*(ends[3] - ends[2]))
+    if min(wide, high) < 60:
+        return 0.0
+    a, b = np.meshgrid(np.linspace(-1, 1, int(wide * 2)) * (1 - 24 / wide), np.linspace(-0.94, 0.94, int(high / 15) * 10), indexing="ij")
+    points = project(middle + (a * x)[..., None] * u + (b * h)[..., None] * z)[0]
+    lines = sample(image, points[..., 0], points[..., 1]).mean(-1).reshape(len(a), -1, 10).mean(-1)
+    padded = np.pad(lines, ((8, 8), (0, 0)), "edge")
+    return float(np.median(np.abs(lines - np.mean([padded[k:k + len(lines)] for k in range(17)], axis=0))))
+
+
 def _unlike(image, colour, project, part, upright):
     """For each line across a pane: how far its colour is from the metal at the place where it differs most."""
     u, _, z = axes(part)
@@ -245,58 +295,46 @@ def invented(scene, frame, picture, ours, theirs):
 
 # ---------------------------------------------------------------- handles
 
-def _wider(mask, times=1):
-    for _ in range(times):
-        mask = mask | np.roll(mask, 1, 0) | np.roll(mask, -1, 0) | np.roll(mask, 1, 1) | np.roll(mask, -1, 1)
-    return mask
-
-
-def _without(picture, mask):
-    """The patch as if nothing stood at the mask: the colours around it flow in."""
-    picture = picture.copy()
-    picture[mask] = picture[_wider(mask, 2) & ~mask].mean(0)
-    for _ in range(200):
-        picture[mask] = ((np.roll(picture, 1, 0) + np.roll(picture, -1, 0) + np.roll(picture, 1, 1) + np.roll(picture, -1, 1)) / 4)[mask]
-    return picture
+def _added(picture, start, along, aside, lengths, widths, shift=(0, 0)):
+    """What a handle adds to the lines that run on above and below it: the post it is mounted on takes no part."""
+    points = start + lengths[:, None, None] * along + widths[None, :, None] * aside + np.array(shift, float)
+    seen = sample(picture, points[..., 0], points[..., 1])
+    share = np.linspace(0, 1, len(lengths))[:, None, None]
+    return (seen - seen[:5].mean(0) * (1 - share) - seen[-5:].mean(0) * share)[5:-5]
 
 
 def handles(scene, frame, picture):
-    """How surely every handle, knob and towel bar stands where it should: 1 is just like ours, 0 is not there.
+    """How much of every handle, knob and towel bar is still in its place: about 1 is all of it, below a half it is gone.
 
-    Each one with its contrast on our frame. What a handle adds to its background is compared, not the background.
+    Each one with its contrast on our frame.
     """
     groups = []
     for a, b, radius in scene.get("rods", ()):
         a, b = np.array(a), np.array(b)
-        near = [some for some in groups if any(np.hypot(*(one - other)[:2]) + abs((one - other)[2]) < 0.15
-                                               for one in (a, b) for rod in some for other in rod[:2])]
-        groups = [some for some in groups if not any(some is one for one in near)] + [sum(near, []) + [(a, b, radius)]]
-    project, found, margin = projector(scene), [], 14
-    y, x = np.mgrid[0:scene["h"], 0:scene["w"]]
+        near = [some for some in groups if any(np.abs(one - other).sum() < 0.15 for one in (a, b) for rod in some for other in rod)]
+        groups = [some for some in groups if not any(some is one for one in near)] + [sum(near, []) + [(a, b)]]
+    project, found = projector(scene), []
     for some in groups:
-        mask = np.zeros(frame.shape[:2], bool)
-        for a, b, radius in some:
-            (p, q), depth = project([a, b])
-            if depth.min() < 0.1:
-                continue
-            half, way = max(1.0, radius * scene["lens"] / scene["sensor"] * scene["w"] / depth.min()), q - p
-            t = np.clip(((x - p[0]) * way[0] + (y - p[1]) * way[1]) / max(way @ way, 1e-9), 0, 1)
-            mask |= np.hypot(x - p[0] - t * way[0], y - p[1] - t * way[1]) < half + 1.2
-        rows, cols = np.nonzero(mask)
-        if not len(rows) or min(rows.min(), cols.min()) < margin + 5 or rows.max() > scene["h"] - margin - 6 or cols.max() > scene["w"] - margin - 6:
+        ends, depth = project(np.array(max(some, key=lambda rod: np.linalg.norm(rod[0] - rod[1]))))
+        all_ends, depths = project(np.array(some).reshape(-1, 3))
+        size = np.hypot(*(ends[1] - ends[0]))
+        if min(depth.min(), depths.min()) < 0.1 or size < 12:
             continue
-        top, end, left, right = rows.min() - margin, rows.max() + margin, cols.min() - margin, cols.max() + margin
-        mask = mask[top:end, left:right]
-        ours, around, best = frame[top:end, left:right], _wider(mask), 0.0
-        ours = ours - _without(ours, mask)
-        whole = (ours * ours)[around].sum()
-        for down in range(-4, 5, 2):
-            for aside in range(-4, 5, 2):
-                theirs = picture[top + down:end + down, left + aside:right + aside]
-                theirs = theirs - _without(theirs, mask)
-                same = (ours * theirs)[around].sum() / np.sqrt(whole * max((theirs * theirs)[around].sum(), 0.15 * whole) + 1e-12)
-                best = max(best, float(same))
-        found.append((round(best, 2), round(float(np.abs(ours[mask]).mean()), 3)))
+        along = (ends[1] - ends[0]) / size
+        aside = np.array([-along[1], along[0]])
+        far, side = (all_ends - ends[0]) @ along, (all_ends - ends[0]) @ aside
+        lengths, widths = np.arange(far.min() - 9, far.max() + 10), np.arange(side.min() - 6, side.max() + 7)
+        corners = np.array([ends[0] + x * along + y * aside for x in (lengths[0], lengths[-1]) for y in (widths[0], widths[-1])])
+        if corners.min() < 6 or (corners > np.array([scene["w"], scene["h"]]) - 7).any():
+            continue
+        ours, best = _added(frame, ends[0], along, aside, lengths, widths), (-1.0, 0.0)
+        whole = (ours * ours).sum() + 1e-9
+        for down in range(-5, 6):
+            for right in range(-5, 6):
+                theirs = _added(picture, ends[0], along, aside, lengths, widths, (right, down))
+                both = (ours * theirs).sum()
+                best = max(best, (float(both / np.sqrt(whole * max((theirs * theirs).sum(), 0.15 * whole))), float(both / whole)))
+        found.append((round(best[1], 2), round(float(np.abs(ours).mean()), 3)))
     return found
 
 
@@ -305,7 +343,7 @@ def handles(scene, frame, picture):
 def judge(scene, frame, answer):
     """The verdict and, for a good picture, how to put it back in place."""
     width, height = scene["w"], scene["h"]
-    frame = blur(frame, 0.8)
+    sharp, frame = frame, blur(frame, 0.8)
     soft = blur(answer, max(0.8, 0.5 * answer.shape[0] / height))
     places = spots(scene, frame)
     if len(places) < 20:
@@ -318,6 +356,8 @@ def judge(scene, frame, answer):
     straight = place(soft, width, height, move)
     shifts, sure = measure(places, frame, straight)
     good, mm = sure > SURE, np.array([spot["mm"] for spot in places])
+    if not good.any():  # A few chance likenesses had sent the picture far away.
+        return {"ok": False, "why": "the partition is not found", "places": len(places)}, None
     left = np.abs(shifts)
     edges = {}
     for i, spot in enumerate(places):
@@ -326,22 +366,28 @@ def judge(scene, frame, answer):
     long = [np.array(some) for some in edges.values() if len(some) >= (3 if places[some[0]]["metal"] else 5)]
     flat = good & (mm < 15)  # A wall seen from its end says nothing about millimetres.
     ours, theirs = paint(places, frame), paint(places, straight)
+    fluted = [part for part in scene["parts"] if part["m"] == "glass:4" and ribs(scene, part, sharp) > RIBS]
+    fine = place(answer, width, height, move) if fluted else None
     verdict = {
         "places": len(places), "found": round(float(good.mean()), 3),
         "before": round(float(np.percentile(raw, 95)), 2), "after": round(float(np.percentile(left[good], 95)), 2),
         "after_mm": round(float(np.percentile((left * mm)[flat], 95)), 1) if flat.any() else None,
         "edge": round(max((float(np.median(left[some])) for some in long), default=0.0), 2),
         "lost": sum(float(np.median(sure[some])) < 0.3 for some in long if places[some[0]]["metal"]),
+        "gone": gone(places, frame, straight, ours, theirs) if ours is not None else 0,
         "picture": round(float(max(abs(move[0]) + abs(move[1]) + abs(move[2]), abs(move[3]) + abs(move[4]) + abs(move[5]))), 1),
         "invented": round(invented(scene, frame, straight, ours, theirs), 3) if ours is not None else 0.0,
         "colour": round(float(np.abs(theirs - ours).max()), 3) if ours is not None else 0.0,
         "handles": handles(scene, frame, straight),
+        "ribs": min((round(ribs(scene, part, fine), 4) for part in fluted), default=None),
     }
     why = [name for name, bad in (
         ("the picture is shifted", verdict["picture"] > PICTURE_MOVED), ("edges are not found", verdict["found"] < FOUND),
         ("edges have moved", verdict["after"] > MOVED), ("a part has moved", verdict["edge"] > EDGE_MOVED),
-        ("a part is lost", verdict["lost"] > 0), ("a new bar", verdict["invented"] > INVENTED),
-        ("a handle is lost", any(sure < (HANDLE if contrast > 0.06 else HANDLE / 2) for sure, contrast in verdict["handles"] if contrast > 0.03)),
+        ("a part is lost", verdict["lost"] > 0),
+        ("no metal where a part stands", verdict["gone"] > 0), ("a new bar", verdict["invented"] > INVENTED),
+        ("a handle is lost", any(there < HANDLE for there, contrast in verdict["handles"] if contrast > 0.03)),
+        ("fluted glass became clear", verdict["ribs"] is not None and verdict["ribs"] < RIBS),
         ("another colour of the metal", verdict["colour"] > COLOUR)) if bad]
     return {"ok": not why, "why": ", ".join(why), **verdict}, move
 
@@ -384,7 +430,8 @@ def prepare(job, frame, wide, edges):
         "w": picture.shape[1], "h": picture.shape[0], "camera": [list(row) for row in eye.matrix_world], "lens": eye.data.lens,
         "sensor": eye.data.sensor_width, "shift_y": eye.data.shift_y,
         "rods": [[list(p["a"]), list(p["b"]), p["r"]] for p in made["P"]["parts"] if p["k"] == "rod" and p["m"] == "metal"],
-        "parts": [{"m": p["m"], "c": list(p["c"]), "s": list(p["s"]), "yaw": p["yaw"]} for p in made["P"]["parts"] if p["k"] == "box"],
+        "parts": [{"m": f"glass:{made['P']['glass']}" if p["m"] == "glass" else p["m"], "c": list(p["c"]), "s": list(p["s"]), "yaw": p["yaw"]}
+                  for p in made["P"]["parts"] if p["k"] == "box"],
     }), encoding="utf-8")
 
 
@@ -392,8 +439,8 @@ def compare(edges, frame, answer, out, verdict):
     scene, picture = json.loads(Path(edges).read_text(encoding="utf-8")), _read(answer)
     try:
         result, move = judge(scene, _read(frame), picture)
-    except ValueError as exc:
-        result, move = {"ok": False, "why": str(exc)}, None
+    except Exception as exc:  # Whatever the picture did to the numbers, it is not one to send, and the next painter may try.
+        result, move = {"ok": False, "why": f"{type(exc).__name__}: {exc}"}, None
     if result["ok"]:
         scale = min(1.5, max(1.0, picture.shape[0] / scene["h"]))
         _write(out, place(picture, scene["w"], scene["h"], move, scale, nearer(scene["w"], scene["h"], move)))
