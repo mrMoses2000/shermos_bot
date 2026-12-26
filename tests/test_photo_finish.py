@@ -442,7 +442,8 @@ def test_words_come_from_the_order_and_never_from_the_client(step):
     # The opening of a fluted partition was painted as if glazed. The words for it must not make the pane beside it clear.
     assert "strip of open air" in words and "is ribbed again" in words and "never clear glass" in words
     assert "open air" not in step.request({"partition_type": "swing", "glass_type": "1"}) + step.request({"partition_type": "sliding_3", "glass_type": "4"})
-    assert "one broad frosted band" in step.request({"matting": "matting_stripes", "matting_style": "band"})
+    band = step.request({"matting": "matting_stripes", "matting_style": "band"})
+    assert "one broad frosted band" in band and "joint between two panes stays visible" in band and "no lines" not in band
     assert "Both leaves" in step.request({"partition_type": "swing", "door_leaves": 2})
 
 

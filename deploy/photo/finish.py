@@ -55,7 +55,8 @@ FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing c
          "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
                             "stripe is equally clear in every pane and keeps its height, thickness and place. ",
          "band": "Across every pane runs one broad frosted band: even, milky and pale from its lower to its upper edge, nothing can be made out behind it. "
-                 "Below it and above it the glass is clear, there are no stripes and no lines in it; both edges of the band keep their height. "}
+                 "Below it and above it the glass is clear, there are no stripes in it; both edges of the band keep their height. "
+                 "Every thin upright joint between two panes stays visible in its place, also right across the band. "}
 # What layout.py draws, so that nobody has to guess it from a few dark points.
 GRIP = {
     "knob": " On the glass of {door} sits a small round knob, a flat metal disc as wide as three fingers, on both sides of the glass at half height: "
