@@ -106,8 +106,27 @@ def test_a_lost_or_moved_handle_is_refused(metal):
     frame, verdict = drawn(scene, metal), lambda **other: CHECK["judge"](scene, frame, drawn(scene, metal, zoom=1.3, **other))[0]
     kept, elsewhere = verdict(move=(3, -2)), [[[1.1, -0.05, 0.9], [1.1, -0.05, 1.3], 0.012]]
     assert kept["ok"] and kept["handles"][0][0] > 0.8, kept
-    for handle in ([], elsewhere):
+    for handle in ([], elsewhere, [[[1.876, -0.05, 1.1], [1.924, -0.05, 1.1], 0.024]]):  # The last one: a knob instead of the bar.
         assert verdict(handle=handle)["why"] == "a handle is lost"
+
+
+@pytest.mark.parametrize("metal", [BLACK, GOLD])
+def test_a_lost_moved_or_replaced_knob_is_refused(metal):
+    """Its rods point at the viewer and are a few points long. For that reason it once was not looked at."""
+    def knob(x, z=1.02):
+        return [[[x, side * 0.004, z], [x, side * 0.028, z], 0.012] for side in (-1, 1)] + [
+            [[x, side * 0.026, z], [x, side * 0.036, z], 0.024] for side in (-1, 1)]
+
+    def disc(x, z=1.02):
+        return [[[x - 0.024, -0.036, z], [x + 0.024, -0.036, z], 0.024]]
+
+    scene = partition(bars=()) | {"rods": knob(1.9) + [[[0.4, 0, 2.3], [0.4, 0.04, 2.3], 0.021]]}  # And a roller of the rail.
+    frame, verdict = drawn(scene, metal, handle=disc(1.9)), lambda handle, **other: CHECK["judge"](
+        scene, frame, drawn(scene, metal, zoom=1.3, handle=handle, **other))[0]
+    kept = verdict(disc(1.9), move=(3, -2))
+    assert kept["ok"] and len(kept["handles"]) == 1 and kept["handles"][0][0] > 0.8, kept
+    for handle in ([], disc(1.7), [[[1.9, -0.05, 0.85], [1.9, -0.05, 1.2], 0.009]]):
+        assert verdict(handle)["why"] == "a handle is lost"
 
 
 def test_a_short_lost_bar_is_refused_on_a_restless_background():
@@ -176,7 +195,8 @@ def step(monkeypatch, tmp_path):
     monkeypatch.setenv("PHOTO_WORKER_TOKEN", "secret-of-the-site")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CODEX_HOME", raising=False)
-    monkeypatch.syspath_prepend(str(ROOT / "deploy/photo"))
+    for folder in ("src/render/photo", "deploy/photo"):  # On the computer with Blender all these files lie together.
+        monkeypatch.syspath_prepend(str(ROOT / folder))
     sys.modules.pop("finish", None)
     import finish
 
@@ -420,9 +440,35 @@ def test_words_come_from_the_order_and_never_from_the_client(step):
     assert "sliding leaves stay" in step.request({"partition_type": "sliding_3"})
     assert "every stripe is equally clear" in step.request({"matting": "matting_stripes"})
     # The opening of a fluted partition was painted as if glazed. The words for it must not make the pane beside it clear.
-    assert "strip of open air" in words and "ribbed glass begins again" in words and "never clear glass" in words
+    assert "strip of open air" in words and "is ribbed again" in words and "never clear glass" in words
     assert "open air" not in step.request({"partition_type": "swing", "glass_type": "1"}) + step.request({"partition_type": "sliding_3", "glass_type": "4"})
-    assert "its grip" in step.request({"partition_type": "sliding_3"}) and "grip" not in step.request({"partition_type": "sliding_3", "add_handle": False})
+    assert "one broad frosted band" in step.request({"matting": "matting_stripes", "matting_style": "band"})
+    assert "Both leaves" in step.request({"partition_type": "swing", "door_leaves": 2})
+
+
+SHAPES = ({"shape": "Прямая", "width_a": 0.8}, {"shape": "Прямая", "width_a": 3.0}, {"shape": "Г-образная", "width_a": 1.6, "width_b": 1.2},
+          {"shape": "Г-образная", "width_a": 1.6, "width_b": 1.2, "corner_entry": True},
+          {"shape": "П-образная", "width_a": 2.4, "width_b": 1.2, "width_c": 1.2}, {"shape": "Пятиугольная", "width_a": 1.0, "width_b": 1.0})
+MORE = ({}, {"add_handle": False}, {"door_leaves": 2}, {"on_bath": True}, {"handle_sections": [1], "cols": 3})
+
+
+@pytest.mark.parametrize("place, system", [("room", "framed"), ("room", "frameless"), ("office", "framed"), ("office", "frameless"), ("bathroom", None)])
+@pytest.mark.parametrize("kind", ["fixed", "swing", "sliding_2", "sliding_3", "sliding_4"])
+def test_the_painter_hears_of_the_very_handle_that_is_drawn(step, monkeypatch, place, system, kind):
+    """A sliding shower door has a round knob. The words asked for a bar there, and a bar is what the client would have seen."""
+    import layout
+
+    drawn = []
+    for name in ("_knob", "_pull", "_towel_handle"):
+        monkeypatch.setattr(layout, name, lambda *_, name=name: drawn.append(name))
+    said = {"knob": "_knob", "bar": "_pull", "posts": "_pull", "towel": "_towel_handle"}
+    for shape in SHAPES:
+        for more in MORE:
+            details = {"place": place, "system": system, "partition_type": kind, "height": 2.4, "cols": 2, **shape, **more}
+            drawn.clear()
+            layout.build(details)
+            assert set(drawn) == ({said[step.grip(details)]} if step.grip(details) else set()), details
+            assert not drawn or step.GRIP[step.grip(details)].split("{")[0] in step.request(details)
 
 
 def program(path, text):
@@ -587,6 +633,55 @@ def test_a_frame_never_stands_in_line_for_a_painter(worker, last_step):
     worker["PAINTING"].shutdown()
     assert sorted(worker["sent"][1:]) == [("PUT", "order-0/1", b"photograph"), ("PUT", "order-1/1", b"photograph")]
     assert not worker["WAITING"]
+
+
+def test_a_changed_order_does_not_wait_for_the_painter_of_the_old_one(worker, last_step):
+    """The client changes the order while its picture is painted, twice. The old pictures go nowhere, the new one is painted."""
+    drawn = threading.Event()
+    last_step.answer = lambda: drawn.wait(20) and b"photograph"
+    worker["tasks"] = [{"id": "order-1", "attempt": n, "job": JOB} for n in (1, 2, 3)]
+    assert all(worker["once"]() for _ in range(3))
+    assert list(worker["WAITING"]) == ["order-1/3"] and not worker["sent"]
+    worker["tasks"] = [{"id": f"order-{n}", "attempt": 1, "job": JOB} for n in (2, 3)]
+    assert worker["once"]() and worker["once"]()
+    assert worker["sent"] == [("PUT", "order-3/1", b"frame of blender")], "never more painters than there are places"
+    drawn.set()
+    worker["PAINTING"].shutdown()
+    assert sorted(worker["sent"][1:]) == [("PUT", "order-1/3", b"photograph"), ("PUT", "order-2/1", b"photograph")]
+    assert not worker["WAITING"] and not worker["BUSY"]
+
+
+def test_the_service_stops_also_in_the_middle_of_a_changed_order(worker):
+    """A signal interrupts the main thread wherever it is, also between the two lines that take the old order away."""
+    with worker["TAKING"]:
+        worker["WAITING"]["order-1/1"] = b"frame", "folder"
+        assert worker["taken"]("order-1/1") == (b"frame", "folder") and worker["taken"]("order-1/1") is None
+
+
+def test_frames_wait_for_the_site_when_the_service_is_stopped(worker, last_step, monkeypatch):
+    """The site is being updated at the same moment. Its half a minute must not cost the client the picture."""
+    drawn, before, ask, now = threading.Event(), signal.getsignal(signal.SIGTERM), worker["call"], [0.0]
+    last_step.answer = lambda: drawn.wait(20) and b"photograph"
+    assert worker["once"]()
+
+    def call(method, path, *rest):
+        if now[0] < 40:
+            raise urllib.error.URLError("the site is away")
+        return ask(method, path, *rest)
+
+    class Clock:
+        monotonic, sleep = staticmethod(lambda: now[0]), staticmethod(lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+    worker["call"] = call
+    monkeypatch.setitem(worker, "time", Clock)
+    monkeypatch.setattr(os, "_exit", lambda code: worker["sent"].append(code))
+    try:
+        worker["leave"]()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    drawn.set()
+    worker["PAINTING"].shutdown()
+    assert worker["sent"] == [("PUT", "order-1/2", b"frame of blender"), 0] and now[0] < 60
 
 
 def test_frames_go_out_when_the_service_is_stopped(worker, last_step, monkeypatch):

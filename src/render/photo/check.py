@@ -26,6 +26,7 @@ FOUND = 0.88
 BAR = 0.13            # So close to the colour of the metal a line across a whole pane is a bar.
 INVENTED = 0.30       # So much further from it the same place is on our own frame.
 HANDLE = 0.62         # So much of a handle has to be there. Good pictures had 0.70 and more, erased and lost handles up to 0.54.
+KNOB = 0.022, 0.030   # Only the disc of a knob is so thick, in metres: the rollers of a rail are thinner or thicker.
 STEP, STEPS = 0.35, 0.30  # So much of its step of colour an edge of metal keeps, and all edges of a part together. Good: from 0.47.
 FILL, OTHER = 0.08, 0.20  # So far the middle of a part may be from its metal without a step, and in any case. Good: up to 0.15.
 RIBS = 0.0018         # Fluted glass is above it, clear glass below: 0.0028 and more against 0.0009 and less.
@@ -311,17 +312,24 @@ def handles(scene, frame, picture):
     groups = []
     for a, b, radius in scene.get("rods", ()):
         a, b = np.array(a), np.array(b)
-        near = [some for some in groups if any(np.abs(one - other).sum() < 0.15 for one in (a, b) for rod in some for other in rod)]
-        groups = [some for some in groups if not any(some is one for one in near)] + [sum(near, []) + [(a, b)]]
+        near = [some for some in groups if any(np.abs(one - other).sum() < 0.15 for one in (a, b) for rod in some for other in rod[:2])]
+        groups = [some for some in groups if not any(some is one for one in near)] + [sum(near, []) + [(a, b, radius)]]
     project, found = projector(scene), []
     for some in groups:
-        ends, depth = project(np.array(max(some, key=lambda rod: np.linalg.norm(rod[0] - rod[1]))))
-        all_ends, depths = project(np.array(some).reshape(-1, 3))
+        knob = any(KNOB[0] < rod[2] < KNOB[1] for rod in some)
+        if knob:  # Its rods point at the viewer: what is seen of it is a disc, as high as it is wide.
+            middle = np.mean([end for rod in some for end in rod[:2]], axis=0)
+            up = np.array([0, 0, max(rod[2] for rod in some)])
+            some = [(middle - up, middle + up, 0.0)] + some
+        ends, depth = project(np.array(some[0][:2] if knob else max(some, key=lambda rod: np.linalg.norm(rod[0] - rod[1]))[:2]))
+        all_ends, depths = project(np.array([rod[:2] for rod in some]).reshape(-1, 3))
         size = np.hypot(*(ends[1] - ends[0]))
-        if min(depth.min(), depths.min()) < 0.1 or size < 12:
+        if min(depth.min(), depths.min()) < 0.1 or size < (6 if knob else 12):
             continue
         along = (ends[1] - ends[0]) / size
         aside = np.array([-along[1], along[0]])
+        if knob:
+            all_ends = np.concatenate([all_ends - aside * size / 2, all_ends + aside * size / 2])
         far, side = (all_ends - ends[0]) @ along, (all_ends - ends[0]) @ aside
         lengths, widths = np.arange(far.min() - 9, far.max() + 10), np.arange(side.min() - 6, side.max() + 7)
         corners = np.array([ends[0] + x * along + y * aside for x in (lengths[0], lengths[-1]) for y in (widths[0], widths[-1])])

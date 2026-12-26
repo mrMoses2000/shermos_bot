@@ -3,7 +3,6 @@
 Environment: SITE (https://…), PHOTO_WORKER_TOKEN, BLENDER (path to the program). Standard library only.
 PAINTERS turns on the last step, a photograph made from the finished frame, see finish.py. Without it nothing changes.
 """
-import contextlib
 import json
 import os
 import shutil
@@ -24,9 +23,10 @@ BLENDER = os.environ["BLENDER"]
 SCENE = Path(__file__).resolve().parent / "scene.py"
 IN_ALL = 780  # Seconds from the order to its photograph: after 15 minutes the client is told that the picture is late.
 AT_ONCE = 2  # So many pictures are painted beside each other.
-PAINTING = ThreadPoolExecutor(AT_ONCE)  # Stands idle unless PAINTERS is set.
+PAINTING = ThreadPoolExecutor(AT_ONCE * 2)  # Stands idle unless PAINTERS is set. The second half: painters of outdated orders.
 WAITING = {}  # Finished frames whose photograph is being painted. None: the picture is on its way to the site.
-TAKING = threading.Lock()
+BUSY = set()  # Places whose painter still works, also when nobody waits for its picture any more.
+TAKING = threading.RLock()  # The end of the service may interrupt the very thread that holds it.
 WIDTH, SAMPLES = os.environ.get("WIDTH", "1080"), os.environ.get("SAMPLES", "32")
 
 
@@ -100,8 +100,18 @@ def failed(task, exc):
 def taken(place):
     """The frame, for the one who sends the picture: either the thread below or the end of the service, never both."""
     with TAKING:
-        frame, WAITING[place] = WAITING.get(place), None
+        frame = WAITING.get(place)
+        if frame:
+            WAITING[place] = None
     return frame
+
+
+def forget(order):
+    """The client has changed this order: the painter of the old picture must not keep the place of the new one."""
+    with TAKING:
+        for place in [one for one in WAITING if one.rsplit("/", 1)[0] == order and WAITING[one]]:
+            del WAITING[place]
+            print("outdated", place, flush=True)
 
 
 def photograph(place, task, folder, picture, started):
@@ -114,24 +124,29 @@ def photograph(place, task, folder, picture, started):
         print("site", type(exc).__name__, getattr(exc, "code", ""), flush=True)
     finally:
         WAITING.pop(place, None)
+        BUSY.discard(place)
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def leave(*_):
     """The service is stopped: frames that still wait for their photograph go out as they are, or their clients would wait
-    until the site gives the order out again.
+    until the site gives the order out again. The site may be away for half a minute at this very moment, and systemd
+    waits for a minute and a half.
     """
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    end = time.monotonic() + 60
     for place in list(WAITING):
         frame = taken(place)
         if frame:
             picture, folder = frame
-            with contextlib.suppress(OSError):
-                deliver("PUT", place, picture, "image/png", tries=3, pause=3)
+            try:
+                deliver("PUT", place, picture, "image/png", tries=max(1, round((end - time.monotonic()) / 5)), pause=5)
                 print("done", place, "without its photograph, the service stops", flush=True)
+            except OSError as exc:
+                print("lost", place, "the service stops:", type(exc).__name__, getattr(exc, "code", ""), flush=True)
             shutil.rmtree(folder, ignore_errors=True)
             WAITING.pop(place, None)
-    end = time.monotonic() + 30
+    end = time.monotonic() + 20
     while WAITING and time.monotonic() < end:
         time.sleep(0.1)
     os._exit(0)
@@ -142,11 +157,12 @@ def once():
     if not answer:
         return False
     task, folder, later = json.loads(answer), None, False
+    forget(task["id"])
     started = time.monotonic() - task.get("waited", 0)
     try:
         folder = tempfile.mkdtemp(prefix="photo-")
         picture = render(task["job"], folder, task.get("seconds", 600))
-        later = photographed(task) and len(WAITING) < AT_ONCE  # Nobody stands in line for a painter.
+        later = photographed(task) and len(WAITING) < AT_ONCE and len(BUSY) < AT_ONCE * 2  # Nobody stands in line for a painter.
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         failed(task, exc)
         return True
@@ -156,6 +172,7 @@ def once():
     if later:
         place = f"{task['id']}/{task['attempt']}"
         WAITING[place] = picture, folder
+        BUSY.add(place)
         PAINTING.submit(photograph, place, task, folder, picture, started)
     else:
         send(task, picture, started)

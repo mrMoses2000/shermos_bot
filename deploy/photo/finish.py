@@ -24,6 +24,8 @@ import time
 import uuid
 from pathlib import Path
 
+from layout import door_leaves, free_screen, product
+
 PAINTERS = [name for name in map(str.strip, os.environ.get("PAINTERS", "").split(",")) if name in ("agy", "codex")]
 AGY, AGY_MODEL = os.environ.get("AGY", "agy"), os.environ.get("AGY_MODEL", "gemini-helium-low")
 CODEX, CODEX_MODEL = os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL", "gpt-6.2-sol")
@@ -51,7 +53,19 @@ GLASS = {"1": "clear colourless transparent glass",
 METAL = {"1": "matte black", "2": "white", "3": "pale silver aluminium", "4": "warm orange-brown bronze", "5": "warm yellow gold"}
 FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing can be made out behind it. ",
          "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
-                            "stripe is equally clear in every pane and keeps its height, thickness and place. "}
+                            "stripe is equally clear in every pane and keeps its height, thickness and place. ",
+         "band": "Across every pane runs one broad frosted band: even, milky and pale from its lower to its upper edge, nothing can be made out behind it. "
+                 "Below it and above it the glass is clear, there are no stripes and no lines in it; both edges of the band keep their height. "}
+# What layout.py draws, so that nobody has to guess it from a few dark points.
+GRIP = {
+    "knob": " On the glass of {door} sits a small round knob, a flat metal disc as wide as three fingers, on both sides of the glass at half height: "
+            "it is a disc in Image 1 and stays a disc of the same size in the same place, never a bar, a pull or a towel rail.",
+    "towel": " Its vertical grip and its towel bar keep their exact shape, length, thickness and place.",
+    "bar": " At half height on the upright of a leaf stands its grip, a slim vertical bar as long as a hand, of the same metal, seen in "
+           "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.",
+    "posts": " {handle} a slim straight bar on two thin posts, one on either side of the door, both as visible as in Image 1: exact shape, "
+             "length, thickness and place.",
+    "": " It has no handle, knob or grip in Image 1 and gets none."}
 
 
 class Failed(Exception):
@@ -62,24 +76,38 @@ class Silent(Failed):
     """No answer in the given time."""
 
 
+def grip(details):
+    """Which handle layout.py draws on the door: a name from GRIP. None: there is no door."""
+    kind, (place, system) = str(details.get("partition_type") or "fixed"), product(details)
+    if kind == "fixed":
+        return "bar" if system == "framed" and details.get("add_handle", True) and (details.get("handle_sections") or details.get("door_sections")) else None
+    if not details.get("add_handle", True) or free_screen(details):
+        return ""
+    if system == "framed":
+        return "bar" if kind.startswith("sliding") else "posts"
+    if kind.startswith("sliding") or place == "bathroom" and door_leaves(details) == 2:
+        return "knob"
+    return "towel" if place == "bathroom" else "posts"
+
+
 def request(details):
     """The words for the painter. Only our own words: nothing that a client wrote gets in here."""
-    kind, home = str(details.get("partition_type") or "fixed"), details.get("place")
+    kind, home, two = str(details.get("partition_type") or "fixed"), details.get("place"), door_leaves(details) == 2
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
-    door, grip = "", details.get("add_handle", True)
+    door, handle = "", grip(details)
     if kind == "swing":
-        door = " The hinged door stands open at the same angle and on the same side."
+        door = (" Both leaves of the hinged door stand open at the same angles, each on its own side." if two else
+                " The hinged door stands open at the same angle and on the same side.")
         if str(details.get("glass_type")) == "4":  # Without these words the opening is painted as if it had glass, too.
-            door += (" Between the free edge of the door and the next metal upright is a narrow strip of open air: only in this strip the room "
-                     "is in sharp focus, as in Image 1, and right behind that upright the ribbed glass begins again.")
-        if grip:
-            door += (" Its vertical grip and its towel bar keep their exact shape, length, thickness and place." if home == "bathroom" else
-                     " Its handle is a slim straight bar on two thin posts, one on either side of the door, both as visible as in Image 1: exact shape, length, thickness and place.")
+            door += (f" {'Between the free edges of the two leaves' if two else 'Between the free edge of the door and the upright or the wall next to it'} is a strip "
+                     "of open air: only in this strip the room is in sharp focus, as in Image 1. Every pane of glass beside it, also the one "
+                     "right behind that upright, is ribbed again.")
     elif kind.startswith("sliding"):
         door = " The sliding leaves stay exactly where they are, none is opened or closed."
-        if grip:
-            door += (" At half height on the upright of a leaf stands its grip, a slim vertical bar as long as a hand, of the same metal, seen in "
-                     "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.")
+    if handle is not None:
+        door += GRIP[handle].format(door="each door leaf" if two or kind == "sliding_4" or details.get("corner_entry") else "the door leaf",
+                                    handle="The handle of each leaf is" if two else "Its handle is")
+    frost = FROST.get("band" if details.get("matting") == "matting_stripes" and details.get("matting_style") == "band" else details.get("matting"), "")
     return "\n".join([
         "Use case: sketch-to-render, precise edit of Image 1",
         "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light",
@@ -90,7 +118,7 @@ def request(details):
         "Materials/textures: every wall, floor, ceiling and piece of furniture keeps its own material, colour and pattern from Image 1, "
         "only with real texture; the same floor boards or tiles, the same marble veins",
         f"Subject: the made-to-measure glass partition. Glass: {GLASS.get(str(details.get('glass_type') or '1'), 'the same glass')}. "
-        f"{FROST.get(details.get('matting'), '')}Metal: {METAL.get(str(details.get('frame_color') or '1'), 'the same colour')}, "
+        f"{frost}Metal: {METAL.get(str(details.get('frame_color') or '1'), 'the same colour')}, "
         f"the very shade and saturation of Image 1, not greyer, not darker, flat plain profiles.{door} "
         "No hinge, lock, keyhole, clamp or screw is added where Image 1 has none. Reflections in the glass are faint and show only what stands in this room. "
         "Seen through the glass is only what Image 1 shows there: what is blurred or unclear stays unclear, never guess a window, a wall, "
