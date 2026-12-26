@@ -60,13 +60,17 @@ def request(details):
     door, grip = "", details.get("add_handle", True)
     if kind == "swing":
         door = " The hinged door stands open at the same angle and on the same side."
+        if str(details.get("glass_type")) == "4":  # Without these words the opening is painted as if it had glass, too.
+            door += (" Between the free edge of the door and the next metal upright is a narrow strip of open air: only in this strip the room "
+                     "is in sharp focus, as in Image 1, and right behind that upright the ribbed glass begins again.")
         if grip:
             door += (" Its vertical grip and its towel bar keep their exact shape, length, thickness and place." if home == "bathroom" else
-                     " Its handle is a slim straight bar on two thin posts, one on either side of the door: exact shape, length, thickness and place.")
+                     " Its handle is a slim straight bar on two thin posts, one on either side of the door, both as visible as in Image 1: exact shape, length, thickness and place.")
     elif kind.startswith("sliding"):
         door = " The sliding leaves stay exactly where they are, none is opened or closed."
         if grip:
-            door += " The small slim grip on the upright of a leaf is easy to miss: it must stay clearly visible in its place."
+            door += (" At half height on the upright of a leaf stands its grip, a slim vertical bar as long as a hand, of the same metal, seen in "
+                     "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.")
     return "\n".join([
         "Use case: sketch-to-render, precise edit of Image 1",
         "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light",

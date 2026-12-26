@@ -261,7 +261,10 @@ def test_words_come_from_the_order_and_never_from_the_client(step):
     assert "ignore" not in words and "996" not in words
     assert "sliding leaves stay" in step.request({"partition_type": "sliding_3"})
     assert "every stripe is equally clear" in step.request({"matting": "matting_stripes"})
-    assert "doorway" not in words and "never clear glass" in words  # «No glass in the doorway» once made the pane beside it clear.
+    # The opening of a fluted partition was painted as if glazed. The words for it must not make the pane beside it clear.
+    assert "strip of open air" in words and "ribbed glass begins again" in words and "never clear glass" in words
+    assert "open air" not in step.request({"partition_type": "swing", "glass_type": "1"}) + step.request({"partition_type": "sliding_3", "glass_type": "4"})
+    assert "its grip" in step.request({"partition_type": "sliding_3"}) and "grip" not in step.request({"partition_type": "sliding_3", "add_handle": False})
 
 
 def program(path, text):
