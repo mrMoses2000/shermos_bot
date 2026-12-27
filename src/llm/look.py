@@ -287,8 +287,8 @@ def _written(seen: Seen) -> str:
             (sure if certain else doubt).append(f"{word} {_m(size)}")
             codes += [f"{code}={size:g}"] if certain else []
     sure += [words for words, _ in sides]
-    if seen.shape == "three_walls" and sizes.width_left and sizes.width_right:
-        codes += [f"width_b={sizes.width_left:g}", f"width_c={sizes.width_right:g}"]
+    if seen.shape == "three_walls":
+        codes += [f"{code}={size:g}" for code, size in (("width_b", sizes.width_left), ("width_c", sizes.width_right)) if size]
     elif len(sides) == 1:
         codes += [f"width_b={sides[0][1]:g}", f"shape_side={'left' if sizes.width_left else 'right'}"]
     if sizes.door_width:
@@ -306,11 +306,13 @@ def _written(seen: Seen) -> str:
     elif sizes.above == "wall" and sizes.ceiling and sizes.height and sizes.height_sure and 0 < sizes.ceiling - sizes.height <= 2.5:
         codes.append(f"ceiling_gap_mm={round((sizes.ceiling - sizes.height) * 1000)}")
     absent = [word for size, word in ((sizes.width, "ширины"), (sizes.height, "высоты")) if not size]
+    if len(sides) < {"corner": 1, "three_walls": 2}.get(seen.shape or "", 0):
+        absent.append("длины второй боковой стены" if sides else "длины боковых стен" if seen.shape == "three_walls" else "длины боковой стены")
     return "".join((
         f" Размеры с чертежа: {'; '.join(sure)}." if sure else "",
         f" Прочитано неуверенно, переспроси: {'; '.join(doubt)}." if doubt else "",
         f" Вокруг: {'; '.join(around)}." if around else "",
-        f" На чертеже нет {' и '.join(absent)}, спроси." if absent else "",
+        f" На чертеже нет: {', '.join(absent)}. Спроси." if absent else "",
         f" Коды размеров: {', '.join(codes)}." if codes else ""))
 
 

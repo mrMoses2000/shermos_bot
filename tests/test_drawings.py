@@ -42,7 +42,7 @@ def test_sizes_of_a_drawing_become_facts_and_codes():
 
 def test_what_is_missing_or_unsure_has_to_be_asked():
     text = look.describe(Seen(**DRAWN, sizes=Sizes(**FRONT | {"height": None, "width_sure": False})))
-    assert "Прочитано неуверенно, переспроси: ширина 1,2 м." in text and "На чертеже нет высоты, спроси." in text
+    assert "Прочитано неуверенно, переспроси: ширина 1,2 м." in text and "На чертеже нет: высоты. Спроси." in text
     assert "width_a" not in text and "height=" not in text and "ceiling_gap_mm" not in text
     text = look.describe(Seen(**DRAWN))
     assert "Размеры на нём прочитать не удалось, спроси их." in text and "Коды размеров" not in text
@@ -55,7 +55,11 @@ def test_side_walls_and_leaves_in_front_of_the_wall():
     assert "передняя стена 1,3 м; правая боковая стена 0,85 м" in text and "width_a=1.3, width_b=0.85, shape_side=right" in text
     three = Sizes(view="plan", unit="m", width="3", width_left="2", width_right="2,5", width_sure=True)
     text = look.describe(Seen(subject="partition", drawing=True, shape="three_walls", sizes=three))
-    assert "width_a=3, width_b=2, width_c=2.5" in text and "shape_side" not in text
+    assert "width_a=3, width_b=2, width_c=2.5" in text and "shape_side" not in text and "На чертеже нет: высоты. Спроси." in text
+    text = look.describe(Seen(subject="partition", drawing=True, shape="three_walls", sizes=three.model_copy(update={"width_right": None})))
+    assert "width_b=2." in text and "width_c" not in text and "shape_side" not in text and "длины второй боковой стены" in text
+    text = look.describe(Seen(subject="partition", drawing=True, shape="corner", sizes=Sizes(**FRONT)))
+    assert "На чертеже нет: длины боковой стены. Спроси." in text and "width_b" not in text
     text = look.describe(Seen(**DRAWN, sizes=Sizes(**FRONT | {"on_wall": True})))
     assert "slide_on_wall=true" in text and "вдоль стены" in text
 
