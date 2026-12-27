@@ -20,6 +20,9 @@ args = sys.argv[sys.argv.index("--") + 1:]
 JOB, OUT = json.loads(Path(args[0]).read_text(encoding="utf-8")), args[1]
 WIDTH, SAMPLES = int(args[2]) if len(args) > 2 else 1200, int(args[3]) if len(args) > 3 else 48
 P = build(JOB["details"])
+# The closed and the open picture have one room and one camera, so both are planned for the doors in both places.
+BOTH = [build({**JOB["details"], "view": view})["parts"] for view in ("closed", "open") if JOB["details"].get("view")]
+MOVING = [part for pair in zip(*BOTH) if pair[0] != pair[1] for part in pair]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 SCENE = bpy.context.scene
 
@@ -298,7 +301,7 @@ CORNER = P["shape"] in ("Г-образная", "Пятиугольная")
 LEFT = P["side"] == "left"
 # The viewer stands on the side where the door is.
 SIDE_DOOR = P["place"] != "bathroom" and P["side_door"]
-FLIP = -1 if (CORNER and LEFT) or SIDE_DOOR == "left" else 1
+FLIP = -1 if (CORNER and LEFT) or SIDE_DOOR == "left" or (MOVING and P.get("hinge") == "right") else 1
 
 
 def mx(x):
@@ -309,6 +312,22 @@ def mx(x):
 def mspan(x0, x1, *rest, **extra):
     a, b = sorted((mx(x0), mx(x1)))
     return span(a, b, *rest, **extra)
+
+
+def ends(part):
+    """Both ends of a part, seen from above."""
+    if part["k"] == "rod":
+        return [tuple(part["a"][:2]), tuple(part["b"][:2])]
+    half, turn = part["s"][0] / 2, radians(part["yaw"])
+    return [(part["c"][0] + s * half * cos(turn), part["c"][1] + s * half * sin(turn)) for s in (-1, 1)]
+
+
+SWEPT = [(mx(x), y) for part in MOVING for x, y in ends(part)]  # A door moves between these points.
+
+
+def aside(x, half, front):
+    """The place for furniture behind y=`front`, `half` as wide: at `x` or further from the partition, where no door comes."""
+    return max([x] + [u + half + 0.05 for u, y in SWEPT if y > front - 0.05])
 
 
 def ribbed():
@@ -453,9 +472,14 @@ def bathroom():
         x0 = -2.2
     elif door:
         x1 = max(x1, W + 2.2)
-    tub_end = max(1.7, W) if P["free_end"] and P["on_bath"] else W
-    if P["free_end"] and P["on_bath"]:
+    screen = P["free_end"] and P["on_bath"]
+    tub_end = max(1.7, W) if screen else W
+    niche = closed or (screen and mx(EYE.x) + 0.35 > tub_end)  # The room goes on beside the bath, the viewer stands there.
+    if screen and not niche:
         x1 = tub_end
+    else:
+        x0, x1 = min(x0, mx(EYE.x) - 0.35) if three else 0.0, max(x1, tub_end + 1.3, mx(EYE.x) + 0.35)
+    front = min(front, EYE.y - 0.35)
     ceiling = max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
     mspan(x0 - 0.3, x1 + 0.3, front, D + 0.1, -0.1, 0, STONE["z"])
     mspan(x0, x1, front, D, ceiling, ceiling + 0.1, WHITE)
@@ -465,9 +489,9 @@ def bathroom():
     SIDE_WALLS.append((mspan(x0 - 0.1, x0, front, D, 0, ceiling, MARBLE["x"]), mx(x0)))
     SIDE_WALLS.append((mspan(x1, x1 + 0.1, front, D, 0, ceiling, MARBLE["x"]), mx(x1)))
     mspan(x0, x1, front - 0.1, front, 0, ceiling, PAINT).visible_camera = False
-    if closed:  # The opening is a niche: a solid block stands next to it.
-        span(W, x1, 0.0, D, 0, ceiling, MARBLE["y"])
-        span(W - 0.002, W, 0.0, D, 0, ceiling, MARBLE["x"])
+    if niche:  # A solid block stands next to the opening.
+        mspan(tub_end, x1, 0.0, D, 0, ceiling, MARBLE["y"])
+        mspan(tub_end - 0.002, tub_end, 0.0, D, 0, ceiling, MARBLE["x"])
     if P["on_bath"]:
         bath(*sorted((mx(0), mx(tub_end + (0.045 if CORNER else 0)))), D)
     elif BASE:
@@ -480,22 +504,17 @@ def bathroom():
     if not P["on_bath"]:
         mspan(0.14, min(W - 0.14, 0.84), D - 0.16, D - 0.09, BASE - 0.002, BASE + 0.002, CHROME)
     if CORNER:
-        toilet(mx(W + 0.66), D)
-    elif closed:
-        vanity(W + 0.62, 0.0)
+        toilet(mx(aside(W + 0.66, 0.19, D - 0.55)), D)
+    elif niche:
+        vanity(mx(aside(tub_end + 0.62, 0.38, -0.47)), 0.0)
     elif three:
-        toilet(W + (0.9 if door == "right" else 0.5), D)  # Not in the way of a door in this wall.
+        toilet(aside(W + (0.9 if door == "right" else 0.5), 0.19, D - 0.55), D)  # Not in the way of a door in this wall.
     elif x1 > W + 0.7 and not P["on_bath"]:
         toilet(W + 0.52, D)
-    spots = [(mx(W * 0.5), D * 0.5), (mx(W * 0.5), -0.75), (mx(W + 0.8), min(D * 0.4, 0.5) if not closed else -0.75),
+    spots = [(mx(W * 0.5), D * 0.5), (mx(W * 0.5), -0.75), (mx(W + 0.8), min(D * 0.4, 0.5) if not niche else -0.75),
              (mx(W * 0.5), -2.0), (mx(W + 0.8), -2.0)]
     downlights(spots, ceiling, 38)
     lamp("AREA", (mx((x0 + x1) / 2), -1.3, ceiling - 0.05), 20, (1, 0.96, 0.91), (1.6, 1.8), (0, 0, -1))
-    if door:
-        return (-0.82 if three and door == "left" else 0.82, -0.57), 1.50
-    if P["free_end"] and P["on_bath"] and W >= 1.3:  # As long as the bath: from the side the viewer would stand in the wall.
-        return (0.15, -0.99), 1.50
-    return ((0.60, -0.80) if CORNER else (0.40, -0.92) if three else (0.42, -0.90) if P["free_end"] else (0.20, -0.98)), 1.50
 
 
 def back_shower(x, floor):
@@ -590,10 +609,8 @@ def meeting(x, y, length):
 
 def bath_end():
     """A fixed screen between the end of a bath and a washstand, both along the left wall."""
-    view = (0.72 * FLIP, -0.72), 1.55  # This room is never mirrored, and camera() turns the direction by FLIP.
-    camera(*view)
     # A large screen moves the viewer back, so the room grows with it. Otherwise he looks at the other side of a wall.
-    x1, back, front = max(2.6, SCENE.camera.location.x + 0.35), 2.05, min(-3.4, SCENE.camera.location.y - 0.35)
+    x1, back, front = max(2.6, EYE.x + 0.35), 2.05, min(-3.4, EYE.y - 0.35)
     ceiling = max(2.62, TOP + 0.30) if P["gap"] is None else TOP + max(0.015, P["gap"])
     span(-0.3, x1 + 0.3, front, back + 0.1, -0.1, 0, STONE["z"])
     span(0, x1, front, back, ceiling, ceiling + 0.1, WHITE)
@@ -617,7 +634,6 @@ def bath_end():
     span(0, 0.012, -1.45, -0.35, 1.15, 2.6, material("mirror", (0.9, 0.9, 0.9), 0.0, 1.0), 0.002)
     downlights([(1.2, -1.6), (0.4, 1.0), (1.4, 0.6)], ceiling, 45)
     lamp("AREA", (1.3, -1.0, ceiling - 0.05), 45, (1, 0.96, 0.91), (1.6, 2.4), (0, 0, -1))
-    return view
 
 
 def corridor():
@@ -685,24 +701,27 @@ def room():
     office = P["place"] == "office"
     straight = P["shape"] == "Прямая"
     beyond = 0.62 if P["room"] == "closet" else 3.6 if straight else D          # depth of the space behind the glass
-    margin = 0.0 if office and straight else 1.35
-    x0 = -margin if straight or P["shape"] == "П-образная" else 0.0
-    x1 = W + (margin if straight else 1.9)
+    # Glass in an office goes from wall to wall, unless its leaves run along the wall or the viewer has no room between the walls.
+    eye, across = mx(EYE.x), [x for x, _ in SWEPT]
+    margin = 0.0 if office and straight and "reach" not in P and 0.3 < eye < W - 0.3 else 1.35
+    x0 = min([-margin, eye - 0.35] + [x - 0.35 for x in across]) if margin and (straight or P["shape"] == "П-образная") else 0.0
+    x1 = max([W + (margin if straight else 1.9), eye + 0.35] + [x + 0.35 for x in across]) if margin else W
     # The client says how far the ceiling is. Nobody said it: a finished opening in a room, up to the ceiling in an office.
     gap = P["gap"]
-    front, ceiling = -5.4, TOP + (max(0.015, gap) if gap is not None else 0.015 if office else 0.30)
+    front = min(-5.4, EYE.y - 0.35)
+    ceiling = TOP + (max(0.015, gap) if gap is not None else 0.015 if office and "reach" not in P else 0.30)
     carpet = material("carpet", (0.10, 0.108, 0.118), 1.0)
     floor = STONE["z"] if office else OAK["z"]
     mspan(x0 - 0.4, x1 + 0.4, front, beyond + 0.1, -0.1, 0, floor)
     if office:
-        mspan(x0, x1 if straight else W, 0.02, beyond, 0, 0.004, carpet)
+        mspan(x0 if straight else 0.0, x1 if straight else W, 0.02, beyond, 0, 0.004, carpet)
     mspan(x0, x1, front, beyond, ceiling, ceiling + 0.1, WHITE)
     accent = PAINT if office else material("accent", (0.21, 0.25, 0.235), 0.9)
     mspan(x0, x1, beyond, beyond + 0.1, 0, ceiling, accent)
     mspan(x0 - 0.1, x0, front, beyond, 0, ceiling, PAINT)
-    mspan(x1, x1 + 0.1, front, beyond, 0, ceiling, PAINT).visible_camera = straight
+    mspan(x1, x1 + 0.1, front, beyond, 0, ceiling, PAINT)
     mspan(x0, x1, front - 0.1, front, 0, ceiling, PAINT).visible_camera = False
-    if straight and (gap or not office):  # Finished opening between two rooms.
+    if straight and (gap or margin):  # Finished opening between two rooms.
         for a, b in ((x0, 0.0), (W, x1)):
             span(a, b, -0.09, 0.09, 0, ceiling, PAINT)
             span(a, b, -0.104, -0.09, 0, 0.08, WHITE, 0.003)
@@ -729,7 +748,7 @@ def room():
         meeting(middle, beyond * 0.52, max(1.2, min(2.6, wide - 1.5)))
     else:
         window(middle - 0.95, middle + 0.95, beyond, 0.95, min(2.4, ceiling - 0.2))
-        sofa(middle, beyond) if beyond > 1.8 else None
+        sofa(middle, beyond) if beyond > 1.8 and wide > 2.4 else None  # In a small corner room its arms went through the glass.
     if office:
         panel = glow("panel", (1, 0.98, 0.95), 5)
         for x in (middle - wide * 0.25, middle + wide * 0.25):
@@ -742,17 +761,31 @@ def room():
             lamp("AREA", (middle, beyond * 0.5, ceiling - 0.05), 45, (1, 0.93, 0.84), (1.4, 1.2), (0, 0, -1))
         # Daylight from the near room.
         lamp("AREA", (x0 + 0.05 if FLIP > 0 else mx(x0) - 0.05, -2.6, 1.5), 130, (0.92, 0.96, 1.0), (1.9, 2.0), (FLIP, 0.1, -0.05))
-    if straight:
-        turn = -1 if P.get("hinge") == "right" else 1  # An open leaf is seen from the side of its free edge.
-        return (0.34 * turn, -0.94) if W > 1.1 else (0.2 * turn, -0.98), 1.45
-    if SIDE_DOOR:
-        return (0.80, -0.60), 1.55
-    return ((0.60, -0.80) if CORNER else (0.40, -0.92)), 1.55
 
 
 # ---------------------------------------------------------------- camera and render
 
+def viewpoint():
+    """Direction from the partition to the viewer and the height of his eyes."""
+    straight, three, swing = P["shape"] == "Прямая", P["shape"] == "П-образная", MOVING and P["kind"] == "swing"
+    if P["room"] == "screen":  # This room is never mirrored, and camera() turns the direction by FLIP.
+        return (0.72 * FLIP, -0.72), 1.55
+    if P["place"] == "bathroom":
+        if P["side_door"]:  # He goes round to the wall with the door, from the front he would see its edge only.
+            return (-0.82 if three and P["side_door"] == "left" else 0.82, -0.57), 1.50
+        if P["free_end"] and P["on_bath"] and W >= 1.3:  # As long as the bath: from the side he would stand in the wall.
+            return (0.15, -0.99), 1.50
+        return ((0.60, -0.80) if CORNER else (0.40, -0.92) if three else (0.42, -0.90) if P["free_end"] or swing else (0.20, -0.98)), 1.50
+    if straight and swing:  # Further aside: a wide open leaf points at a viewer who stands in front of it.
+        return (0.50, -0.87), 1.45
+    if straight:
+        turn = -1 if P.get("hinge") == "right" else 1  # An open leaf is seen from the side of its free edge.
+        return (0.34 * turn, -0.94) if W > 1.1 else (0.2 * turn, -0.98), 1.45
+    return ((0.80, -0.60) if SIDE_DOOR and "more" not in P else (0.60, -0.80) if CORNER or SIDE_DOOR else (0.40, -0.92)), 1.55
+
+
 def camera(direction, eye):
+    """Goes back until the whole partition is in the picture. Returns the place of the viewer: the room grows around him."""
     data = bpy.data.cameras.new("cam")
     o = bpy.data.objects.new("cam", data)
     SCENE.collection.objects.link(o)
@@ -761,11 +794,10 @@ def camera(direction, eye):
     xs, ys = zip(*P["points"])
     corners = [Vector((x, y, z)) for x in (min(xs), max(xs)) for y in {min(ys), max(ys)} for z in (max(0.0, BASE - 0.15), TOP)]
     middle = sum(corners, Vector()) / len(corners)
-    if SIDE_DOOR or "reach" in P:  # An open door reaches out of the walls and has to be in the picture too.
-        for part in (p for p in P["parts"] if p["m"].startswith("glass")):
-            half, turn = part["s"][0] / 2, radians(part["yaw"])
-            corners += [Vector((part["c"][0] + s * half * cos(turn), part["c"][1] + s * half * sin(turn), z))
-                        for s in (-1, 1) for z in (0.0, part["c"][2] + part["s"][2] / 2 + P.get("reach", 0))]
+    # An open door reaches out of the walls and has to be in the picture too.
+    for part in (P["parts"] if SIDE_DOOR or "reach" in P else []) + MOVING:
+        if part["m"].startswith("glass"):
+            corners += [Vector((x, y, z)) for x, y in ends(part) for z in (0.0, part["c"][2] + part["s"][2] / 2 + P.get("reach", 0))]
     side = Vector((direction[0] * FLIP, direction[1], 0)).normalized()
     ratio = data.lens / data.sensor_width * 2     # Focal length in half-widths of the picture.
     distance = 0.8
@@ -785,6 +817,7 @@ def camera(direction, eye):
         distance += 0.05
     o.location = place
     o.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
+    return place
 
 
 partition()
@@ -796,7 +829,8 @@ if P["room"] == "fins":
     data.sensor_width, data.lens, data.shift_y = 36, 25, -0.02
     SCENE.camera.location, SCENE.camera.rotation_euler = (W * 0.56, -1.45, 1.5), (radians(90), 0, radians(3))
 else:
-    camera(*(bathroom() if P["place"] == "bathroom" and P["room"] != "screen" else room()))
+    EYE = camera(*viewpoint())
+    bathroom() if P["place"] == "bathroom" and P["room"] != "screen" else room()
     for wall, x in SIDE_WALLS:  # A viewer behind a wall, or right beside it, looks through it.
         wall.visible_camera = (SCENE.camera.location.x - x) * (W / 2 - x) > 0 and abs(SCENE.camera.location.x - x) > 0.05
 world = bpy.data.worlds.new("w")
