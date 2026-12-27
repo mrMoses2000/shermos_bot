@@ -109,7 +109,7 @@ def pane_beside_door(details: dict) -> bool:
 def draws_from_layout(details: dict) -> bool:
     """The older catalogue renderer knows framed walls and straight sliding leaves. The rest is drawn from here."""
     kind, shape = details.get("partition_type") or "", details.get("shape")
-    return (product(details)[1] == "frameless" or kind == "swing"
+    return (product(details)[1] == "frameless" or kind == "swing" or on_wall(details)
             or (kind.startswith("sliding") and shape not in (None, "Прямая")))
 
 
@@ -209,11 +209,12 @@ def _fixed_pane(wall, u0, u1, z0, z1, zones, at_wall=(False, False), n=0.0):
             _clamps(wall, u, z0, z1, side)
 
 
-def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets=False, inside=False):
+def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets=False, inside=False, opened=False):
     """Fixed panes in the plane of the wall, doors hang on a straight rail beside them.
 
     `inside`: the rail and the doors are behind the fixed panes, as in every real shower, so water runs off into the tray.
     `door_left`: of two panes the left one is the door. `meets`: it meets the door of the next wall at the glass corner.
+    `opened`: the doors stand over the fixed panes, only the strip with the knob stays free.
     """
     length, lap, rail, way = wall.length, 0.045, z1 - 0.10, -1 if inside else 1
     hang, bottom, top = way * 0.046, z0 + 0.012, z1 - (0.002 if inside else 0.035)
@@ -240,7 +241,7 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets
             wall.box("metal", u, u + side * 0.045, rail - 0.026, rail + 0.026, way * 0.020, 0.034)
     if meets and corners[1]:  # One joint holds the rails of both walls.
         wall.box("metal", high - 0.022, high + 0.022, rail - 0.024, rail + 0.024, way * 0.024, 0.044)
-    for u0, u1, kind in panes:
+    for index, (u0, u1, kind) in enumerate(panes):
         if kind == "fixed":
             touching = (u0 == 0 and at_wall[0], u1 == length and at_wall[1])
             _fixed_pane(wall, u0, u1, z0, z1, zones, touching)
@@ -258,6 +259,11 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets
             u0 += 0.012
         elif corners[1] and u1 == length:
             u1 -= 0.012
+        if opened:
+            rest = 0.10 if handle else 0.02
+            # A door wider than the fixed pane stops at the end of the wall.
+            by = min(panes[index + 1][0] - rest - u0, high - 0.015 - u1) if gripped_left else max(panes[index - 1][1] + rest - u1, low + 0.015 - u0)
+            u0, u1 = u0 + by, u1 + by
         wall.glass(u0, u1, bottom, top, zones, hang)
         for u, side in ((u0, 1), (u1, -1)):
             wall.box("metal", u, u + side * 0.012, bottom, top, hang, 0.014)
@@ -272,12 +278,16 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets
 
 
 def _hung(wall, u, door, leaves, angle, hinge_right=False):
-    """Every hinged leaf as (its own frame, direction from the hinge, width). Two leaves hang on the outer edges."""
+    """Every hinged leaf as (its own frame, direction from the hinge, width). Two leaves hang on the outer edges.
+
+    At the end of the wall a leaf cannot open square: its handle would hit the wall of the room.
+    """
+    first, last = min(angle, 76.0 if u < 0.05 else 90.0), min(angle, 76.0 if u + door > wall.length - 0.05 else 90.0)
     if hinge_right and leaves == 1:
-        return [(wall.turned(u + door, angle), -1, door)]
-    hung = [(wall.turned(u, -angle), 1, door / leaves)]
+        return [(wall.turned(u + door, last), -1, door)]
+    hung = [(wall.turned(u, -first), 1, door / leaves)]
     if leaves == 2:
-        hung.append((wall.turned(u + door, angle), -1, door / leaves))
+        hung.append((wall.turned(u + door, last), -1, door / leaves))
     return hung
 
 
@@ -343,19 +353,19 @@ def _door_width(length, asked, alone, leaves=1):
     return door if length - door >= rest else length
 
 
-def _line_up(length, door, section, pane, usual=1.25, leaves=1):
+def _line_up(length, door, section, pane, usual=1.25, leaves=1, centred=False):
     """Fixed panes before the door, after the door, and the width of one. `section` is the door's number from the left."""
     glazed = length - door
     if glazed < 0.01:
         return 0, 0, 0.0
     count = max(1, round(glazed / pane)) if pane else ceil(glazed / usual - 1e-9)
-    if leaves == 2 and section != 1 and not pane:
+    if (leaves == 2 and section != 1 and not pane) or (centred and (count == 1 or not pane)):
         count += count % 2  # A double door usually stands in the middle, with a pane on each side.
     if door and section:
         if not pane:
             count = max(count, min(section - 1, int(glazed / 0.4)))
         before = min(section - 1, count)
-    elif leaves == 2:
+    elif leaves == 2 or centred:
         before = (count + 1) // 2
     else:
         # The door stands after the first panes, not in the corner, when the wall is long enough.
@@ -364,7 +374,7 @@ def _line_up(length, door, section, pane, usual=1.25, leaves=1):
 
 
 def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(), position=None, door=0, section=0,
-            angle=28, doors=1, full=True):
+            angle=28, doors=1, full=True, centred=False, opened=False):
     length = wall.length
     if kind == "fixed":
         _framed_leaf(wall, 0, length, 0, z1, rows, cols, zones)
@@ -384,9 +394,9 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
         side, after = length - door, 0
         # Bars are counted across the whole wall, so without panes beside the door all of them are in its leaves.
         bars = 1 if side else max(1, round(cols / doors))
-        if side and (section or doors == 2):
+        if side and (section or doors == 2 or centred):
             before, after, step = _line_up(length, door, section, (length - door) / (cols - doors) if cols > doors else 0,
-                                           0.95, doors)
+                                           0.95, doors, centred)
             side = before * step
         for start, end, panes in ((0, side, before if after else round(side / 0.95)), (side + door, length, after)):
             if end - start > 0.01:
@@ -418,18 +428,22 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
     if leaves == 4:
         width = (length + overlap * 2) / 4
     gripped = [number - 1 for number in sections if 1 <= number <= leaves] or front
+    # The door with the handle opens. Two doors that meet, in the middle or at a corner, open both.
+    moving = () if not opened else front if leaves == 4 or corner else gripped[:1]
     start = 0.0
     for index in range(leaves):
         n = 0.040 if index in front else 0.0
         end = start + width
-        _framed_leaf(wall, start, end, 0.006, z1 - head, rows, max(1, round(cols / leaves)), zones, n)
+        left, by = index == 0 or (leaves == 4 and index == 2) or position == "Лево", 0.0
+        if index in moving:  # It goes over its neighbour, away from the handle. The strip with the handle stays free.
+            by = (width - overlap - 0.045 * handle) * (1 if left and index < leaves - 1 else -1)
+        _framed_leaf(wall, start + by, end + by, 0.006, z1 - head, rows, max(1, round(cols / leaves)), zones, n)
         if handle and index in gripped:
-            left = index == 0 or (leaves == 4 and index == 2) or position == "Лево"
-            _pull(wall, start + 0.016 if left else end - 0.016, 0.96, 1.18, n, 0.006, 0.040)
+            _pull(wall, (start + 0.016 if left else end - 0.016) + by, 0.96, 1.18, n, 0.006, 0.040)
         start = end - (0.0 if leaves == 4 and index == 1 else overlap)
 
 
-def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True):
+def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True, centred=False):
     length = wall.length
     if kind == "swing":
         # «Каждая створка метровая»: the door is one of these panes, or two of them.
@@ -438,7 +452,7 @@ def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0,
         door, doors = 0, 1
     full = full or z1 <= 2.4
     top = z1 - 0.034 if full else 2.25  # A door up to the ceiling ends under the upper profile.
-    before, after, step = _line_up(length, door, section, pane, leaves=doors)
+    before, after, step = _line_up(length, door, section, pane, leaves=doors, centred=centred and bool(door))
     u = 0.0
     for index in range(before + after + (1 if door else 0)):
         if door and index == before:
@@ -468,6 +482,44 @@ def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0,
     for u, side, touching in ((0, 1, at_wall[0]), (length, -1, at_wall[1])):
         if touching:
             wall.box("metal", u, u + side * 0.022, 0, z1, 0, 0.026)
+
+
+def _in_front(wall, z1, zones, count, handle, opened, bars, gap):
+    """Leaves in front of the wall on a rail above the opening: they cover its edges, meet in the middle and go to both sides.
+
+    `bars`: rows and columns of a framed leaf, None for plain glass. `gap`: from the opening to the ceiling.
+    """
+    length, lap, hold = wall.length, 0.05, (0.045 if bars else 0.10) * handle
+    width, boxed, half, places = length / count + lap, gap < 0.17, count // 2, []
+    for index in range(count):
+        right = index >= half
+        # Of two leaves on one side the first stays next to the wall, the second one leads and goes over it.
+        order, leads = (count - 1 - index, index == half) if right else (index, index == half - 1)
+        start = (hold * leads - width) if opened else order * (width - lap) - lap
+        end, n = start + width - 0.002 * leads, RAIL + order * 0.05
+        u0, u1 = (length - end, length - start) if right else (start, end)
+        low, high = 0.008, z1 if boxed else z1 + 0.03
+        if bars:
+            _framed_leaf(wall, u0, u1, low, high, *bars, zones, n)
+        else:
+            wall.glass(u0, u1, low, high, zones, n)
+            for u, side in ((u0, 1), (u1, -1)):
+                wall.box("metal", u, u + side * 0.012, low, high, n, 0.014)
+        if handle and leads and bars:
+            _pull(wall, u0 + 0.016 if right else u1 - 0.016, 0.96, 1.18, n, 0.006, 0.040)
+        elif handle and leads:
+            _knob(wall, u0 + 0.065 if right else u1 - 0.065, min(1.02, z1 * 0.5), n)
+        places += [(u0 + 0.12, n), (u1 - 0.12, n)]
+    deep, ends = (count - half - 1) * 0.05, (-width - 0.04, length + width + 0.04)
+    if boxed:  # No place above the leaves: a closed box under the ceiling.
+        wall.box("metal", *ends, z1 - 0.055, z1 + min(gap, 0.012), RAIL + deep / 2, 0.056 + deep)
+        return
+    for n in sorted({n for _, n in places}):
+        wall.box("metal", *ends, z1 + 0.045, z1 + 0.085, n - 0.012, 0.008)
+    for u, n in places:
+        _hanger(wall, u, z1, n)
+        if not bars:
+            wall.rod("metal", (u, n - 0.012, z1 - 0.05), (u, n + 0.026, z1 - 0.05), 0.014)
 
 
 def _path(shape, side, a, b, c, door):
@@ -639,8 +691,13 @@ def _rails(wall, leaves, z0, z1, outer, slid, behind, free):
             continue
         wall.box("metal", a - 0.04, b + 0.04, z1 + 0.045, z1 + 0.085, RAIL - 0.012, 0.008)
         for at in (u0 + by + 0.12, u + by - 0.12):
-            wall.box("metal", at - 0.018, at + 0.018, z1 - 0.10, z1 + 0.12, RAIL + 0.021, 0.006)
-            wall.rod("metal", (at, RAIL - 0.014, z1 + 0.12), (at, RAIL + 0.016, z1 + 0.12), 0.036)
+            _hanger(wall, at, z1, RAIL)
+
+
+def _hanger(wall, u, z1, n):
+    """A strap with a wheel that runs on the bar of the rail."""
+    wall.box("metal", u - 0.018, u + 0.018, z1 - 0.10, z1 + 0.12, n + 0.021, 0.006)
+    wall.rod("metal", (u, n - 0.014, z1 + 0.12), (u, n + 0.016, z1 + 0.12), 0.036)
 
 
 def _doors(leaves, wide: float = 98) -> dict[int, float]:
@@ -765,7 +822,10 @@ def _fit(leaf: dict, width: float, height: float) -> dict:
 
 
 def build(details: dict) -> dict:
-    """Parts, room description and overall size for one order."""
+    """Parts, room description and overall size for one order.
+
+    `view`: "closed" and "open" are the two pictures of one partition. Without it hinged doors stand half open, sliding ones are closed.
+    """
     if details.get("plan"):
         return build_plan(details["plan"], details.get("place") or "room")
     place, system = product(details)
@@ -787,34 +847,40 @@ def build(details: dict) -> dict:
     for (x0, y0), (x1, y1) in zip(points, points[1:]):
         walls.append(Wall(parts, x0, y0, degrees(atan2(y1 - y0, x1 - x0)), hypot(x1 - x0, y1 - y0)))
     main, front, last = door_walls(details)
-    section, pane = int(_number(details, "door_section")), _number(details, "pane_width")
-    # A half-open door in the left wall would show the viewer its edge only.
-    wide_open = {"angle": 60} if main < front else {}
-    doors = door_leaves(details)
+    named, pane = int(_number(details, "door_section")), _number(details, "pane_width")
+    view, more, doors = details.get("view"), more_doors(details), door_leaves(details)
+    angle = {"closed": {"angle": 0.0}, "open": {"angle": 90.0}}.get(view, {})
     # A hinged door is as high as the partition. Glass above it is drawn only for a client who asked for a low door.
-    look = {**wide_open, "doors": doors, "full": details.get("door_full_height") is not False}
+    look = {"doors": doors, "full": details.get("door_full_height") is not False}
     gap = details.get("ceiling_gap_mm")
     free_end = free_screen(details)
     corner_entry = bool(details.get("corner_entry")) and shape == "Г-образная" and kind.startswith("sliding")
 
     for index, wall in enumerate(walls):
         at_wall = (index == 0, index == last and not free_end)
-        opens = index == main or corner_entry
+        opens = index == main or corner_entry or index in more
+        section = named if index == main else 0
         corner = ("end" if index == 0 else "start") if corner_entry else None
         if place == "bathroom" and not corner_entry:
             door_left = not free_end and door_on_left(details, index, last)
         else:
             door_left = index == 1 and shape == "Г-образная"
-        if system == "framed":
+        # A half-open door in the left wall would show the viewer its edge only.
+        turned = angle or ({"angle": 60} if index < front else {})
+        if on_wall(details):
+            _in_front(wall, top, zones, LEAVES[kind], handle, view == "open", _grid(details, shape, index) if system == "framed" else None,
+                      0.30 if gap in (None, "") else float(gap) / 1000)
+        elif system == "framed":
             rows, cols = _grid(details, shape, index)
             asked = details.get("handle_sections") or details.get("door_sections") or []
-            place_of_grip = int(asked[0]) if asked and 1 < cols >= int(asked[0]) else 0
+            if doors == 1 and index == main and asked and 1 < cols >= int(asked[0]):
+                section = section or int(asked[0])  # The handle is on the door.
             _framed(wall, top, zones, kind if opens else "fixed", rows, cols, handle, corner,
                     [int(k) for k in asked] if opens else (), details.get("handle_position"), _number(details, "door_width"),
-                    section or (place_of_grip if doors == 1 else 0), **look)  # The handle is on the door.
+                    section, centred=bool(more) and not section, opened=view == "open", **turned, **look)
         elif place != "bathroom" and not (opens and kind.startswith("sliding")):
             _frameless_office(wall, top, zones, kind if opens else "fixed", handle, at_wall, _number(details, "door_width"),
-                              section, pane, **look)
+                              section, pane, centred=bool(more) and not section, **turned, **look)
         elif not opens or kind == "fixed":
             _fixed_pane(wall, 0, wall.length, base, top, zones, at_wall)
             if shape != "Прямая" and not kind.startswith("sliding"):
@@ -823,23 +889,29 @@ def build(details: dict) -> dict:
             door = wall.length if shape == PENTAGON else _number(details, "door_width") or None
             _swing(wall, base, top, zones, at_wall, handle and not (on_bath and free_end), door,
                    tie=not (on_bath and free_end), leaves=doors, door_left=door_left,
-                   beside=bool(details.get("door_at")) and not free_end)
+                   beside=bool(details.get("door_at")) and not free_end, **angle)
         else:
             _sliding(wall, base, top, zones, 2 if corner_entry else LEAVES[kind], at_wall, handle, door_left, corner_entry,
-                     inside=place == "bathroom")
+                     inside=place == "bathroom", opened=view == "open")
     if free_end and kind == "fixed":
         # A walk-in screen needs a tie bar to the back wall.
         parts.append({"k": "rod", "m": "metal", "a": [a - 0.06, 0, top - 0.02], "b": [a - 0.06, 0.95 if not on_bath else 0.75, top - 0.02], "r": 0.009})
 
+    sides = {index for index in (main, *more) if index != front}
+    # The viewer of a niche stands on the side of the free edge, from there an open leaf is seen best.
+    hinge_right = (view and place == "bathroom" and kind == "swing" and shape == "Прямая" and doors == 1
+                   and not free_end and door_on_left(details, 0, 0))
     depth = max(y for _, y in points) or (0.75 if on_bath else 0.95 if place == "bathroom" else 0.0)
     return {
         "parts": parts, "place": place, "system": system, "shape": shape, "side": side, "kind": kind,
-        "side_door": kind != "fixed" and not corner_entry and main != front and ("left" if main < front else "right"),
+        "side_door": kind != "fixed" and not corner_entry and len(sides) == 1 and ("left" if min(sides) < front else "right"),
         "points": [[round(x, 4), round(y, 4)] for x, y in points], "width": a, "depth": depth,
         "base": base, "top": top, "on_bath": on_bath, "free_end": free_end,
         "gap": None if gap in (None, "") or place == "bathroom" else float(gap) / 1000,
         "room": _room(details, place),
         "glass": str(details.get("glass_type") or "1"), "metal": str(details.get("frame_color") or "1"),
+        **({"more": more} if more else {}), **({"hinge": "right"} if hinge_right else {}),
+        **({"reach": 0.17} if on_wall(details) else {}),  # The rail is above the opening.
     }
 
 
