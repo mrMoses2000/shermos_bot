@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 
@@ -1366,6 +1367,15 @@ async def _measurement_reminder_loop(pg_pool, interval_seconds: int = 60) -> Non
         await asyncio.sleep(interval_seconds)
 
 
+async def _keep_picture(redis_client: RedisClient, job: Job) -> str:
+    """A colleague sent a drawing from the number that is for commands. It waits until he writes «я клиент»."""
+    key = f"{as_client_key(job.phone_e164 or str(job.chat_id))}:pictures"
+    kept = json.loads(await redis_client.get_cached(key) or "[]")
+    await redis_client.set_cached(key, json.dumps([*kept, [job.update_id, job.media_path, job.text]][-6:]), AS_CLIENT_SECONDS)
+    return ("Картинку получил. С вашего номера я жду команды по заказам и замерам, а считаю и рисую для клиентов. "
+            f"Напишите «я клиент», и я сразу займусь {'этими картинками' if kept else 'этой картинкой'}.")
+
+
 async def process_manager_job(
     job: Job,
     pg_pool,
@@ -1398,28 +1408,31 @@ async def process_manager_job(
             key = as_client_key(job.phone_e164 or str(job.chat_id))
             if mode == "client":
                 await redis_client.set_cached(key, "1", AS_CLIENT_SECONDS)
-                if picture := await redis_client.get_cached(f"{key}:picture"):
-                    # The colleague sent it a moment ago and waits for an answer to it, not for a new question.
-                    await redis_client.delete_cached(f"{key}:picture")
-                    path, _, words = picture.partition("\n")
+                pictures = json.loads(await redis_client.get_cached(f"{key}:pictures") or "[]")
+                if job.msg_type == "image" and job.media_path:
+                    pictures.append([job.update_id, job.media_path, "Хочу такую перегородку"])
+                if pictures:
+                    # The colleague sent them a moment ago and waits for an answer to them, not for a new question.
+                    await redis_client.delete_cached(f"{key}:pictures")
                     await send_and_record(pg_pool, sender, "", job.chat_id, (
-                        "Хорошо, теперь отвечаю вам как клиенту и начну с вашей картинки. Чтобы вернуться, напишите «я мастер»."),
-                        bot_type="manager")
-                    await redis_client.enqueue_job("queue:incoming", job.model_copy(update={
-                        "bot_type": "client", "msg_type": "image", "media_path": path, "text": words or "Хочу такую перегородку"}))
+                        f"Хорошо, теперь отвечаю вам как клиенту и начну с {'ваших картинок' if len(pictures) > 1 else 'вашей картинки'}. "
+                        "Чтобы вернуться, напишите «я мастер»."), bot_type="manager")
+                    await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                    for update_id, path, words in pictures:
+                        await postgres.mark_update_status(pg_pool, update_id, "received")
+                        await redis_client.enqueue_job("queue:incoming", job.model_copy(update={
+                            "update_id": update_id, "bot_type": "client", "msg_type": "image", "media_path": path, "text": words,
+                            "raw_update": {}}))
                     return
             else:
                 await redis_client.delete_cached(key)
+                await redis_client.delete_cached(f"{key}:pictures")
             await send_and_record(pg_pool, sender, "", job.chat_id, (
                 "Хорошо, теперь отвечаю вам как клиенту. Напишите, что хотите сделать. Уведомления мастеру тоже будут "
                 "приходить сюда. Чтобы вернуться, напишите «я мастер»." if mode == "client" else
                 "Вернул. Снова жду от вас команды по заказам и замерам."), bot_type="manager")
-        elif settings.waha_url and job.msg_type == "image" and job.media_path:
-            key = as_client_key(job.phone_e164 or str(job.chat_id))
-            await redis_client.set_cached(f"{key}:picture", f"{job.media_path}\n{text}", AS_CLIENT_SECONDS)
-            await send_and_record(pg_pool, sender, "", job.chat_id, (
-                "Картинку получил. С вашего номера я жду команды по заказам и замерам, а считаю и рисую для клиентов. "
-                "Напишите «я клиент», и я сразу займусь этой картинкой."), bot_type="manager")
+        elif settings.waha_url and job.msg_type == "image" and job.media_path and not str(job.raw_update.get("text") or "").strip():
+            await send_and_record(pg_pool, sender, "", job.chat_id, await _keep_picture(redis_client, job), bot_type="manager")
         elif text.startswith("/start") or text.startswith("/health"):
             reply_markup = open_mini_app_keyboard(settings.mini_app_url) if settings.mini_app_url else None
             await send_and_record(
@@ -1565,6 +1578,8 @@ async def process_manager_job(
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
                 if settings.waha_url and tool == "cancel_measurement":
                     reply = f"Отменить можно в кабинете. Там же напишите причину, клиент её увидит: {settings.mini_app_url}/#measurements"
+                elif settings.waha_url and job.msg_type == "image" and job.media_path and tool in ("as_client", "hello", "unknown", None):
+                    reply = await _keep_picture(redis_client, job)  # «Нарисуй» under a drawing is no command for orders and visits.
                 elif settings.waha_url and tool == "hello":
                     reply = ("Здравствуйте! Сюда приходят новые расчёты, замеры и вопросы клиентов. Можно спросить «какие замеры "
                              "завтра» или «покажи последние заказы».")

@@ -9,7 +9,7 @@ import re
 from typing import Literal
 
 from PIL import Image
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.config import settings
 from src.llm.executor import look_at_file
@@ -112,6 +112,29 @@ class Sizes(BaseModel):
     slides: Literal["apart", "left", "right"] | None = None
     on_wall: bool = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def _one_unit(cls, data):
+        """A drawing has one unit, and sometimes the model guesses it wrong. All sizes together tell it better than each alone."""
+        unit = data.get("unit") if isinstance(data, dict) else "?"
+        if unit not in (None, "", "unknown", "mm", "cm", "m"):
+            return data
+        bare = {name: found[0] for name in _LIMITS if name not in ("wall_left", "wall_right")
+                and (found := _number(data.get(name))) and not found[1]}
+        stated = [unit] if unit in _UNITS else []
+        odd = {one: [name for name, number in bare.items() if not _LIMITS[name][0] <= number * _UNITS[one] <= _LIMITS[name][1]]
+               for one in (*stated, "mm", "cm", "m")}
+        best = min(odd, key=lambda one: len(odd[one]))  # The stated one comes first.
+        if not bare or stated == [best] and not odd[best]:
+            return data
+        sure = {} if not stated and [one for one in odd if not odd[one]] == [best] else {"width_sure": False, "height_sure": False}
+        return {**data, "unit": best, **dict.fromkeys(odd[best]), **sure}  # A size that makes no sense in it is asked for.
+
+    @model_validator(mode="after")
+    def _in_metres(self):
+        self.unit = "m"  # The worker reads this answer of the model container once more.
+        return self
+
     @field_validator("unit", "above", "slides", mode="before")
     @classmethod
     def _unknown(cls, value):
@@ -139,17 +162,23 @@ class Sizes(BaseModel):
         return metres(value, info.data.get("unit"), *_LIMITS[info.field_name])
 
 
-def metres(value, unit: str | None, least: float, most: float) -> float | None:
-    """«1100», «2,6 м», 260: the size in metres, or nothing when it makes no sense for this part."""
+def _number(value) -> tuple[float, str] | None:
+    """The number and the unit that is written beside it."""
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return None
     found = re.fullmatch(r"\D{0,3}(\d{1,3}(?: \d{3})+|\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?\.?", str(value).strip().lower())
-    if not found:
+    return (float(found[1].replace(" ", "").replace(",", ".")), found[2] or "") if found else None
+
+
+def metres(value, unit: str | None, least: float, most: float) -> float | None:
+    """«1100», «2,6 м», 260: the size in metres, or nothing when it makes no sense for this part."""
+    if not (found := _number(value)):
         return None
-    number = float(found[1].replace(" ", "").replace(",", "."))
-    own = _UNITS.get(found[2] or unit or "")
-    # The unit is often missing or guessed. The size itself tells it.
-    for scale in (own, 0.001, 0.01, 1.0):
+    number, written = found
+    own = _UNITS.get(written or unit or "")
+    # The unit of the drawing is often missing or guessed, then the size itself tells it. One that is written beside the number counts:
+    # «8 мм» is the glass and not a wall of eight metres.
+    for scale in (own,) if written else (own, 0.001, 0.01, 1.0):
         if scale and least <= number * scale <= most:
             return round(number * scale, 3)
     return None
@@ -399,10 +428,8 @@ async def _ask(question: str, image: bytes, seconds: float, read):
 async def _sizes(image: bytes) -> Sizes | None:
     try:
         sizes = await _ask(SIZES_QUESTION, image, SIZES_SECONDS, lambda text: Sizes.model_validate(_json(text)))
-    except OutOfQuota:
-        raise
-    except (TimeoutError, RuntimeError, ValueError):
-        return None  # The rest of the drawing is known, the bot asks for the sizes.
+    except (OutOfQuota, TimeoutError, RuntimeError, ValueError):
+        return None  # The rest of the drawing is known, the bot asks for the sizes. A slow Codex counts as a spent limit, too.
     with Image.open(io.BytesIO(image)) as picture:
         if not _fits(sizes, *picture.size):
             sizes.width_sure = sizes.height_sure = False

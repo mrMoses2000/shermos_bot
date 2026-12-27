@@ -105,8 +105,31 @@ async def test_a_size_that_contradicts_the_picture_is_asked_again(monkeypatch):
 async def test_unreadable_sizes_do_not_spoil_the_rest(monkeypatch):
     seen, asked = await _look(monkeypatch, DRAWN, "не вижу", TimeoutError())
     assert seen.sizes is None and seen.leaves == 2 and asked.await_count == 3
-    with pytest.raises(OutOfQuota):
-        await _look(monkeypatch, DRAWN, OutOfQuota(600))
+    # A slow Codex is reported as a spent limit. The client gets an answer now, not in a quarter of an hour.
+    seen, _ = await _look(monkeypatch, DRAWN, OutOfQuota(900))
+    assert seen.sizes is None and seen.leaves == 2
+
+
+@pytest.mark.parametrize("unit, wall", [("mm", 2300), ("cm", 230), ("m", 2.3), ("unknown", 2300)])
+def test_the_worker_reads_the_answer_of_the_model_container_unchanged(unit, wall):
+    """The container answered in metres and still named millimetres: a wall of 2,3 m became 2 cm."""
+    size = {"mm": (1400, 2300), "cm": (140, 230), "m": (1.4, 2.3), "unknown": (1400, 2300)}[unit]
+    seen = Seen(**DRAWN, sizes=Sizes(view="front", unit=unit, width=size[0], height=size[1], wall_left=wall, width_sure=True, height_sure=True))
+    again = Seen.model_validate(json.loads(json.dumps(seen.model_dump(mode="json"))))
+    assert again == seen and (again.sizes.width, again.sizes.height, again.sizes.wall_left) == (1.4, 2.3, 2.3) and again.sizes.width_sure
+
+
+@pytest.mark.parametrize("unit, given, read, sure", [
+    ("unknown", {"width": 350, "width_left": 210, "height": 270}, (3.5, 2.1, 2.7), True),   # Alone each of them would be something else.
+    ("unknown", {"width": 450, "height": 270}, (4.5, None, 2.7), True),
+    ("mm", {"width": 350, "height": 270}, (3.5, None, 2.7), False),                         # The unit was wrong: ask.
+    ("mm", {"width": 1100, "height": 2600}, (1.1, None, 2.6), True),
+    ("mm", {"width": "8 мм", "height": 2600}, (None, None, 2.6), True),                      # The glass, not a wall of eight metres.
+    ("mm", {"width": 3500, "width_left": 18, "height": 2600}, (3.5, None, 2.6), False),       # No unit fits all of them.
+    (None, {"width": "1,1 м", "height": 2600}, (1.1, None, 2.6), True)])
+def test_one_drawing_has_one_unit(unit, given, read, sure):
+    sizes = Sizes(unit=unit, width_sure=True, height_sure=True, **given)
+    assert (sizes.width, sizes.width_left, sizes.height) == read and sizes.width_sure is sizes.height_sure is sure
 
 
 def test_old_doors_do_not_follow_into_another_kind_of_partition():
@@ -126,6 +149,7 @@ def test_old_doors_do_not_follow_into_another_kind_of_partition():
 
 async def test_drawing_from_the_number_of_a_master_waits_for_the_client_mode(monkeypatch):
     """A master sent a drawing and asked for a picture. The answer was «Не понял, что сделать»."""
+    from src.llm import executor
     from src.models import Job
     from src.queue import worker
 
@@ -135,18 +159,41 @@ async def test_drawing_from_the_number_of_a_master_waits_for_the_client_mode(mon
     redis.get_cached.side_effect = kept.get
     redis.delete_cached.side_effect = lambda key: kept.pop(key, None)
     redis.enqueue_job.side_effect = lambda queue, job: jobs.append((queue, job))
+    answers, done = [], AsyncMock(return_value="Готово, подтвердил.")
     monkeypatch.setattr(settings, "waha_url", "http://waha")
     monkeypatch.setattr(worker.project_mode, "handle", AsyncMock(return_value=False))
+    monkeypatch.setattr(worker, "_handle_manager_slot_proposal", AsyncMock(return_value=False))
     monkeypatch.setattr(worker.postgres, "get_update_status", AsyncMock(return_value="received"))
+    monkeypatch.setattr(worker.postgres, "list_measurements", AsyncMock(return_value=[]))
+    monkeypatch.setattr("src.engine.visit_decisions.last_said", AsyncMock(return_value=""))
+    monkeypatch.setattr("src.llm.manager_tools.dispatch", done)
+    monkeypatch.setattr(executor, "call_llm", AsyncMock(side_effect=lambda *_: answers.pop(0)))
     monkeypatch.setattr(worker.postgres, "mark_update_status", AsyncMock(side_effect=lambda *args: marks.append(args[1:])))
     monkeypatch.setattr(worker, "send_and_record", AsyncMock(side_effect=lambda *args, **_: said.append(args[4])))
-    about = {"chat_id": 5, "user_id": 5, "channel": "whatsapp", "bot_type": "manager", "phone_e164": "70000000002"}
 
-    await worker.process_manager_job(Job(update_id=1, msg_type="image", media_path="a.jpg", text="нарисуй", **about), None, redis)
-    assert "«я клиент»" in said[-1] and not jobs and marks[-1] == (1, "completed")
-    await worker.process_manager_job(Job(update_id=2, text="я клиент", **about), None, redis)
-    (queue, job), = jobs
-    assert queue == "queue:incoming" and (job.bot_type, job.msg_type, job.media_path, job.text) == ("client", "image", "a.jpg", "нарисуй")
-    assert marks[-1] == (2, "processing"), "the client queue finishes this message"
-    await worker.process_manager_job(Job(update_id=3, text="я клиент", **about), None, redis)
-    assert len(jobs) == 1 and "Напишите, что хотите сделать" in said[-1], "the picture is used once"
+    async def send(number, text, picture=None):
+        await worker.process_manager_job(Job(
+            update_id=number, msg_type="image" if picture else "text", media_path=picture or "", text=text or "Пользователь отправил изображение.",
+            raw_update={"text": text}, chat_id=5, user_id=5, channel="whatsapp", bot_type="manager", phone_e164="70000000002"), None, redis)
+
+    answers.append('{"tool": "as_client", "args": {}}')
+    await send(1, "нарисуй", "a.jpg")
+    assert "«я клиент»" in said[-1] and "этой картинкой" in said[-1] and not jobs and marks[-1] == (1, "completed")
+    await send(2, "", "b.jpg")  # Without words the model is not even asked.
+    assert "этими картинками" in said[-1]
+    await send(3, "я клиент")
+    assert [(queue, job.update_id, job.bot_type, job.msg_type, job.media_path) for queue, job in jobs] == [
+        ("queue:incoming", 1, "client", "image", "a.jpg"), ("queue:incoming", 2, "client", "image", "b.jpg")]
+    assert jobs[0][1].text == "нарисуй" and "ваших картинок" in said[-1]
+    assert marks[-3:] == [(3, "completed"), (1, "received"), (2, "received")], "the client queue finishes the pictures"
+    await send(4, "я клиент")
+    assert len(jobs) == 2 and "Напишите, что хотите сделать" in said[-1], "a picture is used once"
+    await send(5, "я клиент", "c.jpg")
+    assert jobs[-1][1].media_path == "c.jpg" and jobs[-1][1].text == "Хочу такую перегородку" and len(jobs) == 3
+    await send(6, "", "d.jpg")
+    await send(7, "я мастер")
+    await send(8, "я клиент")
+    assert len(jobs) == 3, "the picture was for a conversation that he has left"
+    answers.append('{"tool": "confirm_measurement", "args": {"measurement_id": 12}}')
+    await send(9, "подтверди замер 12", "e.jpg")
+    assert said[-1] == "Готово, подтвердил." and done.await_count == 1 and not any(key.endswith(":pictures") for key in kept)
