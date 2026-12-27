@@ -208,21 +208,23 @@ DRAWING = ("Рисуем, как ваша перегородка будет см
 def _views_html(token: str, keys: list[str], works=(), drawing: bool = False) -> str:
     """One strip: the ordered partition in the interior first, then photos of real works with a mark."""
     wait = f'<p class="wait">{DRAWING}</p>' if drawing else ""
-    items = [("Вид в интерьере", f"/o/{token}/render/{quote(str(key), safe='')}", False) for key in keys]
-    items += [(_work_title(work), f"/o/{token}/photo/{quote(str(work['photo_id']), safe='')}", True) for work in works]
+    # One picture needs no word about its door: old ones show it half open.
+    states = {"photo": "Закрыта", "photo_open": "Открыта"} if "photo_open" in keys else {}
+    items = [("Вид в интерьере", f"/o/{token}/render/{quote(str(key), safe='')}", states.get(key, "")) for key in keys]
+    items += [(_work_title(work), f"/o/{token}/photo/{quote(str(work['photo_id']), safe='')}", None) for work in works]
     if not items:
         return f'<section class="views">{wait}</section>' if wait else ""
     rules, inputs, shots, thumbs = [], [], [], []
     last = len(items) - 1
-    for index, (name, src, real) in enumerate(items):
-        name, src = e(name), e(src)
+    for index, (name, src, state) in enumerate(items):
+        name, src, real = e(name), e(src), state is None
         load = 'fetchpriority="high"' if index == 0 else 'loading="lazy"'
-        about = f"Пример работы. {name}" if real else f"Ваша перегородка. {name}"
+        about = f"Пример работы. {name}" if real else f"Ваша перегородка{f' {state.lower()}' if state else ''}. {name}"
         steps = "".join(
             f'<label class="step {cls}" for="v{target}" aria-hidden="true"><span>{sign}</span></label>'
             for cls, target, sign in (("prev", index - 1, "‹"), ("next", index + 1, "›")) if 0 <= target <= last)
         mark = '<span class="mark">Пример работы</span>' if real else ""
-        caption = f"<figcaption>{name}</figcaption>" if real else ""
+        caption = f"<figcaption>{name if real else state}</figcaption>" if real or state else ""
         shots.append(f'<figure class="shot s{index}{" work" if real else ""}"><img {load} decoding="async" alt="{about}" '
                      f'src="{src}?w=960">{mark}{steps}{caption}</figure>')
         if last:
@@ -230,7 +232,7 @@ def _views_html(token: str, keys: list[str], works=(), drawing: bool = False) ->
                          f"#v{index}:checked~.thumbs label[for=v{index}]{{border-color:var(--ink)}}"
                          f"#v{index}:focus-visible~.thumbs label[for=v{index}]{{outline:3px solid var(--ink);outline-offset:2px}}")
             inputs.append(f'<input type="radio" name="view" id="v{index}" aria-label="{about}"{" checked" if index == 0 else ""}>')
-            note = "<small>Пример</small>" if real else ""
+            note = f"<small>{'Пример' if real else state}</small>" if real or state else ""
             thumbs.append(f'<div class="thumb"><label for="v{index}"><img loading="lazy" decoding="async" alt="{about}" '
                           f'src="{src}?w=320">{note}</label></div>')
         else:

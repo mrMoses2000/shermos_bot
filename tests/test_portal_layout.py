@@ -87,6 +87,7 @@ async def test_page_shows_stage_views_price_without_scripts_or_outside_files(env
     # Only the picture in the interior. The 3D drafts are for our own checks.
     assert re.findall(r"/o/[^/]+/render/([^?\"]+)", html) == ["photo"]
     assert html.count("<img") == 1 and "Вид в интерьере" in html and "Рисуем" not in html
+    assert "Закрыта" not in html and "Открыта" not in html, "one picture needs no word about its door"
 
     # Real specs rendered, no fake gallery when empty
     for text in ("Ширина 2.4 м · Высота 2.6 м", "Прозрачное 8 мм", "Чёрный мат", "Матовые полосы", "1 × 2", "Лофт · Право", "39 352.50 KGS"):
@@ -309,8 +310,22 @@ async def test_small_render_is_reduced_and_only_two_widths_are_allowed(env, monk
     assert Image.open(BytesIO(small.content)).size == (320, 256)
     assert client.get(f"{base}/photo?w=5000").status_code == 422
     assert client.get(f"{base}/0deg?w=320").status_code == 404, "a 3D draft must not open even by its address"
-    order["render_paths"]["photo"] = "/etc/hosts"
-    assert client.get(f"{base}/photo?w=320").status_code == 404
+    assert client.get(f"{base}/photo_open?w=320").status_code == 404
+    order["render_paths"]["photo_open"] = str(source)
+    assert client.get(f"{base}/photo_open?w=320").status_code == 200
+    order["render_paths"] |= {"photo": "/etc/hosts", "photo_open": "/etc/hosts"}
+    assert client.get(f"{base}/photo?w=320").status_code == client.get(f"{base}/photo_open").status_code == 404
+
+
+async def test_a_door_is_shown_closed_and_open(env, monkeypatch):
+    order = _order(render_paths={"0deg": "/s/0.png", "photo_open": "/s/open.jpg", "photo": "/s/photo.jpg"})
+    monkeypatch.setattr(portal.postgres, "get_order", AsyncMock(return_value=order))
+    pool = AsyncMock()
+    pool.fetchrow.return_value, pool.fetch.return_value = None, []
+    html = (await portal.page(portal.order_link(order["request_id"]).split("/")[-1], pool)).body.decode()
+    assert re.findall(r"<img [^>]*/render/([a-z_]+)\?w=960", html) == ["photo", "photo_open"], "the closed one comes first"
+    assert re.findall(r"<figcaption>([^<]+)</figcaption>", html) == re.findall(r"<small>([^<]+)</small>", html) == ["Закрыта", "Открыта"]
+    assert 'alt="Ваша перегородка открыта. Вид в интерьере"' in html and "Пример" not in html
 
 
 async def test_page_says_that_the_picture_is_being_drawn(env, monkeypatch):

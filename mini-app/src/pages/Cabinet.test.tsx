@@ -101,6 +101,19 @@ describe("Orders", () => {
     expect(asked[0][0]).toContain("/api/orders/a41f7c20-demo/example");
   });
 
+  it("shows a door closed and open once both pictures are there", async () => {
+    const both = { ...order, request_id: "b2", render_paths: { ...order.render_paths, photo_open: "c.jpg" } };
+    server({ "/api/orders": () => ({ items: [order, both] }) });
+    await act(async () => root.render(<Orders initData={auth} />));
+    act(() => container.querySelectorAll<HTMLButtonElement>(".order-top").forEach((row) => row.click()));
+    expect(container.querySelectorAll(".order-more")).toHaveLength(2);
+    const shown = [...container.querySelectorAll(".order-states figure")];
+    expect(shown.map((one) => [one.textContent, one.querySelector("img")?.getAttribute("src")])).toEqual([
+      ["Закрыта", "https://cabinet.test/o/token/render/photo?w=960"],
+      ["Открыта", "https://cabinet.test/o/token/render/photo_open?w=960"],
+    ]);
+  });
+
   it("opens an order in place, moves it to the next stage and reloads the list", async () => {
     let status = "new";
     const send = server({ "/api/orders": () => ({ items: [{ ...order, status, progress: status === "new" ? 0.5 : 2 }] }) });

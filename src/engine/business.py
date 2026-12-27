@@ -223,7 +223,7 @@ def _number(value) -> str:
 VISIT_OFFER = "Если нравится, пришлём мастера на замер. Когда вам удобно?"
 
 
-PICTURE_SOON = "Картинку, как это будет смотреться в интерьере, пришлю сюда через несколько минут."
+PICTURE_SOON = "Как это будет смотреться в интерьере, пришлю сюда картинкой через несколько минут."
 
 
 def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, picture_soon: bool = False,
