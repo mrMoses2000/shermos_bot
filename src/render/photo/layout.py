@@ -487,7 +487,7 @@ def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0,
 def _in_front(wall, z1, zones, count, handle, opened, bars, gap):
     """Leaves in front of the wall on a rail above the opening: they cover its edges, meet in the middle and go to both sides.
 
-    `bars`: rows and columns of a framed leaf, None for plain glass. `gap`: from the opening to the ceiling.
+    `bars`: rows and columns of the whole framed wall, None for plain glass. `gap`: from the opening to the ceiling.
     """
     length, lap, hold = wall.length, 0.05, (0.045 if bars else 0.10) * handle
     width, boxed, half, places = length / count + lap, gap < 0.17, count // 2, []
@@ -500,7 +500,7 @@ def _in_front(wall, z1, zones, count, handle, opened, bars, gap):
         u0, u1 = (length - end, length - start) if right else (start, end)
         low, high = 0.008, z1 if boxed else z1 + 0.03
         if bars:
-            _framed_leaf(wall, u0, u1, low, high, *bars, zones, n)
+            _framed_leaf(wall, u0, u1, low, high, bars[0], max(1, round(bars[1] / count)), zones, n)
         else:
             wall.glass(u0, u1, low, high, zones, n)
             for u, side in ((u0, 1), (u1, -1)):

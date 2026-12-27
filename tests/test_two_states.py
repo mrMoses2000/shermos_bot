@@ -203,6 +203,17 @@ def test_leaves_run_in_front_of_the_wall(order):
     assert len({pane["c"][1] for pane in glass(opened)}) == (1 if count == 2 else 2)
 
 
+@pytest.mark.parametrize("kind, cols, inside", [("sliding_2", 2, 0), ("sliding_2", 4, 2), ("sliding_3", 3, 0), ("sliding_4", 4, 0)])
+@pytest.mark.parametrize("wall", [True, False])
+@pytest.mark.parametrize("view", ["closed", "open"])
+def test_bars_are_counted_across_the_whole_wall(kind, cols, inside, wall, view):
+    """In front of the wall every leaf got all bars of the wall: two leaves looked like four narrow panes."""
+    order = {"place": "room", "system": "framed", "shape": "Прямая", "partition_type": kind, "width_a": 3.6, "height": 2.5, "cols": cols,
+             "slide_on_wall": wall, "view": view}
+    upright = [part for part in build(order)["parts"] if part["m"] == "metal" and part["k"] == "box" and abs(part["s"][0] - 0.018) < 1e-6]
+    assert len(upright) == inside
+
+
 def test_only_a_straight_partition_in_a_room_slides_along_the_wall():
     for other in ({"place": "bathroom"}, {"shape": "Г-образная"}, {"partition_type": "swing"}, {"slide_on_wall": False}):
         order = {**ROOM, "partition_type": "sliding_2", "slide_on_wall": True, **other}
