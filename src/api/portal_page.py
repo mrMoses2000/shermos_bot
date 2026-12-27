@@ -5,9 +5,9 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import MATTING, MATTING_STYLES, ceiling_gap, door_place, price_label, product_name
+from src.engine.business import MATTING, MATTING_STYLES, ceiling_gap, door_extras, door_place, price_label, product_name
 from src.engine.order_stages import STAGES, progress
-from src.render.photo.layout import product
+from src.render.photo.layout import on_wall, product
 from src.utils.datetime_format import fmt_local
 
 ACTIVE = ("scheduled", "confirmed")
@@ -259,8 +259,10 @@ def _specs(params: dict, price: dict) -> str:
         size.append(gap[:1].upper() + gap[1:])
     if size:
         rows.append(("Размеры", " · ".join(size)))
-    if place := door_place(params):
+    if place := ", ".join(filter(None, (door_place(params), "" if on_wall(params) else door_extras(params)))):
         rows.append(("Дверь", place[:1].upper() + place[1:]))
+    if on_wall(params):
+        rows.append(("Открывание", "Створки едут вдоль стены перед проёмом"))
     if params.get("pane_width"):
         rows.append(("Створки", f"По {params['pane_width']:g} м".replace(".", ",")))
     metal = "Фурнитура" if product(params)[0] == "bathroom" else "Профиль"

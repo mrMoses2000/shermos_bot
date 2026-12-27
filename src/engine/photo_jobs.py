@@ -37,8 +37,13 @@ async def add_open_view(pool, order: dict) -> str:
     """The client asks to see the partition open, or closed, and has only one picture. "added": both are drawn now. "soon": they
     are on their way already. "": there is no door, or he has both.
     """
-    if not opens(order["details_json"]) or {"photo", "photo_open"} <= order["render_paths"].keys():
+    if not opens(order["details_json"]):
         return ""
+    if {"photo", "photo_open"} <= order["render_paths"].keys():
+        # Both are drawn. Did WhatsApp fail before the second one went out? Then it goes now.
+        return "soon" if await pool.fetchval("""
+            UPDATE photo_jobs SET status='ready', send_attempts=0, updated_at=now()
+            WHERE request_id=$1 AND status IN ('sent', 'failed') AND sent_pictures < 2 RETURNING true""", order["request_id"]) else ""
     # After a day nobody draws an old job any more, see `claim`.
     if await pool.fetchval("""
             SELECT true FROM photo_jobs WHERE request_id=$1 AND status IN ('pending', 'rendering', 'ready', 'sending')
@@ -208,7 +213,16 @@ async def tell_owners_who_paints(pool, out: str) -> None:
             pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{once}:{phone}")
 
 
+async def resume(pool) -> None:
+    """The bot stopped while it was sending, as every update does. Nobody else sends, so the job is free again. Old ones stay."""
+    await pool.execute("UPDATE photo_jobs SET status='ready' WHERE status='sending' AND updated_at > now() - interval '1 hour'")
+
+
 async def send_loop(pool, sender) -> None:
+    try:
+        await resume(pool)
+    except Exception as exc:
+        logger.exception("photo_resume_failed", extra={"error": str(exc)})
     while True:
         try:
             if await send_next(pool, sender):

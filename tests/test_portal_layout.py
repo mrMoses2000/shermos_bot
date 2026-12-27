@@ -350,7 +350,14 @@ async def test_page_names_the_place_of_the_door(env, monkeypatch):
     pool.fetchrow.return_value, pool.fetch.return_value = None, []
     html = (await portal.page(portal.order_link(order["request_id"]).split("/")[-1], pool)).body.decode()
     assert "<dt>Дверь</dt><dd>На левой стене, 2-я створка слева, если смотреть снаружи, ширина 1 м</dd>" in html
-    assert "<dt>Створки</dt><dd>По 1 м</dd>" in html
+    assert "<dt>Створки</dt><dd>По 1 м</dd>" in html and "Открывание" not in html
+    order["details_json"]["more_doors"] = ["front", "right"]
+    html = (await portal.page(portal.order_link(order["request_id"]).split("/")[-1], pool)).body.decode()
+    assert "ширина 1 м, ещё двери на передней стене и на правой стене</dd>" in html
+    order["details_json"] = {"place": "room", "system": "framed", "shape": "Прямая", "partition_type": "sliding_2", "width_a": 2.4,
+                             "height": 2.5, "slide_on_wall": True}
+    html = (await portal.page(portal.order_link(order["request_id"]).split("/")[-1], pool)).body.decode()
+    assert "<dt>Открывание</dt><dd>Створки едут вдоль стены перед проёмом</dd>" in html
 
 
 async def test_works_follow_the_interior_picture_in_the_same_strip(env, monkeypatch, tmp_path):

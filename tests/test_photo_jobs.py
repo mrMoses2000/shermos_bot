@@ -115,6 +115,37 @@ async def test_a_partition_without_a_door_has_no_views(shop):
     assert await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "one")) == ""
 
 
+async def test_the_second_picture_is_not_lost_when_the_bot_restarts_or_whatsapp_fails(shop):
+    await shop.order("one")
+    await drawn(shop)
+    names, broken = [], [RuntimeError("WAHA")] * 3
+
+    async def send_photo(_, chat, path, caption):
+        if path.endswith("_open.jpg") and broken:
+            raise broken.pop()
+        names.append(path.rsplit("/", 1)[1])
+
+    async def status():
+        return await shop.pool.fetchval("SELECT status FROM photo_jobs")
+
+    async def ask():
+        return await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "one"))
+
+    sender = SimpleNamespace(send_photo=send_photo)
+    for _ in range(3):
+        await photo_jobs.send_next(shop.pool, sender)
+    assert names == ["photo_1.jpg"] and await status() == "sent"
+    assert await ask() == "soon" and await photo_jobs.send_next(shop.pool, sender)  # «А открытой?» sends what is already drawn.
+    assert names == ["photo_1.jpg", "photo_1_open.jpg"] and await ask() == "" and await status() == "sent"
+    # The bot was updated between the two pictures.
+    await shop.pool.execute("UPDATE photo_jobs SET status='sending', sent_pictures=1")
+    await photo_jobs.resume(shop.pool)
+    assert await status() == "ready" and await photo_jobs.send_next(shop.pool, sender) and names[2:] == ["photo_1_open.jpg"]
+    await shop.pool.execute("UPDATE photo_jobs SET status='sending', updated_at = now() - interval '2 hours'")
+    await photo_jobs.resume(shop.pool)
+    assert await status() == "sending", "nobody wants a picture from yesterday"
+
+
 async def test_the_first_picture_is_not_sent_again_when_the_second_fails(shop):
     await shop.order("one")
     await drawn(shop)

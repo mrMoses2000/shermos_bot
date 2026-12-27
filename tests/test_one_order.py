@@ -208,6 +208,23 @@ async def test_no_picture_is_promised_when_nothing_changes(shop):
     assert not (await shop.orders())[0]["versions"]
 
 
+async def test_a_picture_comes_only_when_the_client_asks_to_see_the_door_open(shop, monkeypatch):
+    """The model repeats the action after «спасибо», too. Every such answer would draw and send the partition once more."""
+    from src.engine import photo_jobs
+
+    monkeypatch.setattr(settings, "photo_worker_token", "x" * 32)
+    again = AsyncMock(return_value="added")
+    monkeypatch.setattr(photo_jobs, "add_open_view", again)
+    await shop.ask("посчитайте", change={})
+    design = {**DESIGN}
+    for said, asked in (("спасибо, красиво", 0), ("а сколько ждать?", 0), ("покажите с открытой дверью", 1), ("ачык кылып көрсөтүңүзчү", 2),
+                        ("можно увидеть раздвинутой", 3), ("покажи закрытую", 4)):
+        answers = [{"reply_text": "Хорошо", "actions": {"render_partition": design}}, {"reply_text": "Хорошо", "actions": {}}]
+        shop.chat.model.side_effect = [json.dumps(answer) for answer in answers]
+        await shop.chat.handle(await shop.chat.arrive(said))
+        assert again.await_count == asked, said
+
+
 async def test_question_about_something_else_goes_to_the_master_with_phones_once(shop, monkeypatch):
     monkeypatch.setattr(settings, "manager_whatsapp_numbers", "77010203040,996700000004")
     await shop.ask("у меня в окне стекло треснуло", reply="Это подскажет мастер, передал ему.",

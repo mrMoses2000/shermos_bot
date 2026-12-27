@@ -45,6 +45,8 @@ _MEASUREMENT_FIELD_MAP = {
 }
 
 
+# «покажите открытой», «с раздвинутыми дверями», «ачык», «ашық», "open".
+_ASKS_VIEW = re.compile(r"откр|закр|раскр|раздвин|раздвиг|сдвин|задвин|распах|ачы[кл]|ашы[қкл]|жабы[қкл]|\bopen|\bclos", re.I)
 _SIZES = ("height", "width_a", "width_b", "width_c", "door_width", "pane_width")
 
 
@@ -331,8 +333,9 @@ async def apply_actions(
                         await photo_jobs.add(conn, existing_order["request_id"])
                 else:
                     result["render_reused"] = True
-                    if live and getattr(settings, "photo_worker_token", ""):
-                        # An order from before the two views has one picture. The client may want to see the other view.
+                    if live and getattr(settings, "photo_worker_token", "") and _ASKS_VIEW.search(said):
+                        # An order from before the two views has one picture. The client wants to see the other view. The model also
+                        # repeats this action by itself, after «спасибо» for example: then no picture may come.
                         result["pictures"] = await photo_jobs.add_open_view(pg_pool, existing_order)
             else:
                 if existing_order:

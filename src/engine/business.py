@@ -151,9 +151,12 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
         named["door_at"] = normalize_render_params({**details, **named}).get("door_at")
     elif details.get("door_at") in ("left", "right") and is_another_wall(details, {**details, **named}):
         named["door_at"] = None  # It was said about the previous wall.
-    place = door_place({**details, **named})
-    if named and place != door_place(details):
+    place = door_place({**door, **named})
+    if named and place and place != door_place(details):
         found.append(f"дверь {place}")
+    doors = {key: wanted[key] for key in ("door_wall", "more_doors", "slide_on_wall") if wanted.get(key) is not None}
+    if (extras := door_extras(normalize_render_params({**door, **doors}))) and extras != door_extras(details):
+        found.append(extras)
     return ", ".join(found)
 
 
@@ -181,7 +184,8 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
         found.append(f"дверь {places[1]}" + (f" (было {places[0]})" if places[0] else "") if places[1]
                      else "место двери не указано")
     extras = [door_extras(details) for details in (old, new)]
-    if extras[0] != extras[1]:
+    same_kind = len({str(details.get("partition_type")).split("_")[0] for details in (old, new)}) == 1
+    if extras[0] != extras[1] and (extras[1] or same_kind):  # Without sliding leaves nobody asks where they go.
         found.append(extras[1] or ("створки едут внутри проёма" if on_wall(old) else "других дверей нет"))
     if (old.get("pane_width") or 0) != (new.get("pane_width") or 0):
         found.append(f"створки по {_number(new['pane_width'])} м" if new.get("pane_width") else "ширина створок не указана")
