@@ -1,5 +1,6 @@
 """A changed design stays in the same order. Real database, no renderer and no model."""
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -53,7 +54,9 @@ async def test_new_glass_and_handle_change_the_same_order(shop):
     first = (await shop.orders())[0]
     quote = next(text for text in shop.sent if text.startswith("Готово"))
     assert quote.startswith("Готово! Расчёт здесь: "), "there are no works of this kind to promise"
-    assert "Как это будет смотреться в интерьере, пришлю сюда картинкой" in quote and "3D" not in "".join(shop.sent)
+    assert "Как это будет смотреться в интерьере, пришлю сюда картинкой" in quote
+    # The signed link is random letters, "3D" may be among them.
+    assert "3D" not in re.sub(r"https?://\S+", "", "".join(shop.sent))
     shop.chat.sender.send_photo.assert_not_awaited()
     assert "Новый расчёт" in (await shop.staff())[-1]
 
