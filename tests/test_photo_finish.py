@@ -587,7 +587,7 @@ def test_the_words_name_every_knob_and_the_side_it_is_seen_from(step):
     along = {"place": "office", "system": "frameless", "shape": "Прямая", "partition_type": "sliding_2", "width_a": 3.2, "height": 2.4,
              "slide_on_wall": True, "view": "open"}
     alone, both = (step.request({**along, "slide_on_wall": wall}) for wall in (False, True))
-    assert "each door" in both and "each door" not in alone, both
+    assert "On the glass of each of the two door leaves that meet" in both and "On the glass of the door leaf" in alone, both
     shower = {"place": "bathroom", "shape": "Прямая", "partition_type": "swing", "width_a": 1.6, "height": 2, "door_leaves": 2}
     assert step.grip(shower) == "knob"
     shut, ajar = (step.request({**shower, "view": view}) for view in ("closed", "open"))

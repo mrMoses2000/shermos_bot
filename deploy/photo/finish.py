@@ -129,11 +129,13 @@ def request(details, closed=False):
     kind, home, handle = str(details.get("partition_type") or "fixed"), details.get("place"), grip(details)
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
     door = _hinged(details) if kind == "swing" else _sliding(details) if kind.startswith("sliding") else ""
-    several = door_leaves(details) == 2 or more_doors(details) or on_wall(details)
+    several = door_leaves(details) == 2 or more_doors(details)
+    # Of three or four leaves only the two that meet have a handle.
+    which = ("each of the two door leaves that meet when they are closed" if kind == "sliding_4" or on_wall(details) else
+             "each door leaf" if several or details.get("corner_entry") else "the door leaf")
     if handle is not None:
         seen = "side" if handle == "knob" and kind == "swing" and details.get("view") == "open" else handle
-        door += GRIP[seen].format(door="each door leaf" if several or kind == "sliding_4" or details.get("corner_entry") else "the door leaf",
-                                    handle="The handle of each leaf is" if several else "Its handle is")
+        door += GRIP[seen].format(door=which, handle="The handle of each leaf is" if several else "Its handle is")
     frost = FROST.get("band" if details.get("matting") == "matting_stripes" and details.get("matting_style") == "band" else details.get("matting"), "")
     beside = "" if details.get("view") == "closed" else ", such as the one beside an open door,"
     return "\n".join([
