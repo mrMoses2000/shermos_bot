@@ -235,6 +235,21 @@ def test_door_stands_where_the_client_said(system, named, expected):
     assert (wall, along, count) == expected
 
 
+def test_master_hears_what_really_changed_about_the_doors():
+    straight = {"width_a": 3, "height": 2.6}
+    along = details("room", **straight, partition_type="sliding_2", slide_on_wall=True)
+    inside, hinged = (details("room", **straight, partition_type=kind) for kind in ("sliding_2", "swing"))
+    assert "створки едут внутри проёма" in difference(along, {}, inside, {})
+    assert "проём" not in difference(along, {}, hinged, {}), "hinged doors do not slide anywhere"
+    assert "вдоль стены" in difference(hinged, {}, along, {})
+    # The client has written about it, but the order is not calculated anew yet.
+    assert changed_wishes({"details_json": inside}, {"slide_on_wall": True}, {}) == "створки едут вдоль стены перед проёмом"
+    assert changed_wishes({"details_json": along}, {"slide_on_wall": True}, {}) == ""
+    office = details("office", **OFFICE)
+    assert "ещё двер" in changed_wishes({"details_json": office}, {"more_doors": ["left", "right"]}, {})
+    assert changed_wishes({"details_json": office}, {"partition_type": "fixed", "door_wall": "left"}, {}).count("дверь") == 0
+
+
 def test_place_of_the_door_survives_and_is_named():
     order = details("office", **OFFICE, door_wall="left", door_section="2", pane_width=1, door_width=1, rows=2, cols=3)
     assert (order["door_wall"], order["door_section"], order["pane_width"]) == ("left", 2, 1)

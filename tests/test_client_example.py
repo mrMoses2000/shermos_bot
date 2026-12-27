@@ -52,7 +52,7 @@ async def test_picture_is_taken_only_from_our_whatsapp_server(pilot, monkeypatch
         assert (result["msg_type"], result["text"]) == ("image", "Хочу так же")
         stored = example.path_of(result["media_path"])
         assert stored.parent == tmp_path.resolve() / "incoming" and b"secret" not in stored.read_bytes()
-        assert max(Image.open(stored).size) == 1280
+        assert max(Image.open(stored).size) == 1600
 
         for url in ("http://x/api/sessions", "http://x/api/files/../sessions", "", None):
             pilot["payload"]["media"]["url"] = url
@@ -62,6 +62,12 @@ async def test_picture_is_taken_only_from_our_whatsapp_server(pilot, monkeypatch
         pilot["payload"].update({"media": {"url": "http://x/api/files/default/v.mp4", "mimetype": "video/mp4"}})
         assert "media_path" not in await waha.normalize(pilot)
         assert len(asked) == 1
+
+
+def test_a_huge_picture_becomes_smaller_and_small_numbers_stay_readable():
+    big = io.BytesIO()
+    Image.new("RGB", (4000, 3000), "white").save(big, "JPEG")
+    assert Image.open(io.BytesIO(example._clean(big.getvalue()))).size == (1920, 1440)
 
 
 async def test_only_real_pictures_are_stored_and_old_ones_go_away(pilot):

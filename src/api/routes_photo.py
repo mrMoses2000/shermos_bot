@@ -3,6 +3,7 @@ import asyncio
 from hmac import compare_digest
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from PIL import Image
@@ -55,8 +56,11 @@ def _save(body: bytes, path: Path) -> None:
 
 
 @router.put("/{request_id}/{attempt}")
-async def complete(request_id: str, attempt: int, request: Request, pool=Depends(get_pool)):
+async def complete(request_id: str, attempt: int, request: Request, view: Literal["open"] | None = None, pool=Depends(get_pool)):
+    """The picture that finishes the job. The same partition with an open door comes before it, as ``view``, and finishes nothing."""
     key = request_id.removeprefix(PLAN) if request_id.startswith(PLAN) else ""
+    if key and view:
+        raise HTTPException(422, "A project has no views")
     if not await (store.picture_is_current(pool, key, attempt) if key else photo_jobs.is_current(pool, request_id, attempt)):
         raise HTTPException(409)
     body = bytearray()
@@ -66,14 +70,16 @@ async def complete(request_id: str, attempt: int, request: Request, pool=Depends
             raise HTTPException(413)
     # The name comes from our own table: the check above found it there.
     folder = store.pictures_folder() if key else Path(settings.renders_dir).resolve() / request_id
-    path = folder / (f"{key}.jpg" if key else f"photo_{attempt}.jpg")
+    path, open_path = folder / (f"{key}.jpg" if key else f"photo_{attempt}.jpg"), folder / f"photo_{attempt}_open.jpg"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(_save, bytes(body), path)
+        await asyncio.to_thread(_save, bytes(body), open_path if view else path)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise HTTPException(422, "Not a picture") from exc
+    if view:
+        return {"ok": True}
     if not await (store.picture_done(pool, key, attempt, str(path)) if key else
-                  photo_jobs.complete(pool, request_id, attempt, str(path))):
+                  photo_jobs.complete(pool, request_id, attempt, str(path), str(open_path) if open_path.is_file() else "")):
         raise HTTPException(409)
     if out := request.headers.get("x-painter-out"):
         try:

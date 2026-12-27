@@ -46,9 +46,9 @@ function size(order: Order) {
   return `${widths} × ${d.height} м`.replace(/\./g, ",") + (gap > 0 ? `, до потолка ${String(gap / 10).replace(".", ",")} см` : "");
 }
 
-function picture(order: Order) {
-  // Only the picture in the interior is for people. The 3D drafts stay on the server.
-  return order.preview && order.render_paths?.photo ? `${order.preview}/render/photo?w=320` : null;
+function picture(order: Order, key = "photo", width = 320) {
+  // Only the pictures in the interior are for people. The 3D drafts stay on the server.
+  return order.preview && order.render_paths?.[key] ? `${order.preview}/render/${key}?w=${width}` : null;
 }
 
 type RowProps = {
@@ -96,6 +96,16 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
             <div className="links">
               <a href={order.preview} target="_blank" rel="noreferrer">Страница клиента</a>
               <a href={"https://wa.me/" + order.chat_id} target="_blank" rel="noreferrer">WhatsApp</a>
+            </div>
+          )}
+          {picture(order, "photo_open") && (
+            <div className="order-states">
+              {[["photo", "Закрыта"], ["photo_open", "Открыта"]].map(([key, label]) => (
+                <figure key={key}>
+                  <img src={picture(order, key, 960) ?? ""} alt={"Перегородка в интерьере: " + label.toLowerCase()} loading="lazy" decoding="async" />
+                  <figcaption>{label}</figcaption>
+                </figure>
+              ))}
             </div>
           )}
           {Boolean(order.details_json?.client_example) && (

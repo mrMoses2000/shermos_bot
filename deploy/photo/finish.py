@@ -24,13 +24,13 @@ import time
 import uuid
 from pathlib import Path
 
-from layout import door_leaves, free_screen, product
+from layout import door_leaves, free_screen, more_doors, on_wall, product
 
 PAINTERS = [name for name in map(str.strip, os.environ.get("PAINTERS", "").split(",")) if name in ("agy", "codex")]
 AGY, AGY_MODEL = os.environ.get("AGY", "agy"), os.environ.get("AGY_MODEL", "gemini-helium-low")
 CODEX, CODEX_MODEL = os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL", "gpt-6.2-sol")
 HERE = Path(__file__).resolve().parent
-ONE, ALL = 150, 260          # Seconds for one painter and for the whole step: a client is waiting.
+ONE, ALL = 150, 260          # Seconds for one painter and for one picture: a client is waiting, and a door makes two pictures.
 CHECK = 90                   # The check takes about ten seconds, more while Blender draws the next frame beside it.
 LEAST = 60                   # With less time left the next painter is not even asked.
 REST = 900                   # After a failure a painter is left alone for a while, so that not every order waits for nothing.
@@ -48,8 +48,8 @@ GLASS = {"1": "clear colourless transparent glass",
          "2": "grey tinted transparent glass, everything seen through it has the grey tint of Image 1",
          "3": "bronze tinted transparent glass, everything seen through it is as brown as in Image 1, unlike what is seen past it",
          "4": "fluted reeded glass with dense narrow straight vertical ribs in every pane, as strong and as private as in Image 1: "
-              "behind it only soft blurred bands of colour, no recognisable furniture. A pane whose ribs are hard to see in Image 1, "
-              "such as the one beside an open door, is the same fluted glass with the same ribs, never clear glass"}
+              "behind it only soft blurred bands of colour, no recognisable furniture. A pane whose ribs are hard to see in Image 1"
+              "{beside} is the same fluted glass with the same ribs, never clear glass"}
 METAL = {"1": "matte black", "2": "white", "3": "pale silver aluminium", "4": "warm orange-brown bronze", "5": "warm yellow gold"}
 FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing can be made out behind it. ",
          "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
@@ -61,6 +61,9 @@ FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing c
 GRIP = {
     "knob": " On the glass of {door} sits a small round knob, a flat metal disc as wide as three fingers, on both sides of the glass at half height: "
             "it is a disc in Image 1 and stays a disc of the same size in the same place, never a bar, a pull or a towel rail.",
+    "side": " On the glass of {door} sits a small round knob, as wide as three fingers, on both sides of the glass at half height. The open "
+            "door shows it from the side, as a short spool that sticks out of the glass: it keeps this shape, size and place, never a bar, a "
+            "pull or a towel rail.",
     "towel": " Its vertical grip and its towel bar keep their exact shape, length, thickness and place.",
     "bar": " At half height on the upright of a leaf stands its grip, a slim vertical bar as long as a hand, of the same metal, seen in "
            "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.",
@@ -91,34 +94,63 @@ def grip(details):
     return "towel" if place == "bathroom" else "posts"
 
 
-def request(details):
-    """The words for the painter. Only our own words: nothing that a client wrote gets in here."""
-    kind, home, two = str(details.get("partition_type") or "fixed"), details.get("place"), door_leaves(details) == 2
+def _hinged(details):
+    """How the hinged doors stand. Without a view they are half open."""
+    view, two, doors = details.get("view"), door_leaves(details) == 2, 1 + len(more_doors(details))
+    who, many = {1: "the hinged door", 2: "both hinged doors", 3: "all three hinged doors"}[doors], two or doors > 1
+    who = f" Both leaves of {who}" if two else f" {who[0].upper()}{who[1:]}"
+    if view == "closed":
+        return (f"{who} {'are' if many else 'is'} closed, flush in the plane of the glass, with the same thin joints as in Image 1: "
+                "no gap is opened, no leaf is left ajar.")
+    door = who + (f" stand open at the same angles, each {'in its own wall' if doors > 1 else 'on its own side'}." if many else
+                  " stands open at the same angle and on the same side.")
+    if view == "open":
+        door += " Exactly as wide as in Image 1, neither more nor less. The way through is free: no glass is added there."
+    if str(details.get("glass_type")) == "4":  # Without these words the opening is painted as if it had glass, too.
+        edges = "edges of the two leaves" if two else f"edge of {'each' if doors > 1 else 'the'} door and the upright or the wall next to it"
+        way = "the open doorway: only there" if view == "open" else "a strip of open air: only in this strip"
+        door += (f" Between the free {edges} is {way} the room is in sharp focus, as in Image 1. Every pane of glass beside it, "
+                 "also the one right behind that upright, is ribbed again.")
+    return door
+
+
+def _sliding(details):
+    door = (" The sliding leaves are slid aside and stay exactly where they are in Image 1. The way through is free: no glass is added there "
+            "and no leaf is moved back." if details.get("view") == "open" else
+            " The sliding leaves stay exactly where they are, none is opened or closed.")
+    return door + (" They hang on a visible rail in front of the wall, not inside the opening: rail and leaves keep that place."
+                   if on_wall(details) else "")
+
+
+def request(details, closed=False):
+    """The words for the painter. Only our own words: nothing that a client wrote gets in here. ``closed``: the painter also gets
+    the photograph of the same partition with its door closed.
+    """
+    kind, home, handle = str(details.get("partition_type") or "fixed"), details.get("place"), grip(details)
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
-    door, handle = "", grip(details)
-    if kind == "swing":
-        door = (" Both leaves of the hinged door stand open at the same angles, each on its own side." if two else
-                " The hinged door stands open at the same angle and on the same side.")
-        if str(details.get("glass_type")) == "4":  # Without these words the opening is painted as if it had glass, too.
-            door += (f" {'Between the free edges of the two leaves' if two else 'Between the free edge of the door and the upright or the wall next to it'} is a strip "
-                     "of open air: only in this strip the room is in sharp focus, as in Image 1. Every pane of glass beside it, also the one "
-                     "right behind that upright, is ribbed again.")
-    elif kind.startswith("sliding"):
-        door = " The sliding leaves stay exactly where they are, none is opened or closed."
+    door = _hinged(details) if kind == "swing" else _sliding(details) if kind.startswith("sliding") else ""
+    several = door_leaves(details) == 2 or more_doors(details)
+    # Of three or four leaves only the two that meet have a handle.
+    which = ("each of the two door leaves that meet when they are closed" if kind == "sliding_4" or on_wall(details) else
+             "each door leaf" if several or details.get("corner_entry") else "the door leaf")
     if handle is not None:
-        door += GRIP[handle].format(door="each door leaf" if two or kind == "sliding_4" or details.get("corner_entry") else "the door leaf",
-                                    handle="The handle of each leaf is" if two else "Its handle is")
+        seen = "side" if handle == "knob" and kind == "swing" and details.get("view") == "open" else handle
+        door += GRIP[seen].format(door=which, handle="The handle of each leaf is" if several else "Its handle is")
     frost = FROST.get("band" if details.get("matting") == "matting_stripes" and details.get("matting_style") == "band" else details.get("matting"), "")
+    beside = "" if details.get("view") == "closed" else ", such as the one beside an open door,"
     return "\n".join([
         "Use case: sketch-to-render, precise edit of Image 1",
-        "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light",
+        "Input images: Image 1: edit target, a plain 3D render that fixes all geometry, materials and light" + (
+            "; Image 2: the same room photographed a minute earlier, when the door was still closed. Take materials, colours, light and small "
+            "details of the furniture from it, so that both look like photographs of one room. Geometry and doors come only from Image 1"
+            if closed else ""),
         f"Primary request: turn Image 1, a {room}, into a photorealistic interior photograph of exactly the same scene from the same spot",
         "Style/medium: photorealistic, real interior photography, natural material grain, fabric weave, soft contact shadows",
         "Lighting/mood: the light of Image 1: even, soft, overcast daylight and the lamps that are already lit; no direct sun, "
         "no sun patches, no shadows of leaves or window frames on walls and floor",
         "Materials/textures: every wall, floor, ceiling and piece of furniture keeps its own material, colour and pattern from Image 1, "
         "only with real texture; the same floor boards or tiles, the same marble veins",
-        f"Subject: the made-to-measure glass partition. Glass: {GLASS.get(str(details.get('glass_type') or '1'), 'the same glass')}. "
+        f"Subject: the made-to-measure glass partition. Glass: {GLASS.get(str(details.get('glass_type') or '1'), 'the same glass').format(beside=beside)}. "
         f"{frost}Metal: {METAL.get(str(details.get('frame_color') or '1'), 'the same colour')}, "
         f"the very shade and saturation of Image 1, not greyer, not darker, flat plain profiles.{door} "
         "No hinge, lock, keyhole, clamp or screw is added where Image 1 has none. Reflections in the glass are faint and show only what stands in this room. "
@@ -175,10 +207,12 @@ def _tidy(home, name):
 
 
 def _agy(folder, words, seconds, name, home):
-    started = time.monotonic()
+    started, images = time.monotonic(), _given(folder, "agy")
     said = run([AGY, "--model", AGY_MODEL, "--mode", "accept-edits", "--settings", _AGY, "--print-timeout", f"{round(seconds)}s", "-p",
                 f'Call the generate_image tool exactly once (through the image-generator subagent if you do not have it yourself) '
-                f'with ImageName "{name}" and AspectRatio "4:3". Pass this file as the reference image of the tool: {folder / "wide.png"}. '
+                f'with ImageName "{name}" and AspectRatio "4:3". Pass '
+                f'{"these files, in this order, as the reference images" if len(images) > 1 else "this file as the reference image"} of the tool: '
+                f'{", ".join(map(str, images))}. '
                 "Pass the prompt below word for word, do not shorten or improve it. Run no commands, open no files, make no other pictures. "
                 "Then answer with the path of the saved file only, or with the exact error text if the tool failed.\n\nPROMPT:\n" + words],
                folder, seconds + 5)
@@ -213,7 +247,7 @@ def _codex(folder, words, seconds):
     said = run([CODEX, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
                 "--sandbox", "read-only", "--model", CODEX_MODEL, *(word for one in _QUIET for word in ("-c", one)), "-"],
                folder, seconds,
-               f"Call the image_gen tool exactly once with referenced_image_paths {json.dumps([str(folder / 'photo.png')])} and with the "
+               f"Call the image_gen tool exactly once with referenced_image_paths {json.dumps([*map(str, _given(folder, 'codex'))])} and with the "
                "prompt below word for word: do not shorten, extend or improve it. Do nothing else: no other tools, no second picture, no "
                "check of the result. Then answer with one word: done, or with the exact error text of the tool.\n\nPROMPT:\n" + words)
     home = _drawn(said)
@@ -230,7 +264,12 @@ def _drawn(said):
 
 
 _BY_NAME = {"agy": agy, "codex": codex}
-_TAKES = {"agy": "wide.png", "codex": "photo.png"}
+_TAKES = {"agy": ("wide.png", "closed_wide.png"), "codex": ("photo.png", "closed.png")}  # The frame, then the photograph of the closed door.
+
+
+def _given(folder, name):
+    frame, closed = (folder / one for one in _TAKES[name])
+    return [frame, closed] if closed.is_file() else [frame]
 
 
 def _returns(said):
@@ -310,16 +349,20 @@ def _blender(blender, folder, seconds, what, *names):
         raise Failed(done.stdout.decode("utf-8", "replace")[-600:])
 
 
-def paint(job, folder, blender, seconds):
+def paint(job, folder, blender, seconds, closed=None):
     """The photograph as bytes and news for the owners. None instead of the photograph: then the frame of Blender goes out.
-    ``folder`` holds job.json and photo.png.
+    ``folder`` holds job.json and photo.png. ``closed``: the finished photograph of the same partition with its door closed. A painter
+    who sees it paints the same room around the open door, and not another vase.
     """
     folder, end = Path(folder), time.monotonic() + min(ALL, seconds)
     ready = [name for name in PAINTERS if _rests.get(name, 0) <= time.monotonic()]
     if not ready or end - time.monotonic() < LEAST:
         return None, news()
-    _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", "edges.json")
-    words = request(job["details"])
+    if closed:
+        (folder / "closed.png").write_bytes(closed)
+    beside = ("closed.png", "closed_wide.png") if closed else ()
+    _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", *beside, "edges.json")
+    words = request(job["details"], bool(closed))
     # The last one gets a second try: one connection breaks off and one picture loses a small handle, the next one is fine.
     turns = [*ready, ready[-1]]
     for turn, name in enumerate(turns):
@@ -329,10 +372,12 @@ def paint(job, folder, blender, seconds):
         if _rests.get(name, 0) > started:
             continue
         mine = f"{name}{turn}"
-        given, own = min(ONE, left - 15), folder / mine  # The painter sees the frame only, not the order and not what the check compares with.
+        # The painter sees the pictures only, not the order and not what the check compares with.
+        given, own = min(ONE, left - 15), folder / mine
         try:
             own.mkdir()
-            shutil.copy(folder / _TAKES[name], own)
+            for one in _given(folder, name):
+                shutil.copy(one, own)
             answer = _BY_NAME[name](own, words, given)
         except (Failed, OSError) as exc:
             # Silent for its whole time: no second try. With less than that it is not to blame, the one before it took the time.

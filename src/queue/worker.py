@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 
@@ -32,7 +33,7 @@ from src.llm.dialogue import past, pause_note, quoted, with_quote, without_quote
 from src.llm.executor import call_llm
 from src.llm.health_check import run_gemini_health_check
 from src.llm.hear import ATTEMPTS as HEAR_ATTEMPTS, SECONDS as HEAR_SECONDS
-from src.llm.look import ATTEMPTS as LOOK_ATTEMPTS, SECONDS as LOOK_SECONDS
+from src.llm.look import LONGEST as LONGEST_LOOK
 from src.llm.prompt_builder import build_prompt, whatsapp_rules
 from src.llm.quota import OutOfQuota, clock, later, tell_owners_of_client, until
 from src.llm.translate import CODE as LANGUAGE, in_client_language
@@ -54,7 +55,7 @@ MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
 # The answer is thought over again while the client keeps writing, but only during the first seconds.
 RETHINK_SECONDS = 60
 CLIENT_LOCK_TTL_SECONDS = (
-    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LOOK_ATTEMPTS * LOOK_SECONDS
+    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LONGEST_LOOK
     + 2 * HEAR_ATTEMPTS * HEAR_SECONDS)
 # So many clients get their answers side by side. The rest wait for their turn.
 CLIENT_LOOPS = 3
@@ -687,17 +688,25 @@ async def _save_consent(pg_pool, chat_id: int, state: dict[str, Any]) -> dict[st
 
 
 NOTHING_CHANGED = """═══ ОТ СЕРВЕРА ═══
-На это сообщение ты уже вызвал render_partition, но все параметры совпали с готовым расчётом, поэтому нового расчёта и \
-новой картинки не будет. Ответь клиенту заново и не обещай, что сейчас переделаешь или пришлёшь картинку. Если он просит \
-изменить то, чего нет среди параметров, честно скажи, что на картинке это не показать, и передай просьбу мастеру через \
-ask_master. Если он ничего не просил изменить, просто ответь на его слова. render_partition не вызывай."""
+На это сообщение ты уже вызвал render_partition, но все параметры совпали с готовым расчётом, поэтому нового расчёта не будет. \
+{pictures} Ответь клиенту заново и не обещай, что что-то переделаешь. Если он просит изменить то, чего нет среди параметров, честно \
+скажи, что на картинке это не показать, и передай просьбу мастеру через ask_master. Если он ничего не просил изменить, просто \
+ответь на его слова. render_partition не вызывай."""
+_PICTURES = {
+    "": "Новой картинки тоже не будет. Если он просит увидеть перегородку открытой или закрытой и такая картинка есть в переписке выше, "
+        "скажи об этом.",
+    "soon": "Картинка этого варианта ещё рисуется и придёт сама через несколько минут. Дверь на ней будет и закрытой, и открытой.",
+    "added": "Сервер сейчас рисует этот же вариант ещё раз, закрытым и открытым, и сам пришлёт обе картинки через несколько минут. "
+             "Если клиент просил показать его открытым или закрытым, скажи ему об этом.",
+}
 
 
 async def _pass_question(pg_pool, job: Job, parsed) -> str:
     """Pass the question to the masters. Return their phones as an addition to the answer."""
     from src.engine.handover import ask_master
     question = (parsed.actions or {}).get("ask_master")
-    phones = await ask_master(pg_pool, job.chat_id, question, job.update_id) if question else ""
+    urgent = (parsed.actions or {}).get("urgent") is True
+    phones = await ask_master(pg_pool, job.chat_id, question, job.update_id, urgent) if question else ""
     return "\n\n" + await in_client_language(pg_pool, job.chat_id, phones) if phones else ""
 
 
@@ -939,7 +948,8 @@ async def process_client_job(
 
         if settings.waha_url and action_result.get("render_reused") and not reply_sent:
             # The answer may promise a new picture, and there will be none.
-            _, _, again = await _think(job, pg_pool, client, None, note=NOTHING_CHANGED)
+            _, _, again = await _think(job, pg_pool, client, None, note=NOTHING_CHANGED.format(
+                pictures=_PICTURES[action_result.get("pictures") or ""]))
             if again is not FALLBACK:
                 again.reply_text += await _pass_question(pg_pool, job, again)
                 parsed.reply_text = own_words = again.reply_text
@@ -1357,6 +1367,15 @@ async def _measurement_reminder_loop(pg_pool, interval_seconds: int = 60) -> Non
         await asyncio.sleep(interval_seconds)
 
 
+async def _keep_picture(redis_client: RedisClient, job: Job) -> str:
+    """A colleague sent a drawing from the number that is for commands. It waits until he writes «я клиент»."""
+    key = f"{as_client_key(job.phone_e164 or str(job.chat_id))}:pictures"
+    kept = json.loads(await redis_client.get_cached(key) or "[]")
+    await redis_client.set_cached(key, json.dumps([*kept, [job.update_id, job.media_path, job.text]][-6:]), AS_CLIENT_SECONDS)
+    return ("Картинку получил. С вашего номера я жду команды по заказам и замерам, а считаю и рисую для клиентов. "
+            f"Напишите «я клиент», и я сразу займусь {'этими картинками' if kept else 'этой картинкой'}.")
+
+
 async def process_manager_job(
     job: Job,
     pg_pool,
@@ -1389,12 +1408,31 @@ async def process_manager_job(
             key = as_client_key(job.phone_e164 or str(job.chat_id))
             if mode == "client":
                 await redis_client.set_cached(key, "1", AS_CLIENT_SECONDS)
+                pictures = json.loads(await redis_client.get_cached(f"{key}:pictures") or "[]")
+                if job.msg_type == "image" and job.media_path:
+                    pictures.append([job.update_id, job.media_path, "Хочу такую перегородку"])
+                if pictures:
+                    # The colleague sent them a moment ago and waits for an answer to them, not for a new question.
+                    await redis_client.delete_cached(f"{key}:pictures")
+                    await send_and_record(pg_pool, sender, "", job.chat_id, (
+                        f"Хорошо, теперь отвечаю вам как клиенту и начну с {'ваших картинок' if len(pictures) > 1 else 'вашей картинки'}. "
+                        "Чтобы вернуться, напишите «я мастер»."), bot_type="manager")
+                    await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                    for update_id, path, words in pictures:
+                        await postgres.mark_update_status(pg_pool, update_id, "received")
+                        await redis_client.enqueue_job("queue:incoming", job.model_copy(update={
+                            "update_id": update_id, "bot_type": "client", "msg_type": "image", "media_path": path, "text": words,
+                            "raw_update": {}}))
+                    return
             else:
                 await redis_client.delete_cached(key)
+                await redis_client.delete_cached(f"{key}:pictures")
             await send_and_record(pg_pool, sender, "", job.chat_id, (
                 "Хорошо, теперь отвечаю вам как клиенту. Напишите, что хотите сделать. Уведомления мастеру тоже будут "
                 "приходить сюда. Чтобы вернуться, напишите «я мастер»." if mode == "client" else
                 "Вернул. Снова жду от вас команды по заказам и замерам."), bot_type="manager")
+        elif settings.waha_url and job.msg_type == "image" and job.media_path and not str(job.raw_update.get("text") or "").strip():
+            await send_and_record(pg_pool, sender, "", job.chat_id, await _keep_picture(redis_client, job), bot_type="manager")
         elif text.startswith("/start") or text.startswith("/health"):
             reply_markup = open_mini_app_keyboard(settings.mini_app_url) if settings.mini_app_url else None
             await send_and_record(
@@ -1540,6 +1578,8 @@ async def process_manager_job(
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
                 if settings.waha_url and tool == "cancel_measurement":
                     reply = f"Отменить можно в кабинете. Там же напишите причину, клиент её увидит: {settings.mini_app_url}/#measurements"
+                elif settings.waha_url and job.msg_type == "image" and job.media_path and tool in ("as_client", "hello", "unknown", None):
+                    reply = await _keep_picture(redis_client, job)  # «Нарисуй» under a drawing is no command for orders and visits.
                 elif settings.waha_url and tool == "hello":
                     reply = ("Здравствуйте! Сюда приходят новые расчёты, замеры и вопросы клиентов. Можно спросить «какие замеры "
                              "завтра» или «покажи последние заказы».")

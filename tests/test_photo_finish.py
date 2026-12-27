@@ -78,6 +78,53 @@ def test_a_photograph_a_few_points_off_is_put_back_in_place(ours):
     assert back.shape == (round(HEIGHT * 1.3), round(WIDTH * 1.3), 3)
 
 
+def larger(picture, by, right=0, down=0):
+    """The whole picture a few percent closer, as Codex likes to return it."""
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    return CHECK["sample"](picture, (x - WIDTH / 2) / by + WIDTH / 2 - right, (y - HEIGHT / 2) / by + HEIGHT / 2 - down)
+
+
+def test_a_picture_that_came_closer_is_put_back_to_the_point(ours):
+    """Codex drew an open shower door faultlessly, only 3 % larger. One measurement did not find the way back and two good pictures were lost."""
+    scene, frame = ours
+    verdict, move = CHECK["judge"](scene, frame, larger(drawn(scene), 1.03, 4, -3))
+    assert verdict["ok"] and verdict["before"] > 8 and verdict["after"] < 1 and verdict["picture"] > 16, verdict
+    assert move[1] == pytest.approx(0.03 * WIDTH / 2, abs=1.5) and move[5] == pytest.approx(0.03 * WIDTH / 2, abs=1.5)
+    assert not CHECK["judge"](scene, frame, larger(drawn(scene), 1.12))[0]["ok"]
+    for other in (partition(bars=(1.3, 1.9)), partition(bars=()), partition(posts=(1.06, 2.0))):
+        assert not CHECK["judge"](scene, frame, larger(drawn(other), 1.03, 4, -3))[0]["ok"]
+
+
+def test_a_bent_picture_is_refused(ours):
+    """Everything may be found on it, but the partition has other proportions."""
+    scene, frame = ours
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    wider = CHECK["sample"](drawn(scene), (x - WIDTH / 2) / 1.035 + WIDTH / 2, y)
+    verdict, _ = CHECK["judge"](scene, frame, wider)
+    assert verdict["found"] > 0.9 and verdict["bent"] > 8 and "the picture is shifted" in verdict["why"], verdict
+
+
+def test_two_moves_become_one():
+    first, then = np.array([5, 8, -2, -3, 1, 9.0]), np.array([-2, 1, 0.5, 1, -0.5, 2.0])
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    picture = np.stack([x, y, x * 0], -1)
+    twice = CHECK["place"](CHECK["place"](picture, WIDTH, HEIGHT, first), WIDTH, HEIGHT, then)
+    once = CHECK["place"](picture, WIDTH, HEIGHT, CHECK["together"](first, then, WIDTH / 2))
+    assert np.abs(twice - once)[60:-60, 60:-60].max() < 1e-6
+
+
+@pytest.mark.parametrize("metal, other", [(BLACK, GOLD), (GOLD, (140, 140, 140)), (GOLD, BLACK)])
+def test_the_colour_of_a_thin_profile_is_taken_from_its_middle(metal, other):
+    """The profile of a shower is three points wide. Its other edge was measured, and a good picture had "another colour"."""
+    scene = partition(bars=())
+    for part in scene["parts"]:
+        if part["m"] == "metal":
+            part["s"] = [0.012 if size < 0.2 else size for size in part["s"]]
+    frame, answer = drawn(scene, metal), lambda colour: CHECK["judge"](scene, frame, drawn(scene, colour, zoom=1.3, move=(2, -2)))[0]
+    assert answer(metal)["ok"] and answer(metal)["colour"] < 0.05, answer(metal)
+    assert "another colour of the metal" in answer(other)["why"]
+
+
 @pytest.mark.parametrize("move", [(5, 0, 0, -4, 0, 0), (-6, 3, -2, 7, 1, 4), (0, -5, 0, 0, 0, -5), (0, 0, 0, 0, 0, 0)])
 def test_a_moved_picture_has_no_smeared_edge(move):
     y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
@@ -127,6 +174,27 @@ def test_a_lost_moved_or_replaced_knob_is_refused(metal):
     assert kept["ok"] and len(kept["handles"]) == 1 and kept["handles"][0][0] > 0.8, kept
     for handle in ([], disc(1.7), [[[1.9, -0.05, 0.85], [1.9, -0.05, 1.2], 0.009]]):
         assert verdict(handle)["why"] == "a handle is lost"
+
+
+def test_a_towel_bar_that_ends_at_the_profile_of_a_closed_door_is_missed():
+    """The profile crossed the end of the window, and its colour looked like a handle that is still there."""
+    scene = partition(bars=()) | {"rods": [
+        [[1.555, -0.05, 1.0], [1.955, -0.05, 1.0], 0.009], [[1.946, 0.05, 1.0], [1.946, 0.05, 1.22], 0.009],
+        [[1.946, 0.05, 1.0], [1.946, -0.05, 1.0], 0.008]]}
+    frame = drawn(scene)
+    kept, lost = (CHECK["judge"](scene, frame, drawn(scene, zoom=1.3, move=(3, -2), handle=handle))[0] for handle in (None, []))
+    assert kept["ok"] and kept["handles"][0][0] > 0.8, kept
+    assert lost["why"] == "a handle is lost", lost
+
+
+@pytest.mark.parametrize("apart", [0.10, 0.30])
+def test_one_of_two_handles_is_missed(apart):
+    """The leaves of a closed double door bring their handles close together."""
+    pair = [[[x, -0.05, 0.9], [x, -0.05, 1.3], 0.012] for x in (1.5 - apart / 2, 1.5 + apart / 2)]
+    scene = partition(bars=()) | {"rods": pair}
+    frame = drawn(scene)
+    assert CHECK["judge"](scene, frame, drawn(scene, zoom=1.3))[0]["ok"]
+    assert CHECK["judge"](scene, frame, drawn(scene, zoom=1.3, handle=pair[:1]))[0]["why"] == "a handle is lost"
 
 
 def test_a_short_lost_bar_is_refused_on_a_restless_background():
@@ -215,7 +283,9 @@ def step(monkeypatch, tmp_path):
     def painter(name, error=""):
         def draw(folder, words, seconds):
             finish.asked.append(name)
-            assert [one.name for one in folder.iterdir()] == [finish._TAKES[name]], "it must not see the order"
+            finish.seen = sorted(one.name for one in folder.iterdir())
+            assert set(finish.seen) <= set(finish._TAKES[name]), "it must not see the order"
+            finish.words = words
             if error:
                 raise finish.Failed(error)
             return folder / f"{name}.png"
@@ -447,10 +517,51 @@ def test_words_come_from_the_order_and_never_from_the_client(step):
     assert "Both leaves" in step.request({"partition_type": "swing", "door_leaves": 2})
 
 
+def test_words_say_how_the_door_stands_on_this_very_picture(step):
+    def words(view, kind="swing", glass="4", closed=False, **more):
+        return step.request({"partition_type": kind, "glass_type": glass, "view": view, "shape": "Прямая", "width_a": 3.0, **more}, closed)
+
+    shut, wide = words("closed"), words("open")
+    assert "hinged door is closed, flush" in shut and "no gap is opened" in shut
+    assert not any(word in shut for word in ("stands open", "open air", "beside an open door", "Image 2"))
+    assert "stands open at the same angle" in wide and "Exactly as wide as in Image 1" in wide and "no glass is added there" in wide
+    assert "is ribbed again" in wide and "a strip of" not in wide
+    assert "is ribbed again" not in words("open", glass="1")
+    assert "Both leaves of the hinged door are closed" in words("closed", door_leaves=2)
+    # Sliding leaves were never drawn open before. Closed ones keep their old words.
+    aside = words("open", "sliding_3")
+    assert "slid aside" in aside and "no glass is added there" in aside and "none is opened" not in aside
+    assert "none is opened or closed" in words("closed", "sliding_3")
+    assert "rail in front of the wall" in words("open", "sliding_2", place="room", slide_on_wall=True)
+    assert "rail in front" not in words("open", "sliding_2", place="room")
+    assert "Image 2: the same room" in words("open", closed=True)
+
+
+def test_words_know_of_doors_in_several_walls(step):
+    details = {"partition_type": "swing", "place": "office", "shape": "П-образная", "width_a": 3.0, "width_b": 2.0, "width_c": 2.0,
+               "door_wall": "front", "more_doors": ["left"], "glass_type": "4", "add_handle": True}
+    assert "Both hinged doors are closed" in step.request({**details, "view": "closed"})
+    wide = step.request({**details, "view": "open"})
+    assert "Both hinged doors stand open at the same angles, each in its own wall" in wide and "The handle of each leaf is" in wide
+    assert "free edge of each door" in wide
+    assert "All three hinged doors" in step.request({**details, "more_doors": ["left", "right"], "view": "open"})
+
+
+def test_the_open_door_is_painted_into_the_room_of_the_closed_one(step, tmp_path):
+    """Otherwise the vase and the light differ between the two pictures of one room."""
+    assert photo(step, tmp_path) == b"agy" and step.seen == ["wide.png"] and "Image 2" not in step.words
+    folder = new(tmp_path)
+    assert step.paint(JOB, folder, "blender", 700, b"closed door")[0] == b"agy"
+    assert step.seen == ["closed_wide.png", "wide.png"] and "Image 2" in step.words
+    assert (folder / "closed.png").exists()
+    step.good["agy"] = False
+    assert step.paint(JOB, new(tmp_path), "blender", 700, b"closed door")[0] == b"codex" and step.seen == ["closed.png", "photo.png"]
+
+
 SHAPES = ({"shape": "Прямая", "width_a": 0.8}, {"shape": "Прямая", "width_a": 3.0}, {"shape": "Г-образная", "width_a": 1.6, "width_b": 1.2},
           {"shape": "Г-образная", "width_a": 1.6, "width_b": 1.2, "corner_entry": True},
           {"shape": "П-образная", "width_a": 2.4, "width_b": 1.2, "width_c": 1.2}, {"shape": "Пятиугольная", "width_a": 1.0, "width_b": 1.0})
-MORE = ({}, {"add_handle": False}, {"door_leaves": 2}, {"on_bath": True}, {"handle_sections": [1], "cols": 3})
+MORE = ({}, {"view": "closed"}, {"view": "open"}, {"add_handle": False}, {"door_leaves": 2}, {"on_bath": True}, {"handle_sections": [1], "cols": 3})
 
 
 @pytest.mark.parametrize("place, system", [("room", "framed"), ("room", "frameless"), ("office", "framed"), ("office", "frameless"), ("bathroom", None)])
@@ -470,6 +581,19 @@ def test_the_painter_hears_of_the_very_handle_that_is_drawn(step, monkeypatch, p
             layout.build(details)
             assert set(drawn) == ({said[step.grip(details)]} if step.grip(details) else set()), details
             assert not drawn or step.GRIP[step.grip(details)].split("{")[0] in step.request(details)
+
+
+def test_the_words_name_every_knob_and_the_side_it_is_seen_from(step):
+    along = {"place": "office", "system": "frameless", "shape": "Прямая", "partition_type": "sliding_2", "width_a": 3.2, "height": 2.4,
+             "slide_on_wall": True, "view": "open"}
+    alone, both = (step.request({**along, "slide_on_wall": wall}) for wall in (False, True))
+    assert "On the glass of each of the two door leaves that meet" in both and "On the glass of the door leaf" in alone, both
+    shower = {"place": "bathroom", "shape": "Прямая", "partition_type": "swing", "width_a": 1.6, "height": 2, "door_leaves": 2}
+    assert step.grip(shower) == "knob"
+    shut, ajar = (step.request({**shower, "view": view}) for view in ("closed", "open"))
+    assert "it is a disc in Image 1" in shut and "from the side" not in shut
+    assert "from the side, as a short spool" in ajar and "it is a disc in Image 1" not in ajar
+    assert "it is a disc in Image 1" in step.request({**shower, "partition_type": "sliding_2", "door_leaves": 1, "view": "open"})
 
 
 def program(path, text):
@@ -573,20 +697,119 @@ def worker(monkeypatch, tmp_path):
 def last_step(monkeypatch):
     """The last step is on. ``answer`` is what it gives: bytes, None or an error."""
     class Step:
-        answer, seconds, news = b"photograph", None, ""
+        answer, seconds, news, asked = b"photograph", None, "", []
 
         @classmethod
-        def paint(cls, job, folder, blender, seconds):
+        def paint(cls, job, folder, blender, seconds, closed=None):
             assert Path(folder).is_dir()
             cls.seconds = seconds
+            cls.asked.append((job["details"].get("view"), Path(folder).name, seconds, closed))
             answer = cls.answer() if callable(cls.answer) else cls.answer
             if isinstance(answer, Exception):
                 raise answer
             return answer, cls.news
 
+    Step.asked = []
     monkeypatch.setenv("PAINTERS", "agy,codex")
     monkeypatch.setitem(sys.modules, "finish", Step)
     return Step
+
+
+@pytest.fixture
+def door(worker):
+    """A partition with a door: the site asks for both states. ``worker["drawn"]`` tells what Blender was asked for."""
+    def render(job, folder, seconds):
+        view = job["details"]["view"]
+        worker["drawn"].append((view, seconds))
+        if view in worker["broken"]:
+            raise RuntimeError(f"no {view} frame")
+        return f"{view} frame".encode()
+
+    worker["tasks"][0]["views"], worker["drawn"], worker["broken"], worker["render"] = ["closed", "open"], [], (), render
+    return worker
+
+
+def test_a_door_is_drawn_twice_and_the_open_one_goes_first(door):
+    door["tasks"][0]["seconds"] = 300
+    assert door["once"]()
+    assert door["sent"] == [("PUT", "order-1/2?view=open", b"open frame"), ("PUT", "order-1/2", b"closed frame")]
+    (first, all_of_it), (second, rest) = door["drawn"]
+    assert (first, second) == ("closed", "open") and rest < all_of_it <= 300, "one time limit for both"
+    assert "view" not in JOB["details"]
+
+
+@pytest.mark.parametrize("broken, sent", [("open", [("PUT", "order-1/2", b"closed frame")]), ("closed", [("POST", "order-1/2/fail", b'{"error": "no closed frame"}')])])
+def test_only_the_closed_door_is_a_must(door, broken, sent):
+    door["broken"] = (broken,)
+    assert door["once"]() and door["sent"] == sent
+
+
+def test_both_states_are_painted_in_one_place_and_the_open_one_sees_the_closed_one(door, last_step):
+    answers = iter([b"closed photograph", b"open photograph"])
+    last_step.answer = lambda: next(answers)
+    assert door["once"]()
+    door["PAINTING"].shutdown()
+    assert door["sent"] == [("PUT", "order-1/2?view=open", b"open photograph"), ("PUT", "order-1/2", b"closed photograph")]
+    (view, folder, seconds, seen), (view2, folder2, seconds2, seen2) = last_step.asked
+    assert (view, folder, seen) == ("closed", "closed", None) and (view2, folder2, seen2) == ("open", "open", b"closed photograph")
+    assert seconds <= 390 and 700 < seconds2 <= 780, "a slow first picture leaves the second one its half"
+
+
+@pytest.mark.parametrize("answers, sent", [
+    ([None, b"open photograph"], (b"open photograph", b"closed frame")), ([b"closed photograph", None], (b"open frame", b"closed photograph")),
+    ([RuntimeError("any"), None], (b"open frame", b"closed frame"))])
+def test_each_state_is_judged_alone(door, last_step, answers, sent):
+    left = iter(answers)
+    last_step.answer = lambda: next(left)
+    assert door["once"]()
+    door["PAINTING"].shutdown()
+    assert tuple(body for _, _, body in door["sent"]) == sent
+    assert last_step.asked[1][3] == (answers[0] if isinstance(answers[0], bytes) else None), "only an accepted photograph is a model"
+
+
+def test_the_order_gets_its_picture_when_the_site_does_not_want_the_open_one(door):
+    """For example a site that is older than this program."""
+    ask = door["call"]
+
+    def call(method, path, *rest):
+        if path.endswith("?view=open"):
+            raise urllib.error.HTTPError(path, 422, "no views", {}, None)
+        return ask(method, path, *rest)
+
+    door["call"] = call
+    assert door["once"]() and door["sent"] == [("PUT", "order-1/2", b"closed frame")]
+
+
+def test_both_states_go_out_when_the_service_is_stopped(door, last_step, monkeypatch):
+    """The closed one is painted already, the open one is not."""
+    painting, stopped, before = threading.Event(), threading.Event(), signal.getsignal(signal.SIGTERM)
+
+    def answer():
+        if len(last_step.asked) == 1:
+            return b"closed photograph"
+        painting.set()
+        return stopped.wait(20) and b"open photograph"
+
+    last_step.answer = answer
+    monkeypatch.setattr(os, "_exit", lambda code: door["sent"].append(code))
+    assert door["once"]() and painting.wait(20)
+    try:
+        door["leave"]()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    stopped.set()
+    door["PAINTING"].shutdown()
+    assert door["sent"] == [("PUT", "order-1/2?view=open", b"open frame"), ("PUT", "order-1/2", b"closed photograph"), 0]
+
+
+def test_a_changed_order_is_not_painted_a_second_time(door, last_step):
+    painting, drawn = threading.Event(), threading.Event()
+    last_step.answer = lambda: painting.set() or drawn.wait(20) and b"photograph"
+    assert door["once"]() and painting.wait(20)
+    door["forget"]("order-1")
+    drawn.set()
+    door["PAINTING"].shutdown()
+    assert [view for view, *_ in last_step.asked] == ["closed"] and not door["sent"]
 
 
 def test_step_is_off_until_it_is_switched_on(worker, monkeypatch):

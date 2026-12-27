@@ -74,6 +74,158 @@ async def test_picture_reaches_the_order_and_the_client_once(shop):
     assert "[Картинка: вид в интерьере]" in (await postgres.get_dialogue(shop.pool, CHAT))[-1]["text"]
 
 
+async def drawn(shop, name="one", attempt=1, views=("open", "")):
+    """The computer that draws takes the job and brings its pictures, the open door first."""
+    await shop.http.post("/api/photo-jobs/claim")
+    for view in views:
+        answer = await shop.http.put(f"/api/photo-jobs/{name}/{attempt}" + (f"?view={view}" if view else ""), content=picture())
+        assert answer.status_code == 200
+
+
+async def said(shop):
+    return [row["text"] for row in await postgres.get_dialogue(shop.pool, CHAT)]
+
+
+async def test_a_door_is_shown_closed_and_open(shop):
+    await shop.order("one")
+    task = (await shop.http.post("/api/photo-jobs/claim")).json()
+    assert task["views"] == ["closed", "open"] and "view" not in task["job"]["details"]
+    assert (await shop.http.put("/api/photo-jobs/one/1?view=half", content=picture())).status_code == 422
+    assert (await shop.http.put("/api/photo-jobs/one/2?view=open", content=picture())).status_code == 409
+    assert (await shop.http.put("/api/photo-jobs/one/1?view=open", content=picture())).status_code == 200
+    assert portal.views(await postgres.get_order(shop.pool, "one")) == [], "the closed one finishes the job"
+    sender = SimpleNamespace(send_photo=AsyncMock())
+    assert not await photo_jobs.send_next(shop.pool, sender)
+    assert (await shop.http.put("/api/photo-jobs/one/1", content=picture())).status_code == 200
+    assert (await shop.http.put("/api/photo-jobs/one/1?view=open", content=picture())).status_code == 409
+    paths = (await postgres.get_order(shop.pool, "one"))["render_paths"]
+    assert paths["photo"].endswith("photo_1.jpg") and paths["photo_open"].endswith("photo_1_open.jpg") and "0deg" in paths
+
+    assert await photo_jobs.send_next(shop.pool, sender) and not await photo_jobs.send_next(shop.pool, sender)
+    assert [(call.args[2], call.kwargs["caption"]) for call in sender.send_photo.await_args_list] == [
+        (paths["photo"], photo_jobs.CLOSED), (paths["photo_open"], photo_jobs.OPEN)]
+    closed, opened = (await said(shop))[-2:]
+    assert closed.startswith("[Картинка: вид в интерьере, закрыто]") and opened.startswith("[Картинка: вид в интерьере, открыто]")
+
+
+async def test_a_partition_without_a_door_has_no_views(shop):
+    await shop.order("one")
+    await shop.pool.execute("""UPDATE orders SET details_json = details_json || '{"partition_type": "fixed"}'""")
+    assert "views" not in (await shop.http.post("/api/photo-jobs/claim")).json()
+    assert await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "one")) == ""
+
+
+async def test_the_second_picture_is_not_lost_when_the_bot_restarts_or_whatsapp_fails(shop):
+    await shop.order("one")
+    await drawn(shop)
+    names, broken = [], [RuntimeError("WAHA")] * 3
+
+    async def send_photo(_, chat, path, caption):
+        if path.endswith("_open.jpg") and broken:
+            raise broken.pop()
+        names.append(path.rsplit("/", 1)[1])
+
+    async def status():
+        return await shop.pool.fetchval("SELECT status FROM photo_jobs")
+
+    async def ask():
+        return await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "one"))
+
+    sender = SimpleNamespace(send_photo=send_photo)
+    for _ in range(3):
+        await photo_jobs.send_next(shop.pool, sender)
+    assert names == ["photo_1.jpg"] and await status() == "sent"
+    assert await ask() == "soon" and await photo_jobs.send_next(shop.pool, sender)  # «А открытой?» sends what is already drawn.
+    assert names == ["photo_1.jpg", "photo_1_open.jpg"] and await ask() == "" and await status() == "sent"
+    # The bot was updated between the two pictures.
+    await shop.pool.execute("UPDATE photo_jobs SET status='sending', sent_pictures=1")
+    await photo_jobs.resume(shop.pool)
+    assert await status() == "ready" and await photo_jobs.send_next(shop.pool, sender) and names[2:] == ["photo_1_open.jpg"]
+    await shop.pool.execute("UPDATE photo_jobs SET status='sending', updated_at = now() - interval '2 hours'")
+    await photo_jobs.resume(shop.pool)
+    assert await status() == "sending", "nobody wants a picture from yesterday"
+
+
+async def test_the_first_picture_is_not_sent_again_when_the_second_fails(shop):
+    await shop.order("one")
+    await drawn(shop)
+    names, broken = [], [RuntimeError("WAHA"), RuntimeError("WAHA"), None]
+
+    async def send_photo(_, chat, path, caption):
+        if path.endswith("_open.jpg") and (error := broken.pop(0)):
+            raise error
+        names.append(path.rsplit("/", 1)[1])
+
+    sender = SimpleNamespace(send_photo=send_photo)
+    assert not await photo_jobs.send_next(shop.pool, sender) and names == ["photo_1.jpg"]
+    assert await shop.pool.fetchval("SELECT sent_pictures FROM photo_jobs") == 1
+    assert not await photo_jobs.send_next(shop.pool, sender) and await photo_jobs.send_next(shop.pool, sender)
+    assert names == ["photo_1.jpg", "photo_1_open.jpg"] and len(await said(shop)) == 2
+    assert dict(await shop.pool.fetchrow("SELECT status, sent_pictures FROM photo_jobs")) == {"status": "sent", "sent_pictures": 2}
+    # A new design is sent from the start.
+    await photo_jobs.add(shop.pool, "one")
+    assert await shop.pool.fetchval("SELECT sent_pictures FROM photo_jobs") == 0
+    broken.append(None)
+    await drawn(shop, attempt=2)
+    assert await photo_jobs.send_next(shop.pool, sender) and names[2:] == ["photo_2.jpg", "photo_2_open.jpg"]
+
+
+async def test_a_client_who_has_one_of_two_pictures_does_not_hear_that_there_is_none(shop):
+    await shop.order("one")
+    await drawn(shop)
+    sender = SimpleNamespace(send_photo=AsyncMock(side_effect=[None] + [RuntimeError("WAHA")] * 3))
+    for _ in range(4):
+        await photo_jobs.send_next(shop.pool, sender)
+    assert sender.send_photo.await_count == 4 and await shop.pool.fetchval("SELECT status FROM photo_jobs") == "sent"
+
+
+async def test_a_design_changed_between_the_two_pictures_stops_the_second(shop):
+    await shop.order("one")
+    await drawn(shop)
+    names = []
+
+    async def send_photo(_, chat, path, caption):
+        names.append(path.rsplit("/", 1)[1])
+        await photo_jobs.add(shop.pool, "one")
+
+    await photo_jobs.send_next(shop.pool, SimpleNamespace(send_photo=send_photo))
+    assert names == ["photo_1.jpg"]
+    assert dict(await shop.pool.fetchrow("SELECT status, sent_pictures FROM photo_jobs")) == {"status": "pending", "sent_pictures": 0}
+
+
+async def test_an_open_picture_of_the_previous_design_goes_away(shop):
+    await shop.order("one")
+    await drawn(shop)
+    await photo_jobs.add(shop.pool, "one")
+    await drawn(shop, attempt=2, views=("",))
+    order = await postgres.get_order(shop.pool, "one")
+    assert portal.views(order) == ["photo"] and order["render_paths"]["photo"].endswith("photo_2.jpg")
+    sender = SimpleNamespace(send_photo=AsyncMock())
+    assert await photo_jobs.send_next(shop.pool, sender)
+    assert sender.send_photo.await_args.kwargs["caption"] == photo_jobs.CAPTION, "nobody knows how this door stands"
+
+
+async def test_the_client_asks_for_the_open_door(shop):
+    async def ask():
+        return await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "one"))
+
+    await shop.order("one")
+    sender = SimpleNamespace(send_photo=AsyncMock())
+    assert await ask() == "soon"
+    await shop.http.post("/api/photo-jobs/claim")
+    assert await ask() == "soon" and await shop.pool.fetchval("SELECT status FROM photo_jobs") == "rendering", "it is not started anew"
+    assert (await shop.http.put("/api/photo-jobs/one/1", content=picture())).status_code == 200
+    assert await ask() == "soon" and await photo_jobs.send_next(shop.pool, sender)
+    assert await ask() == "added" and await ask() == "soon"
+    await drawn(shop, attempt=2)
+    assert await photo_jobs.send_next(shop.pool, sender) and sender.send_photo.await_count == 3
+    assert await ask() == ""
+    # Nobody draws a job that is older than a day, so it is not on its way.
+    await shop.order("two")
+    await shop.pool.execute("UPDATE photo_jobs SET created_at = now() - interval '2 days' WHERE request_id='two'")
+    assert await photo_jobs.add_open_view(shop.pool, await postgres.get_order(shop.pool, "two")) == "added"
+
+
 async def test_late_answer_of_a_replaced_worker_is_refused(shop):
     await shop.order("one")
     assert (await shop.http.post("/api/photo-jobs/claim")).json()["attempt"] == 1

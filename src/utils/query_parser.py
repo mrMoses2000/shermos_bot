@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from src.render.photo.layout import LEAVES, PENTAGON, door_leaves, door_walls, free_screen, product, usual_end
+from src.render.photo.layout import (
+    LEAVES, PENTAGON, door_leaves, door_walls, free_screen, more_doors, on_wall, product, usual_end)
 
 SHAPE_ALIASES = {
     "прямая": "Прямая",
@@ -223,6 +224,23 @@ def _door_at(params: dict[str, Any]) -> str | None:
     return value
 
 
+def _doors_and_rails(params: dict[str, Any]) -> None:
+    """Doors in several walls, and leaves that slide along the wall. What does not fit the partition is not written down."""
+    if str(params.get("slide_on_wall")).strip().lower() in ("true", "1", "yes", "да"):
+        params["slide_on_wall"] = True
+    if not on_wall(params):
+        params.pop("slide_on_wall", None)
+    asked = params.pop("more_doors", None)
+    asked = re.split(r"[,;\s]+", asked) if isinstance(asked, str) else asked if isinstance(asked, (list, tuple)) else []
+    params["more_doors"] = [WALL_ALIASES.get(str(name).strip().lower(), "") for name in asked]
+    names = {2: ("left", "front", "right"), 1: ("front", "side") if door_walls(params)[1] == 0 else ("side", "front")}
+    found = more_doors(params)
+    if found:
+        params["more_doors"] = [names[door_walls(params)[2]][number] for number in found]
+    else:
+        del params["more_doors"]
+
+
 def _millimetres(value: Any) -> int | None:
     """Distance from the partition to the ceiling. 0 is an answer: up to the ceiling. What is not clear is asked again."""
     text = str("" if value is None or value is True else value).strip().lower().replace(",", ".")
@@ -344,4 +362,5 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
         normalized["door_at"] = end
     if normalized.get("door_section") is not None:
         normalized["door_sections"] = [int(normalized["door_section"])]
+    _doors_and_rails(normalized)
     return normalized

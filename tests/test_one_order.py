@@ -53,7 +53,7 @@ async def test_new_glass_and_handle_change_the_same_order(shop):
     first = (await shop.orders())[0]
     quote = next(text for text in shop.sent if text.startswith("Готово"))
     assert quote.startswith("Готово! Расчёт здесь: "), "there are no works of this kind to promise"
-    assert "Картинку, как это будет смотреться в интерьере, пришлю" in quote and "3D" not in "".join(shop.sent)
+    assert "Как это будет смотреться в интерьере, пришлю сюда картинкой" in quote and "3D" not in "".join(shop.sent)
     shop.chat.sender.send_photo.assert_not_awaited()
     assert "Новый расчёт" in (await shop.staff())[-1]
 
@@ -208,6 +208,23 @@ async def test_no_picture_is_promised_when_nothing_changes(shop):
     assert not (await shop.orders())[0]["versions"]
 
 
+async def test_a_picture_comes_only_when_the_client_asks_to_see_the_door_open(shop, monkeypatch):
+    """The model repeats the action after «спасибо», too. Every such answer would draw and send the partition once more."""
+    from src.engine import photo_jobs
+
+    monkeypatch.setattr(settings, "photo_worker_token", "x" * 32)
+    again = AsyncMock(return_value="added")
+    monkeypatch.setattr(photo_jobs, "add_open_view", again)
+    await shop.ask("посчитайте", change={})
+    design = {**DESIGN}
+    for said, asked in (("спасибо, красиво", 0), ("а сколько ждать?", 0), ("покажите с открытой дверью", 1), ("ачык кылып көрсөтүңүзчү", 2),
+                        ("можно увидеть раздвинутой", 3), ("покажи закрытую", 4)):
+        answers = [{"reply_text": "Хорошо", "actions": {"render_partition": design}}, {"reply_text": "Хорошо", "actions": {}}]
+        shop.chat.model.side_effect = [json.dumps(answer) for answer in answers]
+        await shop.chat.handle(await shop.chat.arrive(said))
+        assert again.await_count == asked, said
+
+
 async def test_question_about_something_else_goes_to_the_master_with_phones_once(shop, monkeypatch):
     monkeypatch.setattr(settings, "manager_whatsapp_numbers", "77010203040,996700000004")
     await shop.ask("у меня в окне стекло треснуло", reply="Это подскажет мастер, передал ему.",
@@ -217,7 +234,22 @@ async def test_question_about_something_else_goes_to_the_master_with_phones_once
     news = await shop.staff()
     assert len(news) == 2 and "«Треснуло стекло в окне, можно ли заменить»" in news[0] and f"wa.me/{CHAT}" in news[0]
     await shop.ask("а зеркала делаете?", reply="Тоже передал мастеру.", ask_master="Делаете ли зеркала")
-    assert shop.sent[-1] == "Тоже передал мастеру." and len(await shop.staff()) == 4
+    assert shop.sent[-1] == "Тоже передал мастеру." and len(await shop.staff()) == 4 and "срочно" not in "".join(await shop.staff())
+    await shop.ask("третий день никто не звонит!", reply="Простите, передал мастеру.", ask_master="Ждёт звонка третий день", urgent=True)
+    assert all("Вопрос клиента, срочно: «Ждёт звонка третий день»" in text for text in (await shop.staff())[-2:])
+
+
+async def test_picture_of_the_client_belongs_to_one_order_only(shop, monkeypatch):
+    seen = []
+    monkeypatch.setattr(actions_applier.example, "attach", lambda name, request_id: seen.append(name) or bool(name))
+    await postgres.upsert_conversation_state(shop.pool, CHAT, "collecting", None, {"_example": "a.jpg"})
+    await shop.ask("посчитайте", change={})
+    assert seen == ["a.jpg"] and "_example" not in await _saved(shop)
+    await shop.ask("серое стекло", change={"glass_type": "2"})
+    await shop.ask("и ещё одну такую же в спальню", change={"width_a": 2}, another_partition=True)
+    first, second = await shop.orders()
+    assert seen == ["a.jpg", None, None]
+    assert first["details_json"]["client_example"] and "client_example" not in second["details_json"]
 
 
 async def test_kyrgyz_client_gets_kyrgyz_and_the_rules_stay_russian(shop, monkeypatch):

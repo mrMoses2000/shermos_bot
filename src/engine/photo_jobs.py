@@ -11,12 +11,14 @@ from src.db import postgres
 from src.llm.quota import clock
 from src.llm.translate import in_client_language
 from src.models import RenderPartitionAction
+from src.render.photo.layout import opens
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 MAX_ATTEMPTS = 3
 CAPTION = "Так это может выглядеть у вас. Размеры и стекло из вашего заказа, обстановка условная."
-
+CLOSED = "Так это может выглядеть у вас, в закрытом виде. Размеры и стекло из вашего заказа, обстановка условная."
+OPEN = "И то же самое в открытом виде."
 
 # After this time the client learns that the picture is late.
 LATE_MINUTES = 15
@@ -27,8 +29,28 @@ async def add(conn, request_id: str) -> None:
     await conn.execute(f"""
         INSERT INTO photo_jobs AS job (request_id) VALUES ($1)
         ON CONFLICT (request_id) DO UPDATE SET status='pending', last_attempt=job.attempts + {MAX_ATTEMPTS},
-            send_attempts=0, error=NULL, created_at=now(), updated_at=now()
+            send_attempts=0, sent_pictures=0, error=NULL, created_at=now(), updated_at=now()
     """, request_id)
+
+
+async def add_open_view(pool, order: dict) -> str:
+    """The client asks to see the partition open, or closed, and has only one picture. "added": both are drawn now. "soon": they
+    are on their way already. "": there is no door, or he has both.
+    """
+    if not opens(order["details_json"]):
+        return ""
+    if {"photo", "photo_open"} <= order["render_paths"].keys():
+        # Both are drawn. Did WhatsApp fail before the second one went out? Then it goes now.
+        return "soon" if await pool.fetchval("""
+            UPDATE photo_jobs SET status='ready', send_attempts=0, updated_at=now()
+            WHERE request_id=$1 AND status IN ('sent', 'failed') AND sent_pictures < 2 RETURNING true""", order["request_id"]) else ""
+    # After a day nobody draws an old job any more, see `claim`.
+    if await pool.fetchval("""
+            SELECT true FROM photo_jobs WHERE request_id=$1 AND status IN ('pending', 'rendering', 'ready', 'sending')
+              AND created_at > now() - interval '1 day'""", order["request_id"]):
+        return "soon"
+    await add(pool, order["request_id"])
+    return "added"
 
 
 def job_payload(order: dict) -> dict:
@@ -59,7 +81,8 @@ async def claim(pool) -> dict | None:
         return None
     order = await postgres.get_order(pool, row["request_id"])
     # The computer that draws leaves out its last step when the client has waited for long.
-    return {"id": row["request_id"], "attempt": row["attempts"], "waited": row["waited"], "job": job_payload(order)}
+    task = {"id": row["request_id"], "attempt": row["attempts"], "waited": row["waited"], "job": job_payload(order)}
+    return {**task, "views": ["closed", "open"]} if opens(order["details_json"]) else task
 
 
 async def is_current(pool, request_id: str, attempt: int) -> bool:
@@ -67,17 +90,17 @@ async def is_current(pool, request_id: str, attempt: int) -> bool:
         "SELECT true FROM photo_jobs WHERE request_id=$1 AND attempts=$2 AND status='rendering'", request_id, attempt))
 
 
-async def complete(pool, request_id: str, attempt: int, path: str) -> bool:
+async def complete(pool, request_id: str, attempt: int, path: str, open_path: str = "") -> bool:
+    """Without ``open_path`` an open view of the previous design must not stay beside the new picture."""
     async with pool.acquire() as conn, conn.transaction():
         done = await conn.fetchval("""
-            UPDATE photo_jobs SET status='ready', error=NULL, updated_at=now()
+            UPDATE photo_jobs SET status='ready', sent_pictures=0, error=NULL, updated_at=now()
             WHERE request_id=$1 AND attempts=$2 AND status='rendering' RETURNING true
         """, request_id, attempt)
         if done:
             await conn.execute("""
-                UPDATE orders SET render_paths = render_paths || jsonb_build_object('photo', $2::text)
-                WHERE request_id=$1
-            """, request_id, path)
+                UPDATE orders SET render_paths = (render_paths - 'photo_open') || $2::jsonb WHERE request_id=$1
+            """, request_id, {"photo": path, **({"photo_open": open_path} if open_path else {})})
     return bool(done)
 
 
@@ -89,29 +112,42 @@ async def fail(pool, request_id: str, attempt: int, error: str) -> None:
     """, request_id, attempt, error[:500])
 
 
+def _pictures(paths: dict) -> list[tuple[str, str, str]]:
+    """File, caption and what the model that talks reads about it. A door with one picture only may stand in it either way."""
+    if "photo_open" in paths:
+        return [(paths["photo"], CLOSED, "вид в интерьере, закрыто"), (paths["photo_open"], OPEN, "вид в интерьере, открыто")]
+    return [(paths["photo"], CAPTION, "вид в интерьере")] if "photo" in paths else []
+
+
 async def send_next(pool, sender) -> bool:
-    """Send one finished picture. A closed order keeps it on its page only."""
+    """Send the pictures of one order. A closed order keeps them on its page only."""
     row = await pool.fetchrow("""
         UPDATE photo_jobs SET status='sending', send_attempts=send_attempts+1, updated_at=now()
         WHERE request_id = (SELECT request_id FROM photo_jobs WHERE status='ready'
                             ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING request_id, send_attempts
+        RETURNING request_id, send_attempts, sent_pictures
     """)
     if not row:
         return False
     order = await pool.fetchrow("""
-        SELECT chat_id, render_paths->>'photo' AS path, status IN ('new', 'confirmed', 'in_progress') AS current
-        FROM orders WHERE request_id=$1
+        SELECT chat_id, render_paths, status IN ('new', 'confirmed', 'in_progress') AS current FROM orders WHERE request_id=$1
     """, row["request_id"])
-    status, error = "skipped", None
-    if settings.waha_send_images and order["current"] and order["path"]:
+    status, error, sent, pictures = "skipped", None, row["sent_pictures"], _pictures(order["render_paths"])
+    if settings.waha_send_images and order["current"] and pictures:
         try:
-            await sender.send_photo("", order["chat_id"], order["path"], caption=await in_client_language(
-                pool, order["chat_id"], CAPTION))
+            for path, caption, about in pictures[sent:]:
+                await sender.send_photo("", order["chat_id"], path, caption=await in_client_language(pool, order["chat_id"], caption))
+                sent += 1
+                same = await pool.fetchval("""UPDATE photo_jobs SET sent_pictures=$2, updated_at=now()
+                                              WHERE request_id=$1 AND status='sending' RETURNING true""", row["request_id"], sent)
+                await postgres.insert_chat_message(pool, order["chat_id"], "assistant", f"[Картинка: {about}] {caption}")
+                if not same:
+                    break
             status = "sent"
-            await postgres.insert_chat_message(pool, order["chat_id"], "assistant", f"[Картинка: вид в интерьере] {CAPTION}")
         except Exception as exc:
-            status, error = "ready" if row["send_attempts"] < MAX_ATTEMPTS else "failed", type(exc).__name__
+            # Who has one of two pictures must not hear that there is none, see `admit_delay`.
+            status = "ready" if row["send_attempts"] < MAX_ATTEMPTS else "sent" if sent else "failed"
+            error = type(exc).__name__
             logger.warning("photo_send_failed", extra={"request_id": row["request_id"], "error_type": error})
     # The client may have changed the design in the meantime. Then the job is open again and stays so.
     await pool.execute(
@@ -177,7 +213,16 @@ async def tell_owners_who_paints(pool, out: str) -> None:
             pool, int(phone), text, channel="whatsapp", bot_type="manager", external_chat_id=str(phone), idempotency_key=f"{once}:{phone}")
 
 
+async def resume(pool) -> None:
+    """The bot stopped while it was sending, as every update does. Nobody else sends, so the job is free again. Old ones stay."""
+    await pool.execute("UPDATE photo_jobs SET status='ready' WHERE status='sending' AND updated_at > now() - interval '1 hour'")
+
+
 async def send_loop(pool, sender) -> None:
+    try:
+        await resume(pool)
+    except Exception as exc:
+        logger.exception("photo_resume_failed", extra={"error": str(exc)})
     while True:
         try:
             if await send_next(pool, sender):
