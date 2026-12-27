@@ -162,6 +162,10 @@
 .order-arrow { color: var(--ink-2); transition: transform var(--transition); }
 .is-open .order-arrow { transform: rotate(180deg); }
 .order-more { display: grid; gap: 14px; padding: 6px 18px 20px; }
+.order-states { display: grid; grid-template-columns: repeat(2, minmax(0, 340px)); gap: 12px; }
+.order-states figure { display: grid; gap: 6px; margin: 0; }
+.order-states img { width: 100%; aspect-ratio: 5 / 4; object-fit: cover; border-radius: 10px; background: var(--sunk); }
+.order-states figcaption { font-size: 14px; color: var(--color-text-secondary); }
 .client-example { display: grid; gap: 8px; margin: 0; }
 .client-example img { width: 100%; max-width: 280px; min-height: 160px; max-height: 340px; object-fit: contain; justify-self: start; border-radius: 10px; background: var(--color-bg-tertiary); }
 .client-example figcaption { font-size: 14px; color: var(--color-text-secondary); }

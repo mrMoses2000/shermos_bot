@@ -22,9 +22,9 @@ TOKEN = os.environ["PHOTO_WORKER_TOKEN"]
 BLENDER = os.environ["BLENDER"]
 SCENE = Path(__file__).resolve().parent / "scene.py"
 IN_ALL = 780  # Seconds from the order to its photograph: after 15 minutes the client is told that the picture is late.
-AT_ONCE = 2  # So many pictures are painted beside each other.
+AT_ONCE = 2  # So many orders are painted beside each other.
 PAINTING = ThreadPoolExecutor(AT_ONCE * 2)  # Stands idle unless PAINTERS is set. The second half: painters of outdated orders.
-WAITING = {}  # Finished frames whose photograph is being painted. None: the picture is on its way to the site.
+WAITING = {}  # Finished frames of an order whose photographs are being painted. None: they are on their way to the site.
 BUSY = set()  # Places whose painter still works, also when nobody waits for its picture any more.
 TAKING = threading.RLock()  # The end of the service may interrupt the very thread that holds it.
 WIDTH, SAMPLES = os.environ.get("WIDTH", "1080"), os.environ.get("SAMPLES", "32")
@@ -61,6 +61,28 @@ def render(job, folder, seconds):
     return target.read_bytes()
 
 
+def of_view(job, view):
+    """What the site asks to draw, with the door closed or open. Without a view everything stays as it is."""
+    return {**job, "details": {**job["details"], "view": view}} if view else job
+
+
+def frames(task, folder):
+    """Every view of the partition, the main one first: {"closed": …, "open": …}, or {"": …} for a task without views. They share one
+    time limit. The order does not lose its picture because of the second view.
+    """
+    end, pictures = time.monotonic() + task.get("seconds", 600), {}
+    for view in task.get("views") or [""]:
+        own = Path(folder, view)
+        own.mkdir(exist_ok=True)
+        try:
+            pictures[view] = render(of_view(task["job"], view), str(own), end - time.monotonic())
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            if not pictures:
+                raise
+            print("not drawn", task["id"], view, str(exc)[-400:], flush=True)
+    return pictures
+
+
 def photographed(task):
     """Does this frame become a photograph? Partitions of a design project stay as they are: nobody waits for them, there are
     dozens in one project and they would spend the limit of the pictures for clients.
@@ -68,25 +90,38 @@ def photographed(task):
     return bool(os.environ.get("PAINTERS", "").strip()) and not str(task["id"]).startswith("plan-")
 
 
-def finish(task, folder, picture, started):
+def finish(job, folder, seconds, closed):
     """The same picture as a photograph, and news about the painters: the site tells the owners. Whatever goes wrong, the
-    picture of Blender goes out, and on time.
+    picture of Blender goes out, and on time. ``closed``: the photograph of the same partition with its door closed.
     """
     try:
         import finish as last_step
 
-        photo, news = last_step.paint(task["job"], folder, BLENDER, IN_ALL - (time.monotonic() - started))
-        return photo or picture, {"X-Painter-Out": news} if news else None
+        return last_step.paint(job, folder, BLENDER, seconds, closed)
     except Exception as exc:  # noqa: BLE001 - a finished picture must not get lost because of an extra.
         print("not painted", type(exc).__name__, str(exc)[-300:], flush=True)
-        return picture, None
+        return None, ""
 
 
-def send(task, picture, started, more=None):
+def put(place, pictures, more=None, end=None):
+    """The main picture ends the job on the site, so it goes last. It also goes out when the open view does not arrive.
+    ``end``: the service stops then, so there are no two minutes for the site to come back.
+    """
+    for view in reversed(pictures):
+        patience = {"tries": max(1, round((end - time.monotonic()) / 5)), "pause": 5} if end else {}
+        try:
+            deliver("PUT", place + ("?view=open" if view == "open" else ""), pictures[view], "image/png", more, **patience)
+        except OSError as exc:
+            if view != "open":
+                raise
+            print("lost", place, "open:", type(exc).__name__, getattr(exc, "code", ""), flush=True)
+
+
+def send(task, pictures, started, more=None):
     place = f"{task['id']}/{task['attempt']}"
     try:
-        deliver("PUT", place, picture, "image/png", more)
-        print("done", place, round(time.monotonic() - started), "s", flush=True)
+        put(place, pictures, more)
+        print("done", place, *filter(None, pictures), round(time.monotonic() - started), "s", flush=True)
     except OSError as exc:
         failed(task, exc)
 
@@ -98,7 +133,7 @@ def failed(task, exc):
 
 
 def taken(place):
-    """The frame, for the one who sends the picture: either the thread below or the end of the service, never both."""
+    """The frames, for the one who sends the pictures: either the thread below or the end of the service, never both."""
     with TAKING:
         frame = WAITING.get(place)
         if frame:
@@ -114,12 +149,21 @@ def forget(order):
             print("outdated", place, flush=True)
 
 
-def photograph(place, task, folder, picture, started):
+def photograph(place, task, folder, pictures, started):
     """Runs beside the next frame: a painter works far away and must not keep Blender and the next client waiting."""
     try:
-        picture, more = finish(task, folder, picture, started)
+        news = closed = None
+        for turn, view in enumerate(pictures):
+            if not WAITING.get(place):  # Outdated, or the service stops: nobody needs the next photograph.
+                break
+            # The time that is left is shared, so that a slow first photograph does not cost the second one its turn.
+            left = (IN_ALL - (time.monotonic() - started)) / (len(pictures) - turn)
+            photo, said = finish(of_view(task["job"], view), str(Path(folder, view)), left, closed)
+            news = said or news
+            if photo:
+                pictures[view] = closed = photo
         if taken(place):
-            send(task, picture, started, more)
+            send(task, pictures, started, {"X-Painter-Out": news} if news else None)
     except Exception as exc:  # noqa: BLE001 - nobody else would see it. An outdated picture ends here too, with 409.
         print("site", type(exc).__name__, getattr(exc, "code", ""), flush=True)
     finally:
@@ -138,10 +182,10 @@ def leave(*_):
     for place in list(WAITING):
         frame = taken(place)
         if frame:
-            picture, folder = frame
+            pictures, folder = frame
             try:
-                deliver("PUT", place, picture, "image/png", tries=max(1, round((end - time.monotonic()) / 5)), pause=5)
-                print("done", place, "without its photograph, the service stops", flush=True)
+                put(place, pictures, end=end)
+                print("done", place, "as far as it is painted, the service stops", flush=True)
             except OSError as exc:
                 print("lost", place, "the service stops:", type(exc).__name__, getattr(exc, "code", ""), flush=True)
             shutil.rmtree(folder, ignore_errors=True)
@@ -161,7 +205,7 @@ def once():
     started = time.monotonic() - task.get("waited", 0)
     try:
         folder = tempfile.mkdtemp(prefix="photo-")
-        picture = render(task["job"], folder, task.get("seconds", 600))
+        pictures = frames(task, folder)
         later = photographed(task) and len(WAITING) < AT_ONCE and len(BUSY) < AT_ONCE * 2  # Nobody stands in line for a painter.
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         failed(task, exc)
@@ -171,11 +215,11 @@ def once():
             shutil.rmtree(folder, ignore_errors=True)
     if later:
         place = f"{task['id']}/{task['attempt']}"
-        WAITING[place] = picture, folder
+        WAITING[place] = pictures, folder
         BUSY.add(place)
-        PAINTING.submit(photograph, place, task, folder, picture, started)
+        PAINTING.submit(photograph, place, task, folder, pictures, started)
     else:
-        send(task, picture, started)
+        send(task, pictures, started)
     return True
 
 

@@ -6,7 +6,7 @@ measures how far each of them moved, puts a slightly shifted picture back and re
 invented part.
 
 Runs inside Blender, which brings numpy and reads pictures. Nothing else has to be installed:
-    blender -b --factory-startup -P check.py -- prepare job.json frame.png wide.png edges.json
+    blender -b --factory-startup -P check.py -- prepare job.json frame.png wide.png [closed.png closed_wide.png] edges.json
     blender -b --factory-startup -P check.py -- judge edges.json frame.png answer.png out.png verdict.json
 """
 import json
@@ -296,15 +296,18 @@ def invented(scene, frame, picture, ours, theirs):
 
 # ---------------------------------------------------------------- handles
 
-def _added(picture, start, along, aside, lengths, widths, shift=(0, 0)):
-    """What a handle adds to the lines that run on above and below it: the post it is mounted on takes no part."""
+def _window(picture, start, along, aside, lengths, widths, shift=(0, 0)):
     points = start + lengths[:, None, None] * along + widths[None, :, None] * aside + np.array(shift, float)
-    seen = sample(picture, points[..., 0], points[..., 1])
-    share = np.linspace(0, 1, len(lengths))[:, None, None]
+    return sample(picture, points[..., 0], points[..., 1])
+
+
+def _added(seen, ends=(0, 1)):
+    """What a handle adds to the lines that run on above and below it: the post it is mounted on takes no part."""
+    share = np.linspace(*ends, len(seen))[:, None, None]
     return (seen - seen[:5].mean(0) * (1 - share) - seen[-5:].mean(0) * share)[5:-5]
 
 
-def handles(scene, frame, picture):
+def handles(scene, frame, picture, metal=None):
     """How much of every handle, knob and towel bar is still in its place: about 1 is all of it, below a half it is gone.
 
     Each one with its contrast on our frame.
@@ -335,11 +338,17 @@ def handles(scene, frame, picture):
         corners = np.array([ends[0] + x * along + y * aside for x in (lengths[0], lengths[-1]) for y in (widths[0], widths[-1])])
         if corners.min() < 6 or (corners > np.array([scene["w"], scene["h"]]) - 7).any():
             continue
-        ours, best = _added(frame, ends[0], along, aside, lengths, widths), (-1.0, 0.0)
+        seen, clean = _window(frame, ends[0], along, aside, lengths, widths), (0, 1)
+        if metal is not None:
+            # A towel bar ends close to the edge of its door. When the door is closed, the profile there may cross one end of the window
+            # and would colour all of it, with or without the bar. Then the other end alone says what is behind.
+            first, last = ((np.abs(end - metal).max(-1) < BAR).mean(1).max() > 0.5 for end in (seen[:5], seen[-5:]))
+            clean = (int(first), int(not last)) if first != last else clean
+        ours, best = _added(seen, clean), (-1.0, 0.0)
         whole = (ours * ours).sum() + 1e-9
         for down in range(-5, 6):
             for right in range(-5, 6):
-                theirs = _added(picture, ends[0], along, aside, lengths, widths, (right, down))
+                theirs = _added(_window(picture, ends[0], along, aside, lengths, widths, (right, down)), clean)
                 both = (ours * theirs).sum()
                 best = max(best, (float(both / np.sqrt(whole * max((theirs * theirs).sum(), 0.15 * whole))), float(both / whole)))
         found.append((round(best[1], 2), round(float(np.abs(ours).mean()), 3)))
@@ -386,7 +395,7 @@ def judge(scene, frame, answer):
         "picture": round(float(max(abs(move[0]) + abs(move[1]) + abs(move[2]), abs(move[3]) + abs(move[4]) + abs(move[5]))), 1),
         "invented": round(invented(scene, frame, straight, ours, theirs), 3) if ours is not None else 0.0,
         "colour": round(float(np.abs(theirs - ours).max()), 3) if ours is not None else 0.0,
-        "handles": handles(scene, frame, straight),
+        "handles": handles(scene, frame, straight, ours),
         "ribs": min((round(ribs(scene, part, fine), 4) for part in fluted), default=None),
     }
     why = [name for name, bad in (
@@ -424,12 +433,16 @@ def _write(path, picture):
     image.save()
 
 
-def prepare(job, frame, wide, edges):
-    """The camera and the parts exactly as scene.py builds them, taken from the scene itself."""
+def prepare(job, frame, wide, *more):
+    """The camera and the parts exactly as scene.py builds them, taken from the scene itself. ``more``: the photograph of the closed
+    door and its wide copy, if there is one, and the file for the edges.
+    """
     import runpy
 
-    picture = _read(frame)
+    picture, (*closed, edges) = _read(frame), more
     _write(wide, widen(picture))
+    if closed:
+        _write(closed[1], widen(_read(closed[0])))
     sys.argv = [sys.argv[0], "--", job, str(Path(edges).with_suffix(".tiny.png")), "40", "1"]
     made = runpy.run_path(str(Path(__file__).resolve().parent / "scene.py"))
     eye = made["SCENE"].camera

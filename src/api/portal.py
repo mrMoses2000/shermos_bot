@@ -43,7 +43,7 @@ async def _order(token: str, pool):
 
 def views(order):
     """The picture in the interior only. The 3D drafts next to it are for our own checks."""
-    return [key for key in ("photo",) if key in order["render_paths"]]
+    return [key for key in ("photo", "photo_open") if key in order["render_paths"]]
 
 
 def _inside(root, name) -> Path:
