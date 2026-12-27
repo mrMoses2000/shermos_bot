@@ -96,6 +96,16 @@ async def test_only_a_drawing_gets_the_second_question(monkeypatch):
     assert seen.subject == "empty_place"
 
 
+async def test_a_drawing_that_does_not_say_which_part_is_glass_is_no_empty_picture(monkeypatch):
+    """The first answer was «other», the second one found the leaves. The client heard that there is no partition on his drawing."""
+    nothing = FRONT | dict.fromkeys(("width", "height", "wall_left", "ceiling"))
+    seen, _ = await _look(monkeypatch, {"subject": "other", "drawing": True}, nothing)
+    text = look.describe(seen)
+    assert text.startswith("[Картинка клиента, чертёж.") and "На чертеже нет: ширины, высоты. Спроси." in text and "не видно" not in text
+    seen, _ = await _look(monkeypatch, {"subject": "other", "drawing": True}, nothing | {"box": None})
+    assert "не видно" in look.describe(seen)
+
+
 async def test_a_size_that_contradicts_the_picture_is_asked_again(monkeypatch):
     # The drawn partition is slim. A width of 3.7 m is the size of the whole wall.
     seen, _ = await _look(monkeypatch, DRAWN, FRONT | {"width": "3700"})
