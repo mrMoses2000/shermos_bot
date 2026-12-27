@@ -34,6 +34,13 @@ export function dayInText(...args: Parameters<typeof dayLabel>): string {
   return label[0].toLowerCase() + label.slice(1);
 }
 
+/** «сегодня, 14:03», «25 декабря, 09:10»: short, because a name stands beside it on a phone. */
+export function moment(at: string, zone = ZONE): string {
+  const day = dateKey(at, zone) === dateKey(Date.now(), zone) ? "сегодня"
+    : new Date(at).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: zone });
+  return `${day}, ${clock(at, zone)}`;
+}
+
 export function span(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / 60000));
   if (minutes < 60) return `${minutes}\u00a0мин`;

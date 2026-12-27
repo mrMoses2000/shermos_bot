@@ -384,6 +384,33 @@ async def test_the_list_is_for_the_owner_and_a_master_reads_through_a_visit(shop
 
 
 @pytest.mark.integration
+async def test_undecided_are_clients_without_a_visit_and_without_an_agreed_order(shop, cabinet, monkeypatch):
+    from src.api import routes_chats
+
+    async def names(more=""):
+        reply = (await cabinet("/api/chats?undecided=true" + more)).json()
+        return [one["name"] for one in reply["items"]], reply["more"]
+
+    await _two_people(shop)
+    await postgres.create_client(shop.pool, OWNER, "Владелец", "")
+    await shop.talked(OWNER, "user", "проверяю бота", 4)
+    assert (await cabinet("/api/chats?undecided=true", MASTER)).status_code == 403
+    assert await names() == (["Нургуль", "Азамат"], False)  # A colleague is no client.
+    visit = await shop.pool.fetchval("""INSERT INTO measurements(client_chat_id, scheduled_time, address, status)
+                                        VALUES ($1, now() + interval '2 days', 'А', 'confirmed') RETURNING id""", NURGUL)
+    monkeypatch.setattr(routes_chats, "NEWEST", 1)
+    # Newer people who already have a visit do not push an older one out of the list.
+    assert await names() == (["Азамат"], False) and await names("&q=нург") == ([], False)
+    await shop.pool.execute("UPDATE measurements SET status='cancelled' WHERE id=$1", visit)
+    assert await names() == (["Нургуль"], True)
+    order = await postgres.create_order(shop.pool, "11111111-2222-4333-8444-555555555555", NURGUL,
+                                        {"shape": "Прямая", "width_a": 3, "height": 2.6}, {}, {"total_price": 1170})
+    assert await names() == (["Нургуль"], True)  # A price alone settles nothing.
+    await postgres.update_order_status(shop.pool, order["request_id"], "confirmed")
+    assert await names() == (["Азамат"], False)
+
+
+@pytest.mark.integration
 async def test_a_file_opens_only_in_its_own_conversation(shop, cabinet):
     await _two_people(shop)
     photo = "c" * 32 + ".jpg"

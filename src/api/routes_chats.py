@@ -46,9 +46,9 @@ async def _person(pool, chat_id: int) -> dict:
 
 
 @router.get("/api/chats", dependencies=[Depends(_owner)])
-async def list_chats(q: str = Query("", max_length=80), pool=Depends(get_pool)):
+async def list_chats(q: str = Query("", max_length=80), undecided: bool = False, pool=Depends(get_pool)):
     """The newest ones. The page asks again every half minute, so older ones come only when he looks for them with ``q``."""
-    found = await store.people(pool, NEWEST + 1, q)
+    found = await store.people(pool, NEWEST + 1, q, undecided)
     return {"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}
 
 

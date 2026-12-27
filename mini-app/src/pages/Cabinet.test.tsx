@@ -227,9 +227,12 @@ describe("Dashboard", () => {
       ] },
       "/api/orders": { items: [order] },
       "/api/analytics/dashboard": stats,
+      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: ["А", "Б", "В", "Г"].map((name, n) => ({ ...person, chat_id: n + 1, name })) },
     });
     await act(async () => root.render(<Dashboard initData={auth} />));
     expect(container.querySelector("h1")?.textContent).toBe("3 дела ждут вашего решения");
+    expect(Array.from(container.querySelectorAll(".talk h3")).map((el) => el.textContent)).toEqual(["А", "Б", "В"]);
+    expect(container.querySelector('a[href="#orders/undecided"]')).not.toBeNull();
     const cards = Array.from(container.querySelectorAll(".visit h3")).map((el) => el.textContent);
     expect(cards).toEqual(["Прошёл", "Ждёт ответа"]);
     expect(container.querySelector(".agenda")?.textContent).toContain("Уже решён");
@@ -242,7 +245,7 @@ describe("Dashboard", () => {
     server({});
     await act(async () => root.render(<Dashboard initData={auth} />));
     const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map((el) => el.textContent).join(" ");
-    for (const part of ["замеры", "заказы", "показатели"]) expect(alerts).toContain("Не удалось загрузить " + part);
+    for (const part of ["замеры", "заказы", "контакты", "показатели"]) expect(alerts).toContain("Не удалось загрузить " + part);
     expect(text()).not.toContain("Срочных дел нет");
     expect(container.querySelector('a[href="#measurements"]')).not.toBeNull();
     expect(container.querySelector('a[href="#gallery"]')).not.toBeNull();
@@ -307,6 +310,74 @@ describe("Chats", () => {
     await act(async () => button("Закрыть").click());
     expect(location.hash).toBe("#chats");
     expect(container.querySelector("dialog")).toBeNull();
+  });
+});
+
+describe("clients without a visit", () => {
+  const master = `x.${btoa(JSON.stringify({ role: "master" }))}.x`;
+  const silent = { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", waits: false, order: "", stage_words: "расчёта ещё нет" };
+  const page = <ChatHost initData={auth}><Orders initData={auth} /></ChatHost>;
+  const routes = {
+    "/api/chats/996700000101": talk, "/api/orders": { items: [order, { ...order, request_id: "c3", preview: undefined }] },
+    "/api/chats?undecided=true": { items: [person, silent], more: false, timezone: "Asia/Bishkek" },
+  };
+  beforeEach(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem() {}, removeItem() {} }));
+  afterEach(() => { location.hash = ""; });
+
+  it("opens the conversation from an order, also from one without a picture", async () => {
+    server(routes);
+    await act(async () => root.render(page));
+    act(() => container.querySelectorAll<HTMLButtonElement>(".order-top").forEach((row) => row.click()));
+    const links = [...container.querySelectorAll(".order-more .links")].map((el) => [...el.children].map((one) => one.textContent));
+    expect(links).toEqual([["Страница клиента", "WhatsApp", "Переписка"], ["Переписка"]]);
+    await act(async () => button("Переписка").click());
+    expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
+  });
+
+  it("are a list of contacts beside the orders", async () => {
+    server(routes);
+    await act(async () => root.render(page));
+    expect(button("Текущие").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Без замера").textContent).toBe("Без замера 2");
+    act(() => button("Без замера").click());
+    expect(location.hash).toBe("#orders/undecided"); // It stays after a reload.
+    const rows = [...container.querySelectorAll(".talk")];
+    expect(rows.map((row) => row.querySelector("h3")?.textContent)).toEqual(["Айгерим", "+996 555 111 222"]);
+    for (const part of ["+996 700 000 101", "есть расчёт, замера нет", "ждёт ответа", "1 170 $", "а когда приедете?"]) expect(rows[0].textContent).toContain(part);
+    expect([...rows[1].querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["tel:+996555111222", "https://wa.me/996555111222"]);
+    await act(async () => rows[0].querySelector("button")!.click());
+    expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
+  });
+
+  it("open from a link, and the menu leads back to the orders", async () => {
+    location.hash = "#orders/undecided";
+    server({ ...routes, "/api/chats?undecided=true": { items: [], more: false, timezone: "Asia/Bishkek" } });
+    await act(async () => root.render(page));
+    expect(text()).toContain("Таких клиентов нет");
+    await act(async () => { location.hash = "#orders"; window.dispatchEvent(new Event("hashchange")); });
+    expect(button("Текущие").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("do not hide the orders when they fail to load", async () => {
+    server({ "/api/orders": { items: [order] } });
+    await act(async () => root.render(page));
+    expect(text()).toContain("Раздвижная, 2 створки");
+    expect(button("Без замера").textContent).toBe("Без замера —");
+    act(() => button("Без замера").click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Не удалось загрузить контакты");
+    expect(text()).not.toContain("Таких клиентов нет");
+  });
+
+  it("are for the owner only: a master is not even asked for them", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => master, setItem() {}, removeItem() {} });
+    location.hash = "#orders/undecided";
+    const send = server(routes);
+    await act(async () => root.render(page));
+    act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+    expect(text()).toContain("Страница клиента");
+    expect(text()).not.toContain("Переписка");
+    expect(text()).not.toContain("Без замера");
+    expect(send.mock.calls.every(([url]) => !url.includes("/api/chats"))).toBe(true);
   });
 });
 

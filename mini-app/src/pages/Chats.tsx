@@ -2,22 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, type ApiAuth } from "../api/client";
 import Conversation, { type Person } from "../components/Conversation";
 import Spinner from "../components/Spinner";
-import { clock, dateKey, digits, ZONE } from "../format";
+import { TalkLines } from "../components/Undecided";
+import { digits, ZONE } from "../format";
 
 const REFRESH = 30000;
 type Found = { items: Person[]; more: boolean; timezone: string };
 const filters: Array<[string, (person: Person) => boolean]> = [
   ["Все", () => true],
   ["Ждут ответа", (person) => person.waits],
-  ["Без замера", (person) => person.stage === "open"],
+  ["Без замера", (person) => person.stage === "open" && !person.colleague],
 ];
-
-/** «сегодня, 14:03», «25 декабря, 09:10»: short, because the name stands beside it on a phone. */
-function moment(at: string, zone: string) {
-  const day = dateKey(at, zone) === dateKey(Date.now(), zone) ? "сегодня"
-    : new Date(at).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: zone });
-  return `${day}, ${clock(at, zone)}`;
-}
 
 const opened = () => location.hash.match(/^#chats\/(\d{5,20})$/)?.[1] ?? "";
 
@@ -109,11 +103,7 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
         <div className="sheet">
           {visible.map((person) => (
             <a className="talk" key={person.chat_id} href={"#chats/" + person.chat_id}>
-              <h2>{person.name || person.phone}</h2>
-              <time dateTime={person.last_at}>{moment(person.last_at, zone)}</time>
-              <p>{[person.name && person.phone, person.colleague && "сотрудник", person.stage_words].filter(Boolean).join(", ")}
-                {person.waits && <span className="talk-waits">, ждёт ответа</span>}</p>
-              {person.last_words && <p className="talk-last">{person.last_words}</p>}
+              <TalkLines person={person} zone={zone} />
             </a>
           ))}
         </div>

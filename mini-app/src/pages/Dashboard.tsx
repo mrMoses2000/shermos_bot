@@ -7,6 +7,7 @@ import { isActive, VisitCard, type Measurement } from "../components/Measurement
 import Notice from "../components/Notice";
 import OrderList, { isOpen } from "../components/OrderList";
 import Spinner from "../components/Spinner";
+import Undecided, { useUndecided } from "../components/Undecided";
 import { useOrders } from "../components/useOrders";
 import { useVisits } from "../components/useVisits";
 import { amount, clock, dayInText, dayLabel, plural } from "../format";
@@ -24,6 +25,7 @@ function needsDecision(visit: Measurement) {
 export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const visits = useVisits(initData);
   const orders = useOrders(initData, 50);
+  const undecided = useUndecided(initData);
   const [stats, setStats] = useState<Stats | null>(null);
   const [statsFailed, setStatsFailed] = useState(false);
 
@@ -101,6 +103,14 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
         {latest.length ? <OrderList orders={latest} busy={orders.busy} zone={zone} onStatus={orders.setStatus} />
           : !orders.failed && <p className="note">Текущих заказов нет. Новый расчёт из WhatsApp появится здесь.</p>}
       </section>
+
+      {(undecided.failed || undecided.people.length > 0) && (
+        <section className="block">
+          <div className="block-head"><h2>Пока без замера</h2><a href="#orders/undecided">Все контакты</a></div>
+          {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты без замера.</p>}
+          {undecided.people.length > 0 && <Undecided people={undecided.people.slice(0, 3)} zone={undecided.zone} />}
+        </section>
+      )}
 
       <section className="block">
         <div className="block-head"><h2>За 30 дней</h2><a href="#gallery">Галерея работ</a></div>

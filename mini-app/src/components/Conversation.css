@@ -32,14 +32,15 @@
 .chat-enlarged { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; padding: 12px; border: 0; background: rgba(20, 24, 28, 0.92); color: #fff; font: inherit; cursor: zoom-out; }
 .chat-enlarged img { max-width: 100%; max-height: calc(min(920px, 94dvh) - 24px); object-fit: contain; }
 
-/* The list of conversations: a whole line opens one. */
+/* The list of conversations: a whole line opens one. In the list of people without a visit a line has its own links. */
 .talk { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 14px 18px; color: var(--ink); text-align: left; }
-.talk:hover { background: var(--surface-hover); }
-.talk h2 { min-width: 0; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+a.talk:hover { background: var(--surface-hover); }
+.talk h2, .talk h3 { min-width: 0; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .talk time { color: var(--ink-2); font-size: 14px; line-height: 1.6; white-space: nowrap; }
 .talk p { grid-column: 1 / -1; color: var(--ink-2); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .talk .talk-last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ink); }
 .talk .talk-waits { font-weight: 600; color: var(--ink); }
+.talk .links { grid-column: 1 / -1; margin-bottom: -8px; }
 
 @media (max-width: 680px) {
   .chat { height: 100dvh; border-radius: 0; }

@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { isMaster } from "../auth";
 import { amount, clock, dayInText } from "../format";
+import { useChat } from "./ChatHost";
 import ConfirmButton from "./ConfirmButton";
 import OrderStatusBadge from "./OrderStatusBadge";
 import OrderTape from "./OrderTape";
@@ -60,6 +62,7 @@ type RowProps = {
 
 function OrderRow({ order, busy, zone, onStatus }: RowProps) {
   const [open, setOpen] = useState(false);
+  const openChat = useChat();
   const number = order.request_id.slice(0, 8);
   const image = picture(order);
   const next = NEXT[stage(order)];
@@ -92,12 +95,11 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
             {visitActive && order.visit_time && ` Замер ${dayInText(order.visit_time, zone)}, ${clock(order.visit_time, zone)}.`}
             {order.visit_status === "completed" && " Замер выполнен."}
           </p>
-          {order.preview && (
-            <div className="links">
-              <a href={order.preview} target="_blank" rel="noreferrer">Страница клиента</a>
-              <a href={"https://wa.me/" + order.chat_id} target="_blank" rel="noreferrer">WhatsApp</a>
-            </div>
-          )}
+          <div className="links">
+            {order.preview && <a href={order.preview} target="_blank" rel="noreferrer">Страница клиента</a>}
+            {order.preview && <a href={"https://wa.me/" + order.chat_id} target="_blank" rel="noreferrer">WhatsApp</a>}
+            {!isMaster() && <button type="button" onClick={() => openChat(`/api/chats/${order.chat_id}`)}>Переписка</button>}
+          </div>
           {picture(order, "photo_open") && (
             <div className="order-states">
               {[["photo", "Закрыта"], ["photo_open", "Открыта"]].map(([key, label]) => (
