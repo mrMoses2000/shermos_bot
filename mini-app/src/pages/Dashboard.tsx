@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiGet, type ApiAuth } from "../api/client";
+import { isMaster } from "../auth";
 import Followups from "../components/Followups";
 import MeasurementAlerts from "../components/MeasurementAlerts";
 import { isActive, VisitCard, type Measurement } from "../components/MeasurementCalendar";
@@ -74,7 +75,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
       {tasks.length > 0 && (
         <section className="block">
           <h2>Напишите клиентам</h2>
-          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} />
+          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} initData={initData} owner={!isMaster()} />
         </section>
       )}
 

@@ -14,6 +14,7 @@ from src.api import (
     portal,
     routes_analytics,
     routes_auth,
+    routes_chats,
     routes_clients,
     routes_gallery,
     routes_health,
@@ -77,6 +78,7 @@ def create_app() -> FastAPI:
     app.include_router(routes_orders.router)
     app.include_router(routes_clients.router)
     app.include_router(routes_measurements.router)
+    app.include_router(routes_chats.router)
     app.include_router(routes_pricing.router)
     app.include_router(routes_gallery.router)
     app.include_router(routes_analytics.router)

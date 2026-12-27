@@ -1,0 +1,50 @@
+/* A conversation: the client on the left, the bot on the right in the yellow of the company. */
+.chat { width: min(680px, 100vw); max-width: none; height: min(920px, 94dvh); max-height: none; margin: auto; padding: 0; border: 0; border-radius: 14px; background: var(--page); color: var(--ink); overflow: hidden; }
+.chat::backdrop { background: var(--backdrop); }
+.chat-body { display: flex; flex-direction: column; height: 100%; }
+.chat-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px 4px; background: var(--panel); }
+.chat-head > div { min-width: 0; }
+.chat-head .btn { flex: none; }
+.chat-head h2 { font-size: 20px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.chat-head p { margin-top: 2px; color: var(--ink-2); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.chat-links { padding: 0 20px 4px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.chat-links a, .links button { padding: 11px 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: 14px; font-weight: 500; line-height: 22px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; cursor: pointer; }
+.chat-links a:hover, .links button:hover { text-decoration-color: var(--ink); }
+.links button:disabled { color: var(--ink-2); text-decoration: none; cursor: default; }
+.chat-links [role="alert"] { padding: 11px 0; color: var(--stop); font-size: 14px; line-height: 22px; }
+
+.chat-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 20px 24px; }
+.chat-list > .error-banner { margin-top: 16px; }
+.chat-list h3 { margin: 18px 0 10px; color: var(--ink-2); font-size: 14px; font-weight: 600; text-align: center; }
+.chat-list ol { display: grid; gap: 8px; list-style: none; }
+.chat-bubble { justify-self: start; display: grid; gap: 4px; max-width: min(88%, 460px); padding: 10px 14px 12px; border-radius: 12px; background: var(--panel); }
+.chat-bubble.is-ours { justify-self: end; background: var(--tape-soft); }
+.chat-who { color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.chat-who time { font-weight: 400; font-variant-numeric: tabular-nums; }
+.chat-text { font-size: 15px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.chat-quote { padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--ink-2); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.chat-note { color: var(--ink-2); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.chat-bubble audio { width: min(300px, 100%); height: 44px; }
+.chat-listen { justify-self: start; min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+/* The box has its size before the picture comes, so the list does not jump. */
+.chat-picture { position: relative; width: min(280px, 100%); aspect-ratio: 4 / 3; margin-top: 4px; padding: 0; border: 0; border-radius: 8px; background: var(--sunk); overflow: hidden; cursor: zoom-in; }
+.chat-picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.chat-enlarged { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; padding: 12px; border: 0; background: rgba(20, 24, 28, 0.92); color: #fff; font: inherit; cursor: zoom-out; }
+.chat-enlarged img { max-width: 100%; max-height: calc(min(920px, 94dvh) - 24px); object-fit: contain; }
+
+/* The list of conversations: a whole line opens one. */
+.talk { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 14px 18px; color: var(--ink); text-align: left; }
+.talk:hover { background: var(--surface-hover); }
+.talk h2 { min-width: 0; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.talk time { color: var(--ink-2); font-size: 14px; line-height: 1.6; white-space: nowrap; }
+.talk p { grid-column: 1 / -1; color: var(--ink-2); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.talk .talk-last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ink); }
+.talk .talk-waits { font-weight: 600; color: var(--ink); }
+
+@media (max-width: 680px) {
+  .chat { height: 100dvh; border-radius: 0; }
+  .chat-head { padding: 14px 16px 2px; }
+  .chat-links { padding: 0 16px 2px; }
+  .chat-list { padding: 0 12px calc(20px + env(safe-area-inset-bottom)); }
+  .chat-enlarged img { max-height: calc(100dvh - 24px); }
+}

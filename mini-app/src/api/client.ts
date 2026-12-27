@@ -82,12 +82,12 @@ function redirectToLogin(): void {
 
 // ─── core request ────────────────────────────────────────────────────────────
 
-async function request<T>(
+async function send(
   path: string,
   init: RequestInit,
   auth: ApiAuth,
   isRetry = false
-): Promise<T> {
+): Promise<Response> {
   const authHdrs = resolveAuthHeaders(auth);
   const csrf = csrfHeaders(path);
 
@@ -106,7 +106,7 @@ async function request<T>(
       const newToken = isRetry ? null : await silentRefresh();
       if (newToken) {
         // Retry once with the refreshed token
-        return request<T>(path, init, auth, true);
+        return send(path, init, auth, true);
       }
       redirectToLogin();
       // Promise never resolves after redirect — throw to stop execution
@@ -117,10 +117,19 @@ async function request<T>(
   if (!response.ok) {
     throw new ApiError(response.status, await readErrorDetail(response));
   }
-  return (await response.json()) as T;
+  return response;
+}
+
+async function request<T>(path: string, init: RequestInit, auth: ApiAuth): Promise<T> {
+  return (await (await send(path, init, auth)).json()) as T;
 }
 
 // ─── public API ──────────────────────────────────────────────────────────────
+
+/** A picture, a voice message or a document. */
+export async function apiBlob(path: string, auth: ApiAuth): Promise<Blob> {
+  return (await send(path, {}, auth)).blob();
+}
 
 export async function apiGet<T>(path: string, auth: ApiAuth): Promise<T> {
   return request<T>(path, {}, auth);

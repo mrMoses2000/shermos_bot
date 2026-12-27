@@ -45,10 +45,12 @@ def _future_date(days=1) -> str:
 
 
 def test_validate_time_rejects_past():
-    past = (datetime.now(ZoneInfo(TZ)) - timedelta(days=1)).strftime("%Y-%m-%d")
+    past = datetime.now(ZoneInfo(TZ)) - timedelta(days=1)
+    if past.weekday() == 6:  # On Sundays there are no visits, and that is what the answer says.
+        past -= timedelta(days=1)
 
     with pytest.raises(ValueError, match="уже прошло"):
-        measurement_service.validate_time(past, "10:15", TZ)
+        measurement_service.validate_time(past.strftime("%Y-%m-%d"), "10:15", TZ)
 
 
 def test_validate_time_rejects_outside_hours():

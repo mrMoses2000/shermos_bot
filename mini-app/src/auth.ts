@@ -46,3 +46,11 @@ export function getAuthHeaders(): Record<string, string> {
   const token = getAccessToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
+
+/** A master sees visits and orders, the owner everything. The server checks it again. */
+export function isMaster(): boolean {
+  const encoded = getAccessToken()?.split(".")[1];
+  if (!encoded) return false;
+  try { return JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/"))).role === "master"; }
+  catch { return false; }
+}

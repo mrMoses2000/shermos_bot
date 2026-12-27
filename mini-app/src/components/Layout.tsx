@@ -7,21 +7,21 @@ type NavItem = { id: Page; label: string; path: string };
 const nav: NavItem[] = [
   { id: "dashboard", label: "Обзор", path: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" },
   { id: "measurements", label: "Замеры", path: "M3 5h18v16H3zM7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2" },
+  { id: "chats", label: "Переписки", path: "M3 4h18v13H11l-5 4v-4H3zM8 9h8m-8 4h5" },
   { id: "orders", label: "Заказы", path: "M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3" },
-  { id: "clients", label: "Клиенты", path: "M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a7 7 0 0 1 14 0v1m0-17q5 4 0 8m1 4q3 1 3 5" },
   { id: "pricing", label: "Материалы и цены", path: "M3 3h9l10 10-9 9L3 12zM9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0" },
   { id: "gallery", label: "Галерея", path: "M3 4h18v16H3zM3 17l5-5 4 4 4-5 5 6M11 9a1 1 0 1 1-2 0 1 1 0 1 1 2 0" },
   { id: "settings", label: "Настройки", path: "M3 6h4m4 0h10M3 18h10m4 0h4M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0" },
 ];
 
 const SIDEBAR_GROUPS: Array<{ title: string; ids: Page[] }> = [
-  { title: "Работа", ids: ["dashboard", "measurements", "orders", "clients"] },
+  { title: "Работа", ids: ["dashboard", "measurements", "chats", "orders"] },
   { title: "Каталог", ids: ["pricing", "gallery"] },
   { title: "Система", ids: ["settings"] },
 ];
 
-const OWNER_DOCK_IDS: Page[] = ["dashboard", "measurements", "orders", "gallery"];
-const OWNER_MORE_IDS: Page[] = ["clients", "pricing", "settings"];
+const OWNER_DOCK_IDS: Page[] = ["dashboard", "measurements", "chats", "orders"];
+const OWNER_MORE_IDS: Page[] = ["gallery", "pricing", "settings"];
 
 export function sections(master = false) {
   return nav.filter((item) => !master || ["orders", "measurements"].includes(item.id));

@@ -21,6 +21,7 @@ from src.bot.sender_common import send_and_record
 from src.bot.whatsapp_ingress import as_client_key, staff_mode
 from src.config import settings
 from src.engine import order_stages, photo_jobs, voice
+from src.chats import mode as chats_mode
 from src.projects import mode as project_mode
 from src.engine.business import price_label, product_name, quote_text
 from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
@@ -1399,7 +1400,7 @@ async def process_manager_job(
                 await postgres.mark_update_status(pg_pool, job.update_id, "completed")
                 return
             job.text = without_quote(job.text)
-        if await project_mode.handle(job, pg_pool, redis_client, sender):
+        if await chats_mode.handle(job, pg_pool, redis_client, sender) or await project_mode.handle(job, pg_pool, redis_client, sender):
             await postgres.mark_update_status(pg_pool, job.update_id, "completed")
             return
         text = (job.text or job.callback_data or "").strip()
@@ -1576,23 +1577,26 @@ async def process_manager_job(
                     if len(active_meas) == 1:
                         args["measurement_id"] = int(active_meas[0]["id"])
                         logger.info("manager_nl_auto_resolved_measurement_id", extra={"id": args["measurement_id"], "tool": tool})
+                if tool == "client_chats" and await chats_mode.handle(job, pg_pool, redis_client, sender, sure=True):
+                    await postgres.mark_update_status(pg_pool, job.update_id, "completed")
+                    return
                 if settings.waha_url and tool == "cancel_measurement":
                     reply = f"Отменить можно в кабинете. Там же напишите причину, клиент её увидит: {settings.mini_app_url}/#measurements"
                 elif settings.waha_url and job.msg_type == "image" and job.media_path and tool in ("as_client", "hello", "unknown", None):
                     reply = await _keep_picture(redis_client, job)  # «Нарисуй» under a drawing is no command for orders and visits.
                 elif settings.waha_url and tool == "hello":
                     reply = ("Здравствуйте! Сюда приходят новые расчёты, замеры и вопросы клиентов. Можно спросить «какие замеры "
-                             "завтра» или «покажи последние заказы».")
+                             "завтра», «покажи последние заказы» или «кто сегодня писал». Слово «переписки» открывает разговоры с клиентами.")
                 elif settings.waha_url and tool == "as_client":
                     reply = ("Вы пишете с номера мастера, поэтому я жду команды по заказам и замерам. Хотите попробовать "
                              "бота как клиент, напишите «я клиент». Вернуться можно словами «я мастер».")
                 elif settings.waha_url and tool in ("unknown", None) and (asked := re.search(
                         r"^Вопрос клиента.*(https://wa\.me/\d+)", said, re.S)):
                     reply = f"Клиенту я это не передаю, ответьте ему, пожалуйста, сами: {asked[1]}"
-                elif tool == "unknown" or not tool:
+                elif tool in ("unknown", "client_chats") or not tool:
                     reply = (
                         "Не понял, что сделать. Напишите обычными словами, например: «подтверди замер 5», "
-                        "«перенеси замер 5 на 14:00», «какие замеры завтра» или «покажи последние заказы»."
+                        "«перенеси замер 5 на 14:00», «какие замеры завтра», «покажи последние заказы» или «переписки»."
                     )
                 else:
                     reply = await dispatch(pg_pool, tool, args, by=str(job.chat_id))

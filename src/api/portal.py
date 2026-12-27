@@ -73,10 +73,10 @@ async def render(token: str, view: str, w: Literal["320", "960"] | None = None, 
     order = await _order(token, pool)
     if view not in views(order):
         raise HTTPException(404)
-    return await _picture(_inside(settings.renders_dir, order["render_paths"][view]), w)
+    return await picture(_inside(settings.renders_dir, order["render_paths"][view]), w)
 
 
-async def _picture(path: Path, w: str | None):
+async def picture(path: Path, w: str | None):
     if w is None:
         return FileResponse(path, headers=PRIVATE)
     body = await asyncio.to_thread(_smaller, str(path), path.stat().st_mtime_ns, int(w))
@@ -90,7 +90,7 @@ async def photo(token: str, photo_id: str, w: Literal["320", "960"] | None = Non
     path = next((w["file_path"] for w in works if w["photo_id"] == photo_id), None)
     if not path:
         raise HTTPException(404)
-    return await _picture(_inside(settings.gallery_dir, Path(settings.gallery_dir) / path), w)
+    return await picture(_inside(settings.gallery_dir, Path(settings.gallery_dir) / path), w)
 
 
 async def examples(pool, params):

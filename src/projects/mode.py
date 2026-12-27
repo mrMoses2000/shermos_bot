@@ -81,11 +81,11 @@ async def _waiting(pool, job) -> str | None:
 
     It is the newest message, or one that came after his previous words: the project writes in between on its own.
     A message that asks for something has a key with a colon, an ordinary answer has a random one.
-    News about a decision of a colleague and about the limit need no answer.
+    News about a decision of a colleague, about the limit and answers about conversations need no answer.
     """
     return await pool.fetchval("""
         WITH told AS (SELECT id, created_at, CASE WHEN idempotency_key LIKE '%:%' THEN idempotency_key ELSE '' END AS key FROM outbound_events WHERE chat_id=$1 AND bot_type='manager'
-                        AND NOT coalesce(idempotency_key, '') ~ '^(decision:|quota)' ORDER BY id DESC LIMIT 40)
+                        AND NOT coalesce(idempotency_key, '') ~ '^(decision:|quota|chats:)' ORDER BY id DESC LIMIT 40)
         SELECT key FROM told WHERE NOT starts_with(key, $3) AND (id = (SELECT max(id) FROM told) OR created_at > (
             SELECT max(created_at) FROM inbound_events WHERE chat_id=$1 AND telegram_update_id <> $2)) ORDER BY key = '', id DESC LIMIT 1""",
         job.chat_id, job.update_id, KEY)

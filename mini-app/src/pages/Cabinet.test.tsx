@@ -5,7 +5,7 @@ import ConfirmButton from "../components/ConfirmButton";
 import MeasurementCalendar from "../components/MeasurementCalendar";
 import OrderTape from "../components/OrderTape";
 import { amount, dateKey, dayLabel, plural, span } from "../format";
-import Clients from "./Clients";
+import Chats from "./Chats";
 import Dashboard from "./Dashboard";
 import Orders from "./Orders";
 
@@ -248,25 +248,76 @@ describe("Dashboard", () => {
   });
 });
 
-describe("Clients", () => {
-  it("finds a client by name or by part of the number", async () => {
-    server({ "/api/clients": { items: [
-      { chat_id: 1, name: "Айгерим", phone: "+996700000101", address: "ул. Токтогула 112" },
-      { chat_id: 2, name: "Бакыт", phone: "+996555111222", address: null },
+const person = {
+  chat_id: 996700000101, name: "Айгерим", phone: "+996 700 000 101", address: "ул. Токтогула 112", colleague: false,
+  last_at: "2026-12-24T09:30:00Z", waits: true, last_words: "а когда приедете?", stage: "open", stage_words: "есть расчёт, замера нет",
+  order: "Раздвижная, 2 створки, 3 на 2,6 м. 1 170 $",
+};
+const said = { quote: "", note: "", voice: false, picture: false, images: [], audio: null };
+const talk = {
+  person, timezone: "Asia/Bishkek", messages: [
+    { ...said, id: "1.0", at: "2026-12-23T09:30:00Z", side: "client", text: "Сколько стоит?", voice: true, audio: "a.ogg" },
+    { ...said, id: "2.0", at: "2026-12-23T09:31:00Z", side: "company", text: "Так это может выглядеть у вас.", picture: true, images: ["x-1"] },
+    { ...said, id: "3.0", at: "2026-12-24T09:30:00Z", side: "client", text: "а когда приедете?", quote: "Так это может", picture: true, note: "Чертёж." },
+  ],
+};
+const type = (value: string) => act(() => {
+  const input = container.querySelector("input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+describe("Chats", () => {
+  afterEach(() => { location.hash = ""; });
+
+  it("finds a conversation by name, number or address and filters it", async () => {
+    server({ "/api/chats": { timezone: "Asia/Bishkek", items: [
+      person,
+      { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", address: "", waits: false, stage: "visit", stage_words: "замер 29 декабря в 10:00" },
     ] } });
-    await act(async () => root.render(<Clients initData={auth} />));
-    const search = (value: string) => act(() => {
-      const input = container.querySelector("input")!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const names = () => Array.from(container.querySelectorAll(".row h2")).map((el) => el.textContent);
-    expect(names()).toEqual(["Айгерим", "Бакыт"]);
-    search("555 111");
-    expect(names()).toEqual(["Бакыт"]);
-    search("токтогула");
+    await act(async () => root.render(<Chats initData={auth} />));
+    const names = () => Array.from(container.querySelectorAll(".talk h2")).map((el) => el.textContent);
+    expect(names()).toEqual(["Айгерим", "+996 555 111 222"]);
+    expect(container.querySelector(".talk")?.getAttribute("href")).toBe("#chats/996700000101");
+    expect(text()).toContain("ждёт ответа");
+    act(() => button("Без замера").click());
     expect(names()).toEqual(["Айгерим"]);
-    search("никого");
-    expect(text()).toContain("Никого не нашли");
+    act(() => button("Все").click());
+    type("555111");
+    expect(names()).toEqual(["+996 555 111 222"]);
+    type("токтогула");
+    expect(names()).toEqual(["Айгерим"]);
+    type("никого");
+    expect(text()).toContain("Таких переписок нет");
+  });
+
+  it("opens the conversation from the link and closes back to the list", async () => {
+    location.hash = "#chats/996700000101";
+    const send = server({ "/api/chats/996700000101": talk, "/api/chats": { items: [person], timezone: "Asia/Bishkek" } });
+    await act(async () => root.render(<Chats initData={auth} />));
+    const dialog = container.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(Array.from(dialog.querySelectorAll(".chat-bubble")).map((el) => el.classList.contains("is-ours"))).toEqual([false, true, false]);
+    expect(dialog.querySelectorAll("section h3")).toHaveLength(2);
+    for (const part of ["15:30", "Голосовое, записано словами", "Бот увидел: Чертёж.", "Файл не сохранился", "1 170 $"]) expect(dialog.textContent).toContain(part);
+    expect(send.mock.calls.some(([url]) => url.includes(".ogg"))).toBe(false); // Heard only when asked for.
+    await act(async () => button("Послушать").click());
+    expect(send.mock.calls.some(([url]) => url.endsWith("/api/chats/996700000101/media/a.ogg"))).toBe(true);
+    await act(async () => { button("Закрыть").click(); window.dispatchEvent(new Event("hashchange")); });
+    expect(location.hash).toBe("#chats");
+    expect(container.querySelector("dialog")).toBeNull();
+  });
+});
+
+describe("the conversation of a visit", () => {
+  it("is asked for by the visit, so a master can read it too", async () => {
+    const send = server({ "/api/measurements/7/chat": talk });
+    const visit = { id: 7, scheduled_time: new Date(Date.now() + hour).toISOString(), address: "Токтогула 1", status: "confirmed" };
+    await act(async () => root.render(<MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={() => {}} initData={auth} />));
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => button("Переписка").click());
+    expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
+    await act(async () => button("Закрыть").click());
+    expect(container.querySelector("dialog")).toBeNull();
   });
 });

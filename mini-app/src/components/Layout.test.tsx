@@ -53,8 +53,8 @@ describe("Layout navigation", () => {
     expect(sections(false).map((s) => s.id)).toEqual([
       "dashboard",
       "measurements",
+      "chats",
       "orders",
-      "clients",
       "pricing",
       "gallery",
       "settings",
@@ -74,14 +74,14 @@ describe("Layout navigation", () => {
     expect(dockLinks.map((a) => a.textContent?.trim())).toEqual([
       "Обзор",
       "Замеры",
+      "Переписки",
       "Заказы",
-      "Галерея",
     ]);
     expect(dockLinks.map((a) => a.getAttribute("href"))).toEqual([
       "#dashboard",
       "#measurements",
+      "#chats",
       "#orders",
-      "#gallery",
     ]);
     expect(dockLinks[0].getAttribute("aria-current")).toBe("page");
 
@@ -107,12 +107,12 @@ describe("Layout navigation", () => {
 
     const links = Array.from(sheet!.querySelectorAll("a"));
     expect(links.map((a) => a.textContent?.trim())).toEqual([
-      "Клиенты",
+      "Галерея",
       "Материалы и цены",
       "Настройки",
     ]);
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
-      "#clients",
+      "#gallery",
       "#pricing",
       "#settings",
     ]);
@@ -192,7 +192,7 @@ describe("Layout navigation", () => {
   });
 
   it("highlights Ещё trigger when current page is one of the 3 secondary routes", () => {
-    for (const page of ["clients", "pricing", "settings"] as const) {
+    for (const page of ["gallery", "pricing", "settings"] as const) {
       renderLayout(page, false);
       const moreBtn = getMoreButton();
       expect(moreBtn.getAttribute("data-active")).toBe("true");
