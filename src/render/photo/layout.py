@@ -39,6 +39,26 @@ def door_walls(details: dict) -> tuple[int, int, int]:
     return main, front, last
 
 
+def more_doors(details: dict) -> list[int]:
+    """Numbers of the other walls that have a hinged door too, besides the one of `door_walls`."""
+    main, front, last = door_walls(details)
+    if details.get("partition_type") != "swing" or not last or details.get("shape") == PENTAGON or product(details)[0] == "bathroom":
+        return []
+    numbers = {"front": front, "side": min(1 - front, last), "left": 0, "right": last}
+    return sorted({numbers[name] for name in details.get("more_doors") or [] if name in numbers} - {main})
+
+
+def on_wall(details: dict) -> bool:
+    """Sliding leaves that run in front of the wall on both sides of the opening, not inside it."""
+    return (details.get("slide_on_wall") is True and str(details.get("partition_type")).startswith("sliding")
+            and (details.get("shape") or "Прямая") == "Прямая" and product(details)[0] != "bathroom")
+
+
+def opens(details: dict) -> bool:
+    """Whether the partition has a door. Then it is drawn twice: closed and open, see `view` in `build`."""
+    return str(details.get("partition_type") or "fixed") != "fixed" and not details.get("plan")
+
+
 def is_another_wall(before: dict, after: dict) -> bool:
     """Whether the door has moved to another wall, or the shape has other walls."""
     return before.get("shape") != after.get("shape") or door_walls(before)[0] != door_walls(after)[0]

@@ -60,6 +60,8 @@ _FACT_KEYS = (
     "door_wall",
     "door_at",
     "door_section",
+    "more_doors",
+    "slide_on_wall",
     "rows",
     "cols",
     "rows_front",

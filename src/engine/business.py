@@ -1,7 +1,7 @@
 """Owner settings and a rate snapshot for each new estimate."""
 from decimal import Decimal, ROUND_HALF_UP
 
-from src.render.photo.layout import door_leaves, is_another_wall, pane_beside_door, product
+from src.render.photo.layout import door_leaves, is_another_wall, on_wall, pane_beside_door, product
 from src.utils.query_parser import normalize_render_params
 
 
@@ -74,7 +74,7 @@ def door_place(details: dict) -> str:
     parts = [wall] if wall else []
     if end := _DOOR_AT.get(details.get("door_at")):
         parts.append(end[0] if pane_beside_door(details) else end[1])
-    if number := details.get("door_section"):
+    if (number := details.get("door_section")) and details.get("partition_type") == "swing":
         both = door_leaves(details) == 2
         parts.append(f"{number}-я и {int(number) + 1}-я створки слева, если смотреть снаружи" if both
                      else f"{number}-я створка слева, если смотреть снаружи")
@@ -83,6 +83,14 @@ def door_place(details: dict) -> str:
     if details.get("door_full_height") is False:
         parts.append("над ней неподвижное стекло")
     return ", ".join(parts)
+
+
+def door_extras(details: dict) -> str:
+    """«ещё двери: на левой стене и на правой стене» or «створки едут вдоль стены перед проёмом»."""
+    if on_wall(details):
+        return "створки едут вдоль стены перед проёмом"
+    more = [_WALLS[name] for name in details.get("more_doors") or [] if name in _WALLS]
+    return f"ещё {'двери' if len(more) > 1 else 'дверь'} {' и '.join(more)}" if more else ""
 
 
 def ceiling_gap(details: dict) -> str:
@@ -105,6 +113,8 @@ def describe(order: dict) -> str:
         parts.append(gap)
     if place := door_place(details):
         parts.append(f"дверь {place}")
+    if extras := door_extras(details):
+        parts.append(extras)
     if details.get("pane_width"):
         parts.append(f"створки по {_number(details['pane_width'])} м")
     parts += [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
@@ -170,6 +180,9 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
     if places[0] != places[1]:
         found.append(f"дверь {places[1]}" + (f" (было {places[0]})" if places[0] else "") if places[1]
                      else "место двери не указано")
+    extras = [door_extras(details) for details in (old, new)]
+    if extras[0] != extras[1]:
+        found.append(extras[1] or ("створки едут внутри проёма" if on_wall(old) else "других дверей нет"))
     if (old.get("pane_width") or 0) != (new.get("pane_width") or 0):
         found.append(f"створки по {_number(new['pane_width'])} м" if new.get("pane_width") else "ширина створок не указана")
     for key, kind, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
