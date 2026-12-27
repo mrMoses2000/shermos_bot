@@ -22,7 +22,7 @@ def contacts() -> str:
     return " или ".join(phone_label(phone) for phone in phones)
 
 
-async def ask_master(pool, chat_id: int, question, update_id: int) -> str:
+async def ask_master(pool, chat_id: int, question, update_id: int, urgent: bool = False) -> str:
     """Pass the question on. Return a line with the phones, but do not repeat them all day long."""
     text = " ".join(re.sub(r"</?\w+>|[<>]", " ", question if isinstance(question, str) else "").split())[:500]
     phones = settings.manager_whatsapp_numbers_list
@@ -36,8 +36,9 @@ async def ask_master(pool, chat_id: int, question, update_id: int) -> str:
     name = await pool.fetchval("SELECT coalesce(nullif(name, ''), first_name) FROM clients WHERE chat_id=$1", chat_id)
     for phone in phones:
         await postgres.insert_outbound_event(
-            pool, int(phone), f"Вопрос клиента: «{text}»\nКлиент: {name + ', ' if name else ''}+{chat_id}\n"
-            f"Я сказал, что ответите вы. Напишите ему сами: https://wa.me/{chat_id}",
+            pool, int(phone), f"Вопрос клиента{', срочно' if urgent else ''}: «{text}»\nКлиент: {name + ', ' if name else ''}+{chat_id}\n"
+            + ("Он недоволен и ждёт вас. " if urgent else "")
+            + f"Я сказал, что ответите вы. Напишите ему сами: https://wa.me/{chat_id}",
             channel="whatsapp", bot_type="manager", external_chat_id=str(phone),
             idempotency_key=f"ask_master:{update_id}:{phone}",
         )

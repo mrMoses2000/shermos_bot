@@ -217,7 +217,22 @@ async def test_question_about_something_else_goes_to_the_master_with_phones_once
     news = await shop.staff()
     assert len(news) == 2 and "«Треснуло стекло в окне, можно ли заменить»" in news[0] and f"wa.me/{CHAT}" in news[0]
     await shop.ask("а зеркала делаете?", reply="Тоже передал мастеру.", ask_master="Делаете ли зеркала")
-    assert shop.sent[-1] == "Тоже передал мастеру." and len(await shop.staff()) == 4
+    assert shop.sent[-1] == "Тоже передал мастеру." and len(await shop.staff()) == 4 and "срочно" not in "".join(await shop.staff())
+    await shop.ask("третий день никто не звонит!", reply="Простите, передал мастеру.", ask_master="Ждёт звонка третий день", urgent=True)
+    assert all("Вопрос клиента, срочно: «Ждёт звонка третий день»" in text for text in (await shop.staff())[-2:])
+
+
+async def test_picture_of_the_client_belongs_to_one_order_only(shop, monkeypatch):
+    seen = []
+    monkeypatch.setattr(actions_applier.example, "attach", lambda name, request_id: seen.append(name) or bool(name))
+    await postgres.upsert_conversation_state(shop.pool, CHAT, "collecting", None, {"_example": "a.jpg"})
+    await shop.ask("посчитайте", change={})
+    assert seen == ["a.jpg"] and "_example" not in await _saved(shop)
+    await shop.ask("серое стекло", change={"glass_type": "2"})
+    await shop.ask("и ещё одну такую же в спальню", change={"width_a": 2}, another_partition=True)
+    first, second = await shop.orders()
+    assert seen == ["a.jpg", None, None]
+    assert first["details_json"]["client_example"] and "client_example" not in second["details_json"]
 
 
 async def test_kyrgyz_client_gets_kyrgyz_and_the_rules_stay_russian(shop, monkeypatch):

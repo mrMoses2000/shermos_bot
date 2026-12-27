@@ -137,6 +137,24 @@ def _order_from_rendered_draft(draft: dict | None) -> dict | None:
     }
 
 
+_OF_HINGED, _OF_SLIDING = ("door_section", "door_sections", "door_leaves", "door_width", "door_full_height", "more_doors"), ("slide_on_wall",)
+
+
+def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -> None:
+    """Hinged doors became sliding ones, or the other way round. What was said about the old doors says nothing about the new ones.
+
+    The model repeats old values in its patch, so an equal value goes too, unless the client names the size right now.
+    """
+    before, after = (str(known.get("partition_type") or "").split("_")[0] for known in (collected, {**collected, **patch, **action}))
+    if not before or before == after:
+        return
+    for key in _OF_HINGED if before == "swing" else _OF_SLIDING:
+        old = collected.pop(key, None)
+        for known in (patch, action):
+            if old is not None and str(known.get(key)) == str(old) and not _names_size(said, old):
+                known.pop(key)
+
+
 async def apply_actions(
     actions: ActionsJson,
     chat_id: int,
@@ -175,6 +193,11 @@ async def apply_actions(
     if design := ensure_json_object(actions.actions.get("render_partition")):
         actions.actions["render_partition"] = design
     _forget_end_of_another_wall(current_collected, patch_collected, design)
+    _forget_other_doors(current_collected, patch_collected, design, said)
+    kind, place = current_collected.get("object_type"), current_collected.get("place")
+    if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
+        for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
+            known.pop("object_type", None)
     merged_collected = {**current_collected, **patch_collected}
     live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
@@ -308,6 +331,9 @@ async def apply_actions(
                         await photo_jobs.add(conn, existing_order["request_id"])
                 else:
                     result["render_reused"] = True
+                    if live and getattr(settings, "photo_worker_token", ""):
+                        # An order from before the two views has one picture. The client may want to see the other view.
+                        result["pictures"] = await photo_jobs.add_open_view(pg_pool, existing_order)
             else:
                 if existing_order:
                     # Clean up the stale rendered draft reference so we force a new one
@@ -366,7 +392,8 @@ async def apply_actions(
                         normalized["doors_inside"] = True
                     if merged_collected.get("object_type"):
                         normalized["object_type"] = str(merged_collected["object_type"])[:80]
-                    if live and await asyncio.to_thread(example.attach, current_collected.get("_example"), request_id):
+                    # The picture belongs to this order only. Another partition later does not look like it.
+                    if live and await asyncio.to_thread(example.attach, current_collected.pop("_example", None), request_id):
                         normalized["client_example"] = True
                     order, change = None, ""
                     if revised:

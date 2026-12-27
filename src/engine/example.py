@@ -19,7 +19,7 @@ from src.config import settings
 
 MAX_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 50_000_000
-MAX_EDGE = 1280
+MAX_EDGE = 1920  # The numbers on a drawing are small.
 KEEP_SECONDS = 30 * 24 * 3600
 NAME = re.compile(r"[0-9a-f]{32}\.jpg")
 LINK = re.compile(r"(?:https?://)?(?:www\.|m\.)?instagram\.com/\S*", re.I)
