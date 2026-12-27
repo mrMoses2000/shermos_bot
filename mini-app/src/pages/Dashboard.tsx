@@ -25,7 +25,7 @@ function needsDecision(visit: Measurement) {
 export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const visits = useVisits(initData);
   const orders = useOrders(initData, 50);
-  const undecided = useUndecided(initData);
+  const undecided = useUndecided(initData, visits.changed + orders.changed);
   const [stats, setStats] = useState<Stats | null>(null);
   const [statsFailed, setStatsFailed] = useState(false);
 

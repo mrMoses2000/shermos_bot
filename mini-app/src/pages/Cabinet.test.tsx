@@ -358,6 +358,38 @@ describe("clients without a visit", () => {
     expect(button("Текущие").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("leave the list as soon as an order is agreed, and come back with it", async () => {
+    let status = "new";
+    server({ "/api/orders": () => ({ items: [{ ...order, status }] }),
+      "/api/chats?undecided=true": () => ({ items: status === "new" ? [person] : [], more: false, timezone: "Asia/Bishkek" }) });
+    await act(async () => root.render(page));
+    act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+    for (const [label, next, left] of [["Заказ согласован", "confirmed", 0], ["Вернуть в расчёт", "new", 1]] as const) {
+      status = next;
+      await act(async () => button(label).click());
+      expect(button("Без замера").textContent).toBe("Без замера " + left);
+    }
+  });
+
+  it("come into the overview when their visit is cancelled there", async () => {
+    let status = "scheduled";
+    server({ "/alerts": { items: [] }, "/followups": { items: [] }, "/api/orders": { items: [] }, "/api/analytics/dashboard": {},
+      "/api/measurements": () => ({ timezone: "Asia/Bishkek", items: [{ id: 1, scheduled_time: new Date(Date.now() + 50 * hour).toISOString(), status, address: "А" }] }),
+      "/api/chats?undecided=true": () => ({ items: status === "cancelled" ? [person] : [], more: false, timezone: "Asia/Bishkek" }) });
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    expect(text()).not.toContain("Пока без замера");
+    act(() => button("Отменить замер").click());
+    act(() => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Заболел");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    status = "cancelled";
+    await act(async () => button("Отменить и сообщить").click());
+    expect(text()).toContain("Пока без замера");
+    expect(container.querySelector(".talk h3")?.textContent).toBe("Айгерим");
+  });
+
   it("do not hide the orders when they fail to load", async () => {
     server({ "/api/orders": { items: [order] } });
     await act(async () => root.render(page));

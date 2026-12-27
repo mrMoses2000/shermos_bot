@@ -15,6 +15,7 @@ export function useOrders(initData: ApiAuth, limit = 200) {
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [changed, setChanged] = useState(0);
 
   const load = useCallback(() =>
     apiGet<{ items?: unknown }>("/api/orders?limit=" + limit, initData)
@@ -29,6 +30,7 @@ export function useOrders(initData: ApiAuth, limit = 200) {
     setMessage("");
     try {
       await apiPatch("/api/orders/" + encodeURIComponent(order.request_id) + "/status", initData, { status });
+      setChanged((n) => n + 1);
       await load();
       setMessage(DONE[status] ?? "Этап заказа изменён.");
     } catch (err) {
@@ -38,5 +40,5 @@ export function useOrders(initData: ApiAuth, limit = 200) {
     }
   }, [busy, initData, load]);
 
-  return { orders, failed, busy, message, setMessage, setStatus };
+  return { orders, failed, busy, message, setMessage, setStatus, changed };
 }

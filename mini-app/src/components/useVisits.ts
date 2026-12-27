@@ -16,6 +16,7 @@ export function useVisits(initData: ApiAuth) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [changed, setChanged] = useState(0);
 
   useEffect(() => {
     let ignore = false;
@@ -54,8 +55,9 @@ export function useVisits(initData: ApiAuth) {
     } finally {
       setBusy(false);
       setRefresh((n) => n + 1);
+      setChanged((n) => n + 1);
     }
   }, [busy, initData]);
 
-  return { items, tasks, failed, zone, busy, message, setMessage, refresh, decide };
+  return { items, tasks, failed, zone, busy, message, setMessage, refresh, changed, decide };
 }

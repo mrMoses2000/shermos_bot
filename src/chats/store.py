@@ -28,7 +28,8 @@ _WAITS = timedelta(hours=12)  # From a drawn picture to the client: the bot may 
 _PEOPLE = """
     SELECT c.chat_id, coalesce(nullif(c.name, ''), nullif(c.first_name, ''), '') AS name, coalesce(c.address, '') AS address,
            t.first_at, last.at AS last_at, last.role AS last_role, last.text AS last_text, asked.text AS client_text,
-           t.days, o.details_json, o.price, o.status AS order_status, v.id AS visit_id, v.status AS visit_status, v.scheduled_time AS visit_at
+           t.days, o.details_json, o.price, o.status AS order_status, v.id AS visit_id, v.status AS visit_status, v.scheduled_time AS visit_at,
+           v.order_status AS visited_order
     FROM clients c
     CROSS JOIN LATERAL (
         SELECT min(at) AS first_at, coalesce(array_agg(DISTINCT (at AT TIME ZONE $1)::date) FILTER (WHERE role = 'user'), '{}') AS days
@@ -51,10 +52,12 @@ _PEOPLE = """
     ) last
     LEFT JOIN LATERAL (SELECT text FROM chat_messages WHERE chat_id = c.chat_id AND role = 'user'
                        ORDER BY created_at DESC, id DESC LIMIT 1) asked ON true
+    -- An agreed order says more about the client than one more calculation after it.
     LEFT JOIN LATERAL (SELECT details_json, price, status FROM orders WHERE chat_id = c.chat_id
-                       ORDER BY status = 'cancelled', created_at DESC LIMIT 1) o ON true
-    LEFT JOIN LATERAL (SELECT id, status, scheduled_time FROM measurements WHERE client_chat_id = c.chat_id
-                       ORDER BY status IN ('scheduled', 'confirmed') DESC, status = 'completed' DESC, id DESC LIMIT 1) v ON true
+                       ORDER BY status IN ('confirmed', 'in_progress') DESC, status = 'cancelled', created_at DESC LIMIT 1) o ON true
+    LEFT JOIN LATERAL (SELECT m.id, m.status, m.scheduled_time, own.status AS order_status
+                       FROM measurements m LEFT JOIN orders own ON own.request_id = m.order_request_id WHERE m.client_chat_id = c.chat_id
+                       ORDER BY m.status IN ('scheduled', 'confirmed') DESC, m.id DESC LIMIT 1) v ON true
     WHERE t.first_at IS NOT NULL"""
 
 
@@ -66,7 +69,9 @@ def _stage(row: dict) -> tuple[str, str]:
         return "visit", f"замер был назначен на {fmt_day(at)}" if past else f"замер {fmt_day(at)}"
     if order in ("confirmed", "in_progress", "completed"):
         return "order", f"заказ {order_stages.label(order)}"
-    if visit == "completed":
+    # He was visited for an order that is closed, and now he asks for something new.
+    returned = order in ("new", "scheduled") and row["visited_order"] in ("completed", "cancelled")
+    if visit == "completed" and not returned:
         return "visit", "замер выполнен"
     if visit in ("cancelled", "rejected"):
         return "open", "замер отменён"

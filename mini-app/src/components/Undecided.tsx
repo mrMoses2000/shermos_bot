@@ -4,15 +4,24 @@ import { digits, moment, ZONE } from "../format";
 import { useChat } from "./ChatHost";
 import type { Person } from "./Conversation";
 
-/** Clients who wrote to the bot, but have no visit and no agreed order. Only the owner may ask for them. */
-export function useUndecided(initData: ApiAuth, owner = true) {
-  const [found, setFound] = useState<{ items: Person[]; more: boolean; timezone: string } | null>(null);
+const REFRESH = 30000;
+type Found = { items: Person[]; more: boolean; timezone: string };
+
+/** Clients who wrote to the bot, but have no visit and no agreed order. Only the owner may ask for them.
+ *  ``changed`` grows after each decision on the page: it may bring a client into the list or take him out. */
+export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
+  const [found, setFound] = useState<Found | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!owner) return;
-    apiGet<{ items: Person[]; more: boolean; timezone: string }>("/api/chats?undecided=true", initData)
-      .then(setFound).catch(() => setFailed(true));
-  }, [initData, owner]);
+    let ignore = false;
+    const load = () => apiGet<Found>("/api/chats?undecided=true", initData)
+      .then((data) => { if (!ignore) { setFound(data); setFailed(false); } })
+      .catch(() => { if (!ignore) setFailed(true); });
+    void load();
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, REFRESH);
+    return () => { ignore = true; clearInterval(timer); };
+  }, [initData, owner, changed]);
   return { people: found?.items ?? [], loaded: Boolean(found), more: found?.more ?? false, zone: found?.timezone ?? ZONE, failed };
 }
 

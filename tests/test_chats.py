@@ -411,6 +411,31 @@ async def test_undecided_are_clients_without_a_visit_and_without_an_agreed_order
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("orders, visits, stage", [
+    # Orders and visits in the order of time. A visit belongs to the order with this number.
+    (["confirmed", "new"], [], "order"), (["in_progress", "new"], [("cancelled", 1)], "order"),
+    (["completed", "new"], [], "open"), (["completed", "new"], [("completed", 0)], "open"), (["cancelled", "new"], [("completed", 0)], "open"),
+    (["new"], [("completed", 0)], "visit"), (["new", "new"], [("completed", 0)], "visit"), (["completed"], [("completed", 0)], "order"),
+    (["cancelled"], [("completed", 0)], "visit"), (["new"], [("completed", None)], "visit"),
+    (["completed", "new"], [("completed", 0), ("cancelled", 1)], "open"), (["completed", "new"], [("completed", 0), ("scheduled", 1)], "visit"),
+    (["new"], [("cancelled", 0), ("confirmed", 0)], "visit"), (["cancelled"], [], "open"), ([], [], "open")])
+async def test_one_more_calculation_or_an_old_visit_does_not_hide_where_the_talk_stands(shop, orders, visits, stage):
+    await _two_people(shop)
+    made = []
+    for number, status in enumerate(orders):
+        made.append(f"11111111-2222-4333-8444-{number:012}")
+        await postgres.create_order(shop.pool, made[-1], NURGUL, {"shape": "Прямая", "width_a": 3, "height": 2.6}, {}, {"total_price": 1170})
+        await shop.pool.execute("UPDATE orders SET status=$2, created_at=now() - $3 * interval '1 day' WHERE request_id=$1",
+                                made[-1], status, 90 - number)
+    for number, (status, own) in enumerate(visits):
+        await shop.pool.execute("""INSERT INTO measurements(client_chat_id, scheduled_time, address, status, order_request_id)
+                                   VALUES ($1, now() - $2 * interval '1 day', 'А', $3, $4)""",
+                                NURGUL, 80 - number, status, None if own is None else made[own])
+    assert (await store.person(shop.pool, NURGUL))["stage"] == stage
+    assert ("Нургуль" in [one["name"] for one in await store.people(shop.pool, undecided=True)]) == (stage == "open")
+
+
+@pytest.mark.integration
 async def test_a_file_opens_only_in_its_own_conversation(shop, cabinet):
     await _two_people(shop)
     photo = "c" * 32 + ".jpg"

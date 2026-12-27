@@ -12,8 +12,8 @@ const fromLink = (): Tab => (location.hash === "#orders/undecided" && !isMaster(
 
 export default function Orders({ initData }: { initData: ApiAuth }) {
   const owner = !isMaster();
-  const { orders, failed, busy, message, setMessage, setStatus } = useOrders(initData);
-  const undecided = useUndecided(initData, owner);
+  const { orders, failed, busy, message, setMessage, setStatus, changed } = useOrders(initData);
+  const undecided = useUndecided(initData, changed, owner);
   const [tab, setTab] = useState(fromLink);
 
   useEffect(() => {
@@ -55,7 +55,7 @@ export default function Orders({ initData }: { initData: ApiAuth }) {
       <Notice text={message} onClose={() => setMessage("")} />
       {tab === "undecided" ? (
         <>
-          {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты. Проверьте интернет и обновите страницу.</p>}
+          {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты. Проверьте интернет, список обновится сам.</p>}
           {!undecided.loaded && !undecided.failed && <Spinner />}
           {people.length > 0 && <Undecided people={people} zone={undecided.zone} />}
           {undecided.more && <p className="section-subtitle">Показаны последние {people.length}. Остальных найдёт поиск в разделе <a href="#chats">Переписки</a>.</p>}
