@@ -75,7 +75,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
       {tasks.length > 0 && (
         <section className="block">
           <h2>Напишите клиентам</h2>
-          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} initData={initData} owner={!isMaster()} />
+          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} owner={!isMaster()} />
         </section>
       )}
 

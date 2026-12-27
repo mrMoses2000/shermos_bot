@@ -1,4 +1,5 @@
 """Conversations for the owner: in the cabinet, as a file and in WhatsApp. Invented people, a real database, no model."""
+import json
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from src.chats import ask, files, mode, pdf, store, words
 from src.config import settings
 from src.db import postgres
 from src.engine import visit_decisions
+from src.engine.voice import MARK
 from src.llm.manager_prompt_builder import build_manager_prompt
 from src.llm.quota import OutOfQuota
 from src.models import Job
@@ -204,6 +206,103 @@ async def test_the_conversation_survives_the_wish_to_forget_it(shop):
     assert person["name"] == "Азамат" and not person["waits"] and person["last_words"] == "Подскажите размеры."
 
 
+async def _seen(shop, chat_id=AZAMAT):
+    return [(one["side"][:3], one["text"], one["note"], one["voice"], one["audio"], one["images"]) for one in await store.timeline(shop.pool, chat_id)]
+
+
+@pytest.mark.integration
+async def test_what_the_bot_has_not_answered_yet_is_there_too(shop):
+    old, new, photo, second = f"{'a' * 32}.ogg", f"{'b' * 32}.ogg", f"{'c' * 32}.jpg", f"{'d' * 32}.jpg"
+    for name in (f"voice/{old}", f"voice/{new}", f"incoming/{photo}", f"incoming/{second}"):
+        shop.file(name)
+    sound, image = "Пользователь отправил в WhatsApp голосовое сообщение.", "Пользователь отправил в WhatsApp изображение."
+    await shop.came(AZAMAT, sound, 300, "", old, "audio/ogg")
+    await shop.talked(AZAMAT, "user", f"{MARK}\nНужна перегородка. Когда приедет мастер?", 300)
+    await shop.came(AZAMAT, image, 290, "", photo, "image/jpeg")
+    await shop.talked(AZAMAT, "user", f"{image}\n[Картинка клиента. Видно: дверь.]", 290)
+    await shop.talked(AZAMAT, "assistant", "Завтра.", 289)
+    for ago, text in ((280, "Здравствуйте"), (30, "Здравствуйте"), (29, "Да")):
+        await shop.came(AZAMAT, text, ago)
+    await shop.talked(AZAMAT, "user", "Здравствуйте", 280)
+    await shop.came(AZAMAT, sound, 20, "", new, "audio/ogg")
+    await shop.came(AZAMAT, image, 10, "", second, "image/jpeg")
+    seen = await _seen(shop)
+    assert [one[1] for one in seen] == ["Нужна перегородка. Когда приедет мастер?", "", "Завтра.", "Здравствуйте", "Здравствуйте", "Да", "", ""]
+    assert [one[4] for one in seen if one[3]] == [old, new] and [one[5] for one in seen if one[5]] == [[photo], [second]]
+
+
+@pytest.mark.integration
+async def test_two_turns_of_the_same_seconds_do_not_mix(shop):
+    pictures = [f"{letter * 32}.jpg" for letter in "abc"]
+    image = "Пользователь отправил в WhatsApp изображение."
+    for name in pictures:
+        shop.file(f"incoming/{name}")
+    for ago, text in ((10, "да"), (10 - 3 / 60, "Спасибо")):
+        await shop.came(AZAMAT, text, ago)
+        await shop.talked(AZAMAT, "user", text, ago - .001)
+    for ago, name in zip((5, 5 - 1 / 60, 5 - 3 / 60), pictures):
+        await shop.came(AZAMAT, image, ago, "", name, "image/jpeg")
+    await shop.talked(AZAMAT, "user", f"{image}\n{image}\n[Картинка клиента. Видно: первая.]", 5)
+    await shop.talked(AZAMAT, "user", f"{image}\n[Картинка клиента. Видно: третья.]", 5 - 3 / 60)
+    assert [(one[1], one[2], one[5]) for one in await _seen(shop)] == [
+        ("да", "", []), ("Спасибо", "", []), ("", "Видно: первая.", pictures[:2]), ("", "Видно: третья.", pictures[2:])]
+
+
+@pytest.mark.integration
+async def test_a_photo_then_a_voice_in_one_turn(shop):
+    photo, sound = f"{'c' * 32}.jpg", f"{'a' * 32}.ogg"
+    shop.file(f"incoming/{photo}"), shop.file(f"voice/{sound}")
+    image = "Пользователь отправил в WhatsApp изображение."
+    await shop.came(AZAMAT, "Здравствуйте", 10)
+    await shop.came(AZAMAT, image, 9.9, "", photo, "image/jpeg")
+    await shop.came(AZAMAT, "Пользователь отправил в WhatsApp голосовое сообщение.", 9.8, "", sound, "audio/ogg")
+    await shop.talked(AZAMAT, "user", f"Здравствуйте\n{image}\n{MARK}\nвот такую хочу\n[Картинка клиента. Видно: чёрный профиль.]", 10)
+    assert await _seen(shop) == [("cli", "Здравствуйте", "Видно: чёрный профиль.", False, None, [photo]), ("cli", "вот такую хочу", "", True, sound, [])]
+
+
+@pytest.mark.integration
+async def test_after_the_wish_to_forget_everything_stands_where_it_was(shop):
+    sounds = [f"{letter * 32}.ogg" for letter in "abc"]
+    text = "Пользователь отправил в WhatsApp голосовое сообщение."
+    for name, ago in zip(sounds, (100, 90, 5)):
+        shop.file(f"voice/{name}")
+        await shop.came(AZAMAT, text, ago, "", name, "audio/ogg")
+    await shop.came(AZAMAT, "/clear", 6)
+    await shop.talked(AZAMAT, "user", f"{MARK}\nДушевая, метр на два", 5)
+    await postgres.create_order(shop.pool, ORDER, AZAMAT, {}, {}, {"total_price": 1, "currency": "USD"})
+    shop.file(f"{ORDER}/photo_1.jpg", 80)
+    seen = await _seen(shop)
+    assert [one[4] for one in seen if one[4]] == sounds and [one[1] for one in seen] == ["", "", "", "/clear", "Душевая, метр на два"]
+    assert seen[2][0] == "com" and seen[2][5] == [f"{ORDER}-1"]
+
+
+@pytest.mark.integration
+async def test_a_line_for_the_model_is_not_shown_as_a_message(shop):
+    await shop.talked(AZAMAT, "assistant", "Замер №5 перенесён на 21.12 15:00.", 5)
+    await shop.told(AZAMAT, "Договорились, мастер приедет 21 декабря в 15:00.", 5, key="visit:5")
+    assert [one[1] for one in await _seen(shop)] == ["Договорились, мастер приедет 21 декабря в 15:00."]
+
+
+@pytest.mark.integration
+async def test_old_conversations_are_found_too(shop, cabinet, monkeypatch):
+    from src.api import routes_chats
+    await _two_people(shop)
+    monkeypatch.setattr(routes_chats, "NEWEST", 1)
+    listed = (await cabinet("/api/chats")).json()
+    assert [one["name"] for one in listed["items"]] == ["Нургуль"] and listed["more"]
+    for words in ("азам", "0 101", "996700000101"):
+        found = (await cabinet(f"/api/chats?q={words}")).json()
+        assert [one["name"] for one in found["items"]] == ["Азамат"] and not found["more"], words
+    assert (await cabinet("/api/chats?q=%25")).json()["items"] == []
+    monkeypatch.setattr(ask, "ROWS", 1)
+    model = _chosen(monkeypatch, '{"action":"list","people":[],"title":"Ждут"}')
+    assert await shop.write("кто ждёт в переписках?") and "среди последних 1." in shop.said()[-1]
+    monkeypatch.setattr(ask, "ROWS", 2)
+    everybody = [dict(PERSON, chat_id=n, name=name) for n, name in enumerate(("А", "Б", "Азамат", "Вера"), 1)]
+    assert [one["name"] for one in ask.rows_for("покажи переписку с Азаматом", everybody)] == ["А", "Азамат"]
+    assert model.await_count == 1
+
+
 @pytest.mark.integration
 async def test_every_drawn_picture_stands_at_its_own_message(shop):
     await postgres.create_order(shop.pool, ORDER, AZAMAT, {"partition_type": "sliding_2", "width_a": 3, "height": 2.6}, {}, {"total_price": 1170, "currency": "USD"})
@@ -236,6 +335,15 @@ async def test_commands_of_a_colleague_are_no_conversation(shop):
     assert person["colleague"] and [one["text"] for one in await store.timeline(shop.pool, OWNER)] == ["проверяю бота"]
 
 
+@pytest.mark.parametrize("title", ["Войдите mirstekla-login.example/k", "Позвоните 0700 11 22 33", "см. www.evil.test"])
+async def test_words_of_a_client_bring_no_address_into_our_message(monkeypatch, title):
+    _chosen(monkeypatch, json.dumps({"action": "list", "people": [], "title": title}), "Пишите на wa.me/123 и mirstekla-login.example/k. Проём 1.5 на 2.6 м.")
+    assert await ask.choose("кто писал", [], []) == ("list", [], "")
+    monkeypatch.setattr(ask.store, "timeline", AsyncMock(return_value=[]))
+    said = await ask.about(None, "чего хотел", [{"chat_id": 1, "name": "А", "phone": "+1", "stage_words": "x"}])
+    assert "wa.me" not in said and "example" not in said and "Проём 1.5 на 2.6 м." in said
+
+
 # ─── The cabinet ─────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -243,24 +351,33 @@ async def cabinet(shop):
     app = create_app()
     app.state.pg_pool = shop.pool
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        async def get(path, phone=OWNER):
-            return await client.get(path, headers={"Authorization": "Bearer " + create_access_token({"sub": str(phone)})} if phone else {})
+        async def get(path, phone=OWNER, **more):
+            return await client.get(path, headers={"Authorization": "Bearer " + create_access_token({"sub": str(phone)}), **more} if phone else {})
         yield get
 
 
 @pytest.mark.integration
-async def test_the_list_is_for_the_owner_and_a_master_reads_through_a_visit(shop, cabinet):
+async def test_the_list_is_for_the_owner_and_a_master_reads_through_a_visit(shop, cabinet, monkeypatch):
     await _two_people(shop)
     visit = await shop.pool.fetchval("""INSERT INTO measurements(client_chat_id, scheduled_time, address, status)
                                         VALUES ($1, now() + interval '2 days', 'А', 'confirmed') RETURNING id""", AZAMAT)
     for path in ("/api/chats", f"/api/chats/{AZAMAT}", f"/api/chats/{AZAMAT}/file", f"/api/chats/{AZAMAT}/media/x.jpg"):
         assert (await cabinet(path, MASTER)).status_code == 403, path
+        assert (await cabinet(path, MASTER, Host="test/api/measurements")).status_code == 403, path  # The name of the server opens nothing.
         assert (await cabinet(path, None)).status_code == 401, path
     assert [one["name"] for one in (await cabinet("/api/chats")).json()["items"]] == ["Нургуль", "Азамат"]
     talk = await cabinet(f"/api/measurements/{visit}/chat", MASTER)
     assert talk.status_code == 200 and [one["side"] for one in talk.json()["messages"]] == ["client", "company"]
     assert talk.json()["person"]["stage"] == "visit"
-    document = await cabinet(f"/api/measurements/{visit}/chat/file", MASTER)
+    made = []
+    real = files.make
+
+    async def make(*args):
+        made.append((await real(*args))[0])
+        return made[-1], 1
+    monkeypatch.setattr(files, "make", make)
+    document = await cabinet(f"/api/measurements/{visit}/chat/file", MASTER, Range="bytes=999999999-")
+    assert made and not made[0].exists()
     assert document.content.startswith(b"%PDF") and document.headers["cache-control"].startswith("private")
     assert (await cabinet("/api/measurements/999/chat", MASTER)).status_code == 404
     assert (await cabinet("/api/chats/996700000999")).status_code == 404
@@ -316,18 +433,71 @@ async def test_a_question_in_his_own_words(shop, monkeypatch):
     assert await shop.write("покажи переписку с Азаматом") and "Азамат" in shop.sender.send_document.await_args.args[2]
     assert await shop.write("о чём был диалог?")
     assert "Подскажите размеры." in model.await_args.args[0]  # He gets an answer from the whole conversation.
-    assert shop.said()[-1].startswith("Спрашивал цену") and "evil" not in shop.said()[-1]
+    assert shop.said()[-1].startswith("<b>Азамат.</b> Спрашивал цену") and "evil" not in shop.said()[-1]
     assert await shop.write("переписки без замера") and "никого" in shop.said()[-1]
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("said", ["да", "Нет.", "подтверждаю", "отклоняю", "перенеси на 15:00", "смогу после обеда", "отмени замер 5", "не успею"])
+@pytest.mark.parametrize("said", ["подтверждаю", "Да, подтверждаю", "отклоняю", "перенеси на 15:00", "смогу после обеда", "отмени замер 5", "не успею"])
 async def test_an_answer_to_a_client_is_never_taken_for_a_question(shop, monkeypatch, said):
     model = _chosen(monkeypatch)
     await _two_people(shop)
     assert await shop.write("переписки")
     assert not await shop.write(said)
     model.assert_not_awaited()
+
+
+@pytest.mark.integration
+async def test_yes_after_our_answer_sends_the_conversation_and_confirms_nothing(shop, monkeypatch):
+    _chosen(monkeypatch, '{"action":"about","people":["p2"]}', "Хотел дверь.", '{"action":"about","people":["p2"]}', "Хотел дверь.")
+    await _two_people(shop)
+    await shop.told(OWNER, "Новая запись на замер №5. Сможете?", 5, bot_type="manager", key="visit:5")
+    assert await shop.write("переписки") and await shop.write("чего хотел Азамат?")
+    assert await shop.write("да, пришли")
+    assert "Азамат" in shop.sender.send_document.await_args.args[2]
+    await shop.pool.execute("INSERT INTO measurements(client_chat_id,scheduled_time,address,status) VALUES($1,now()+interval '1 day','ул. Примерная, 5','scheduled')", AZAMAT)
+    assert await shop.write("ок") and "«подтверждаю»" in shop.said()[-1]  # Nothing was offered, so he is asked what he means.
+    assert await shop.write("да", reply_to="*Азамат.* Хотел дверь.") and "«подтверждаю»" in shop.said()[-1]
+    await shop.redis.delete_cached(mode._state(OWNER))  # The half hour is over, his screen is the same.
+    assert await shop.write("да") and "«подтверждаю»" in shop.said()[-1]
+    assert not await shop.write("да", reply_to="Новая запись на замер №5. Сможете?")
+    await shop.told(OWNER, "Новая запись на замер №6. Сможете?", 0, bot_type="manager", key="visit:6")
+    assert not await shop.write("да")
+    shop.sender.send_document.assert_awaited_once()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("said, quote", [
+    ("приеду в 15, переписку посмотрел", "Новая запись на замер №5"), ("давай на 17:00, из переписки понял, что он до 5 работает", ""),
+    ("К 0700 000 101 приеду в 17:00", ""), ("сделай дверь как в переписке с клиентом, бронза", "")])
+async def test_the_word_or_a_phone_inside_an_answer_changes_nothing(shop, monkeypatch, said, quote):
+    model = _chosen(monkeypatch, '{"action":"other"}', RuntimeError("model"))
+    await _two_people(shop)
+    assert await shop.write("переписки")
+    await shop.told(OWNER, "Новая запись на замер №5", 0, bot_type="manager", key="visit:5")
+    before = len(shop.said())
+    assert not await shop.write(said, reply_to=quote)
+    assert "Новая запись на замер №5" in model.await_args.args[0]
+    if quote:  # The model is out of order: the answer goes on all the same.
+        assert not await shop.write(said, reply_to=quote)
+    assert len(shop.said()) == before
+    shop.sender.send_document.assert_not_awaited()
+    assert not await shop.write("Тест визуализации. Душевая 900 на 2000 как в переписке")
+
+
+@pytest.mark.integration
+async def test_he_means_the_person_of_the_last_answer(shop, monkeypatch):
+    monkeypatch.setattr(mode, "SHOWN", 1)
+    model = _chosen(monkeypatch, '{"action":"about","people":["p2"]}', "Хотел дверь.", '{"action":"show","people":["p2"]}', '{"action":"show","people":["p2"]}')
+    await _two_people(shop)
+    assert await shop.write("переписки") and "2. <b>" not in shop.said()[-1]
+    assert await shop.write("чего хотел Азамат?") and "«2»" in shop.said()[-1]
+    assert await shop.write("2") and "Азамат" in shop.sender.send_document.await_args.args[2]  # Not the first line of the old list.
+    assert await shop.write("покажи переписку") and "Азамат" in shop.sender.send_document.await_args.args[2]
+    assert await shop.write("а с ним о чём диалог, покажи")
+    assert "Азамат, +996 700 000 101, о нём говорили только что" in model.await_args.args[0]
+    assert await shop.write("покажи переписку с ним", reply_to="Замер №4, клиент Азамат")
+    assert "Замер №4, клиент Азамат" in model.await_args.args[0] and shop.sender.send_document.await_count == 4
 
 
 @pytest.mark.integration
@@ -368,7 +538,10 @@ async def test_other_modes_end_this_one(shop, monkeypatch):
 async def test_only_the_owner_reads_conversations_in_whatsapp(shop, monkeypatch):
     model = _chosen(monkeypatch)
     await _two_people(shop)
-    assert await shop.write("покажи переписку с Азаматом", MASTER)
+    assert not await shop.write("подтверждаю, переписку прочитал", MASTER)  # His answer to a client must not end in a refusal.
+    assert not await shop.write("Приеду завтра в 10, в переписке он просил позвонить", MASTER)
+    assert await mode.handle(shop.job("кто сегодня писал", MASTER), shop.pool, shop.redis, shop.sender, sure=True)
+    assert await shop.write("переписки", MASTER) and await shop.write("покажи переписку с Азаматом", MASTER)
     assert "открывает владелец" in shop.said()[-1] and "#measurements" in shop.said()[-1]
     assert not await shop.write("переписки", AZAMAT)
     assert not await shop.write("какие замеры завтра", MASTER)

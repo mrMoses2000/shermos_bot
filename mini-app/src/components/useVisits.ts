@@ -29,7 +29,7 @@ export function useVisits(initData: ApiAuth) {
       .catch(() => { if (!ignore) { setFailed(true); setItems((old) => old ?? []); } });
     apiGet<{ items?: unknown }>("/api/measurements/followups", initData)
       .then((data) => { if (!ignore) setTasks(list<Followup>(data.items)); })
-      .catch(() => { if (!ignore) setTasks(null); });
+      .catch(() => { /* The old list stays, the next request comes in half a minute. */ });
     const timer = window.setTimeout(() => setRefresh((n) => n + 1), 30000);
     return () => { ignore = true; window.clearTimeout(timer); };
   }, [initData, refresh]);

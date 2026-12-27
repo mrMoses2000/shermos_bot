@@ -2,9 +2,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ConfirmButton from "../components/ConfirmButton";
-import MeasurementCalendar from "../components/MeasurementCalendar";
+import MeasurementCalendar, { type Measurement } from "../components/MeasurementCalendar";
 import OrderTape from "../components/OrderTape";
 import { amount, dateKey, dayLabel, plural, span } from "../format";
+import ChatHost from "../components/ChatHost";
 import Chats from "./Chats";
 import Dashboard from "./Dashboard";
 import Orders from "./Orders";
@@ -303,9 +304,55 @@ describe("Chats", () => {
     expect(send.mock.calls.some(([url]) => url.includes(".ogg"))).toBe(false); // Heard only when asked for.
     await act(async () => button("Послушать").click());
     expect(send.mock.calls.some(([url]) => url.endsWith("/api/chats/996700000101/media/a.ogg"))).toBe(true);
-    await act(async () => { button("Закрыть").click(); window.dispatchEvent(new Event("hashchange")); });
+    await act(async () => button("Закрыть").click());
     expect(location.hash).toBe("#chats");
     expect(container.querySelector("dialog")).toBeNull();
+  });
+});
+
+describe("closing a conversation", () => {
+  const open = async (hash: string) => {
+    location.hash = hash;
+    server({ "/api/chats/996700000101": talk, "/api/chats": { items: [person], more: false, timezone: "Asia/Bishkek" } });
+    await act(async () => root.render(<Chats initData={auth} />));
+  };
+
+  it("goes one step back when it was opened from the list", async () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    await open("#chats");
+    await act(async () => { location.hash = "#chats/996700000101"; window.dispatchEvent(new Event("hashchange")); });
+    expect(container.querySelector("dialog")).not.toBeNull();
+    await act(async () => { const close = button("Закрыть"); close.click(); close.click(); });
+    expect(back).toHaveBeenCalledOnce();
+    expect(container.querySelector("dialog")).toBeNull();
+    back.mockRestore();
+  });
+
+  it("does not happen when a mouse that selects text is released outside", async () => {
+    await open("#chats/996700000101");
+    const dialog = container.querySelector("dialog")!;
+    const press = (on: Element) => act(async () => { on.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+    await press(dialog.querySelector(".chat-text")!);
+    await act(async () => { dialog.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(container.querySelector("dialog")).not.toBeNull();
+    await press(dialog);
+    await act(async () => { dialog.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(container.querySelector("dialog")).toBeNull();
+  });
+
+  it("asks the server for people older than the list", async () => {
+    location.hash = "#chats";
+    const old = { ...person, chat_id: 996700000999, phone: "+996 700 000 999", name: "Старый клиент" };
+    server({ "/api/chats?q=": { items: [old], more: false, timezone: "Asia/Bishkek" }, "/api/chats": { items: [person], more: true, timezone: "Asia/Bishkek" } });
+    await act(async () => root.render(<Chats initData={auth} />));
+    expect(container.textContent).toContain("Более старые найдёт поиск");
+    const input = container.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "старый");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((done) => setTimeout(done, 350));
+    });
+    expect(container.textContent).toContain("Старый клиент");
   });
 });
 
@@ -313,9 +360,14 @@ describe("the conversation of a visit", () => {
   it("is asked for by the visit, so a master can read it too", async () => {
     const send = server({ "/api/measurements/7/chat": talk });
     const visit = { id: 7, scheduled_time: new Date(Date.now() + hour).toISOString(), address: "Токтогула 1", status: "confirmed" };
-    await act(async () => root.render(<MeasurementCalendar items={[visit]} zone="Asia/Bishkek" busy={false} decide={() => {}} initData={auth} />));
+    const page = (items: Measurement[]) => (
+      <ChatHost initData={auth}><MeasurementCalendar items={items} zone="Asia/Bishkek" busy={false} decide={() => {}} initData={auth} /></ChatHost>
+    );
+    await act(async () => root.render(page([visit])));
     expect(send).not.toHaveBeenCalled();
     await act(async () => button("Переписка").click());
+    expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
+    await act(async () => root.render(page([]))); // The visit was cancelled meanwhile. He goes on reading.
     expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
     await act(async () => button("Закрыть").click());
     expect(container.querySelector("dialog")).toBeNull();

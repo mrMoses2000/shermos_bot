@@ -46,7 +46,7 @@ export default function Measurements({ initData }: { initData: ApiAuth }) {
           <p className="section-subtitle">Эти клиенты не ответили на расчёт. Напишите им, потом закройте задачу.</p>
           {!tasks && <p role="alert" className="error-banner">Список задач не загрузился. Он обновится сам.</p>}
           {tasks?.length === 0 && <div className="empty-state"><p>Все клиенты ответили. Напоминать никому не нужно.</p></div>}
-          {Boolean(tasks?.length) && <Followups tasks={tasks!} zone={zone} busy={busy} decide={decide} initData={initData} owner={!isMaster()} />}
+          {Boolean(tasks?.length) && <Followups tasks={tasks!} zone={zone} busy={busy} decide={decide} owner={!isMaster()} />}
         </>
       ) : visible.length === 0 ? (
         !failed && <div className="empty-state">

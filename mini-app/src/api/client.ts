@@ -77,7 +77,7 @@ async function silentRefresh(): Promise<string | null> {
 
 function redirectToLogin(): void {
   clearAuth();
-  window.location.replace("/");
+  window.location.reload(); // The address stays, so a link to a conversation opens it after the sign-in.
 }
 
 // ─── core request ────────────────────────────────────────────────────────────

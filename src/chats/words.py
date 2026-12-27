@@ -55,9 +55,11 @@ def parts(role: str, text: str) -> list[dict]:
                 now = now if now and not now["voice"] else fresh()
                 now["picture"] = now["picture"] or ("файл" if sent[1] == "документ" else "картинка")
         elif line.startswith("[Картинка клиента"):
-            now = now or fresh()
-            now["picture"] = "картинка"
-            now["note"].append(_seen(line))
+            # It stands at the end of the turn, also when words or a voice came after the picture.
+            about = next((one for one in reversed(found) if one["picture"] and not one["note"]), None) or now or fresh()
+            now = now or about
+            about["picture"] = "картинка"
+            about["note"].append(_seen(line))
         elif line.startswith("[Вложение открыть не удалось"):
             now = now or fresh()
             now["note"].append("Клиент прислал файл, который бот не открывает.")

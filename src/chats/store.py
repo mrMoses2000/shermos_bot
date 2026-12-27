@@ -11,6 +11,7 @@ from src.config import settings
 from src.engine import example, order_stages, voice
 from src.engine.business import describe
 from src.engine.handover import phone_label
+from src.engine.voice import MARK, UNCLEAR
 from src.llm.dialogue import clean
 from src.utils.datetime_format import fmt_day
 
@@ -19,6 +20,9 @@ _DRAWN = re.compile(r"photo_(\d{1,6})(_open)?\.jpg")
 _LINK = "(ссылка на страницу заказа)"
 _NEAR = timedelta(minutes=15)
 _SAME = timedelta(seconds=5)  # A message is noted twice: when it arrives, and with the answer to it.
+_JOINED = timedelta(hours=12)  # So long a message may be joined to a turn that waited for the limit of the model.
+_FORGET = re.compile(r"\s*/(?:clear|reset)\b", re.I)
+_INNER = re.compile(r"Замер №\d+ перенесён на .+")
 _WAITS = timedelta(hours=12)  # From a drawn picture to the client: the bot may have been off in between.
 
 _PEOPLE = """
@@ -95,10 +99,15 @@ def _money(price: dict) -> str:
     return f"{float(total):,.2f} $".replace(",", " ").replace(".00 ", " ").replace(".", ",").replace(" ", "\u00a0")
 
 
-async def people(pool, limit: int = 300) -> list[dict]:
-    """Everybody who wrote to the bot, the latest conversation first."""
-    rows = await pool.fetch(f"{_PEOPLE} ORDER BY last.at DESC LIMIT $3", settings.timezone, _staff(), limit)
-    return [_person(row) for row in rows]
+async def people(pool, limit: int = 5000, words: str = "") -> list[dict]:
+    """Everybody who wrote to the bot, the latest conversation first. ``words``: a part of the name, the number or the address."""
+    rows = await pool.fetch(f"{_PEOPLE} ORDER BY last.at DESC LIMIT $3", settings.timezone, _staff(), 5000 if words.strip() else limit)
+    found = [_person(row) for row in rows]
+    if said := " ".join(words.casefold().split()):
+        # Here and not in the database: whether it knows small and capital Russian letters depends on how it was set up.
+        digits = re.sub(r"\D", "", said) if re.fullmatch(r"[\d\s()+-]+", said) else ""
+        found = [one for one in found if said in f"{one['name']} {one['address']}".casefold() or len(digits) > 2 and digits in str(one["chat_id"])]
+    return found[:limit]
 
 
 async def person(pool, chat_id: int) -> dict | None:
@@ -114,14 +123,57 @@ def _plain(text: str) -> str:
     return " ".join(clean(text, 1_000_000).casefold().split())
 
 
-def _covers(kept: str, came: dict) -> bool:
-    """Is this message that came from WhatsApp a part of the record that holds the client's turn?"""
+def _free(record: dict) -> list[str]:
+    """The lines of a client's turn. Every message that came takes its own away, so none of them stands for two messages."""
+    return [plain for one in record["text"].split("\n") if (plain := _plain(one))]
+
+
+def _takes(free: list[str], came: dict) -> bool:
+    """Find the message that came from WhatsApp in a turn, and take its lines away."""
+    def first(*starts: str) -> list[str]:
+        return next(([one] for one in free if one.startswith(starts)), [])
+
+    body = [plain for one in str(came["body"] or "").split("\n") if (plain := _plain(one))]
+    own = _plain(came["text"] or "")  # «Пользователь отправил в WhatsApp изображение.»
     if (came["media_mime"] or "").startswith("audio/"):
-        return "[Голосовое сообщение" in kept
-    said = _plain(str(came["body"] or ""))
-    if said:
-        return said[:120] in _plain(kept)
-    return "[Картинка клиента" in kept or "WhatsApp изображение" in kept
+        used = first(_plain(MARK), _plain(UNCLEAR)) or (first(own) if own else [])
+    elif body:
+        used = [one for one in body if one in free]
+        if len(used) < len(body):
+            said = " ".join(body)  # A long text may be broken into lines in another way.
+            used = [one for one in free if one in said] if len(said) >= 20 and said[:120] in " ".join(free) else []
+        if used and came["media_path"] and not first("пользователь отправил"):
+            used += first("[картинка клиента")  # The words stood under the picture.
+    else:
+        # The description of the picture goes with it, or the next picture would take it for its own place.
+        used = [own, *first("[картинка клиента")] if own in free else [] if first("пользователь отправил") else first("[картинка клиента")
+    for one in used:
+        if one in free:
+            free.remove(one)
+    return bool(used)
+
+
+def _match(turns: list[dict], came: list[dict]) -> dict[int, dict]:
+    """Which turn holds which message. First those of the same moment, then what was joined to a turn while the bot was thinking."""
+    left = {turn["id"]: _free(turn) for turn in turns}
+    # After «забудь разговор» the dialogue starts anew, and older messages have no turn any more.
+    clean_from = max((one["at"] for one in came if _FORGET.match(str(one["body"] or one["text"] or ""))), default=None)
+    found: dict[int, dict] = {}
+    for near in (timedelta(seconds=1), _SAME, None):
+        for one in came:
+            if one["id"] in found:
+                continue
+            if near:
+                fits = sorted((turn for turn in turns if abs(turn["at"] - one["at"]) <= near), key=lambda turn: abs(turn["at"] - one["at"]))
+            elif clean_from and one["at"] < clean_from:
+                continue
+            else:
+                # Turns of the first days carry the time of the answer, a few minutes after the message.
+                fits = [turn for turn in turns if one["at"] - _JOINED <= turn["at"] <= one["at"]][:-4:-1] + [
+                    turn for turn in turns if one["at"] < turn["at"] <= one["at"] + _NEAR][:1]
+            if turn := next((turn for turn in fits if _takes(left[turn["id"]], one)), None):
+                found[one["id"]] = turn
+    return found
 
 
 def _drawn(orders: list[str]) -> list[tuple[datetime, bool, str]]:
@@ -153,13 +205,11 @@ async def timeline(pool, chat_id: int) -> list[dict]:
     orders = [row["request_id"] for row in await pool.fetch("SELECT request_id FROM orders WHERE chat_id=$1", chat_id)]
 
     media: dict[int, list[dict]] = {}
-    turns = [record for record in kept if record["role"] == "user"]
+    matched = _match([record for record in kept if record["role"] == "user"], came)
+    since = min((record["at"] for record in kept), default=None)  # What was drawn earlier has lost its record.
     colleague = chat_id in _staff()
     for one in came:
-        # The turn begins with its first message. Those that came while the bot was thinking are joined to it.
-        before = [turn for turn in turns if turn["at"] <= one["at"] + _SAME][-1:]
-        after = [turn for turn in turns if turn["at"] > one["at"] + _SAME][:1]
-        turn = next((turn for turn in before + after if _covers(turn["text"], one)), None)
+        turn = matched.get(one["id"])
         if turn is None:
             if colleague:  # A command of a colleague, not a word of a client.
                 continue
@@ -167,6 +217,8 @@ async def timeline(pool, chat_id: int) -> list[dict]:
             kept.append(turn)
         if one["media_path"]:
             media.setdefault(turn["id"], []).append(one)
+    # Until 28.12.2026 this line was written for the model only. The client got the notice about the new time.
+    kept = [record for record in kept if record["role"] == "user" or not _INNER.fullmatch(record["text"])]
 
     answers = [(record["at"], _plain(record["text"])) for record in kept if record["role"] != "user"]
     for number, one in enumerate(sent):
@@ -178,25 +230,32 @@ async def timeline(pool, chat_id: int) -> list[dict]:
     out, ours = [], []
     for record in sorted(kept, key=lambda record: record["at"]):
         files = media.get(record["id"], [])
+        sounds = [file for file in files if (file["media_mime"] or "").startswith("audio/")]
+        images = [file for file in files if file not in sounds]
         pieces = parts(record["role"], record["text"])
+        framed = [number for number, piece in enumerate(pieces) if piece["picture"]] or [len(pieces) - 1]
         for number, piece in enumerate(pieces):
             item = {"id": f"{record['id']}.{number}", "at": record["at"], "side": "client" if record["role"] == "user" else "company",
                     "text": piece["text"], "quote": piece["quote"], "note": piece["note"], "voice": piece["voice"],
                     "picture": bool(piece["picture"]), "images": [], "audio": None}
-            if piece["voice"] and (sound := next((file for file in files if (file["media_mime"] or "").startswith("audio/")), None)):
-                files.remove(sound)
+            if piece["voice"] and sounds:
+                sound = sounds.pop(0)
                 item["audio"] = sound["media_path"] if voice.path_of(sound["media_path"]) else None
-            if record["role"] == "user" and (piece["picture"] or number == len(pieces) - 1):
-                images = [file for file in files if not (file["media_mime"] or "").startswith("audio/")]
-                item["picture"] = item["picture"] or bool(images)
-                item["images"] = [file["media_path"] for file in images if example.path_of(file["media_path"])]
-                files = [file for file in files if file not in images]
-            elif piece["picture"]:
+            if record["role"] == "user" and images and number in framed:
+                here, images = (images, []) if number == framed[-1] else (images[:1], images[1:])
+                item["picture"] = True
+                item["images"] = [file["media_path"] for file in here if example.path_of(file["media_path"])]
+            elif record["role"] != "user" and piece["picture"]:
                 ours.append((item, "открыто" in piece["picture"]))
             if item["text"] or item["note"] or item["voice"] or item["picture"]:
                 out.append(item)
-    _find_drawn(ours, _drawn(orders))
-    return out
+    drawn = _drawn(orders)
+    _find_drawn(ours, drawn)
+    for at, _, name in drawn:
+        if since is None or at < since:
+            out.append({"id": name, "at": at, "side": "company", "text": "", "quote": "", "note": "", "voice": False,
+                        "picture": True, "images": [name], "audio": None})
+    return sorted(out, key=lambda item: item["at"])
 
 
 def _find_drawn(sent: list[tuple[dict, bool]], drawn: list[tuple[datetime, bool, str]]) -> None:

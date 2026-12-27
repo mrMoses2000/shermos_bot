@@ -123,6 +123,7 @@ export default function Conversation({ base, initData, onClose }: { base: string
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const outside = useRef(false);
   const [talk, setTalk] = useState<Talk | null>(null);
   const [failed, setFailed] = useState(false);
   const [big, setBig] = useState("");
@@ -132,7 +133,8 @@ export default function Conversation({ base, initData, onClose }: { base: string
     .then((data) => { setTalk(data); setFailed(false); })
     .catch(() => setFailed(true)), [base, initData]);
 
-  useEffect(() => {
+  // Closed while it is still on the page: then the browser returns the focus to the line or button that opened it.
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (element && !element.open) element.showModal();
     return () => element?.close();
@@ -182,7 +184,9 @@ export default function Conversation({ base, initData, onClose }: { base: string
     <dialog ref={dialog} className="chat" aria-label={person ? `Переписка: ${person.name || person.phone}` : "Переписка"} onCancel={cancel}
       onKeyDown={(event) => { if (event.key === "Escape" && big) cancel(event); }}
       onClose={() => { if (!dialog.current?.open) onClose(); }}
-      onClick={(event) => { if (event.target === dialog.current) onClose(); }}>
+      // Text may be selected with a mouse that is released outside. Only a press that began outside closes the window.
+      onPointerDown={(event) => { outside.current = event.target === dialog.current; }}
+      onClick={(event) => { if (event.target === dialog.current && outside.current) onClose(); }}>
       <div className="chat-body">
         <header className="chat-head">
           <div>

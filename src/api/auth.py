@@ -124,7 +124,7 @@ async def require_auth(
                 if not manager or not manager["is_active"]:
                     raise HTTPException(403, "Manager disabled")
                 request.state.user = {"phone": phone}
-                if phone not in settings.owner_numbers.split(",") and not request.url.path.startswith(
+                if phone not in settings.owner_numbers.split(",") and not request.scope["path"].startswith(  # Not request.url: it is made with the Host header.
                     ("/api/measurements", "/api/orders", "/api/health/")
                 ):
                     raise HTTPException(403, "Только для владельца")

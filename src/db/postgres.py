@@ -736,7 +736,7 @@ async def abandon_stale_order_drafts(
       see one >30 min old, the render task crashed without clearing the
       status — the draft would otherwise sit there forever and block
       get_active_order_draft from picking up a fresh attempt for the same
-      chat. Witnessed in the audit on 2026-05-08 (chat 996550924327 stuck in
+      chat. Witnessed in the audit on 2026-05-08 (one chat was stuck in
       mode='rendering' for two days).
     """
     return await pool.fetchval(

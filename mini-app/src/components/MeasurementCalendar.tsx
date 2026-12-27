@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
 import type { ApiAuth } from "../api/client";
 import { clock, dayLabel, digits, span } from "../format";
+import { useChat } from "./ChatHost";
 import ConfirmButton from "./ConfirmButton";
-import Conversation from "./Conversation";
 import OrderStatusBadge from "./OrderStatusBadge";
 import ReschedulePanel from "./ReschedulePanel";
 
@@ -37,7 +37,7 @@ type CardProps = {
 export function VisitCard({ visit, zone, busy, decide, initData, next = false, withDay = false }: CardProps) {
   const [panel, setPanel] = useState<"move" | "cancel" | null>(null);
   const [reason, setReason] = useState("");
-  const [chat, setChat] = useState(false);
+  const openChat = useChat();
   const remaining = Date.parse(visit.scheduled_time) - Date.now();
   const active = isActive(visit);
   const past = remaining <= 0;
@@ -69,10 +69,9 @@ export function VisitCard({ visit, zone, busy, decide, initData, next = false, w
         <div className="links">
           {phone && <a href={"tel:+" + phone}>Позвонить</a>}
           {phone && <a href={"https://wa.me/" + phone} target="_blank" rel="noreferrer">WhatsApp</a>}
-          {initData && <button type="button" onClick={() => setChat(true)}>Переписка</button>}
+          {initData && <button type="button" onClick={() => openChat(`/api/measurements/${visit.id}/chat`)}>Переписка</button>}
           {visit.preview && <a href={visit.preview} target="_blank" rel="noreferrer">Проект и размеры</a>}
         </div>
-        {chat && initData && <Conversation base={`/api/measurements/${visit.id}/chat`} initData={initData} onClose={() => setChat(false)} />}
 
         {active && visit.pending_address && (
           <div className="ask-client">

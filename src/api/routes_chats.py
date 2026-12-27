@@ -1,12 +1,12 @@
-"""Conversations with clients. The list is for the owner, see require_auth. A master opens the one that belongs to a visit."""
+"""Conversations with clients. The owner opens all of them. A master opens the one that belongs to a visit."""
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response
 
 from src.api.auth import require_auth
 from src.api.deps import get_pool
@@ -16,10 +16,18 @@ from src.config import settings
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
+NEWEST = 300
 router = APIRouter(tags=["chats"], dependencies=[Depends(require_auth)])
 
 
-async def _by_client(chat_id: int) -> int:
+async def _owner(request: Request) -> None:
+    """Asked here once more, beside the general rule about paths in require_auth."""
+    phone = (getattr(request.state, "user", None) or {}).get("phone")
+    if phone and phone not in settings.owner_numbers.replace(" ", "").split(","):
+        raise HTTPException(403, "Только для владельца")
+
+
+async def _by_client(chat_id: int, _=Depends(_owner)) -> int:
     return chat_id
 
 
@@ -37,9 +45,11 @@ async def _person(pool, chat_id: int) -> dict:
     return person
 
 
-@router.get("/api/chats")
-async def list_chats(pool=Depends(get_pool)):
-    return {"items": await store.people(pool), "timezone": settings.timezone}
+@router.get("/api/chats", dependencies=[Depends(_owner)])
+async def list_chats(q: str = Query("", max_length=80), pool=Depends(get_pool)):
+    """The newest ones. The page asks again every half minute, so older ones come only when he looks for them with ``q``."""
+    found = await store.people(pool, NEWEST + 1, q)
+    return {"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}
 
 
 def _add(path: str, whose) -> None:
@@ -56,9 +66,12 @@ def _add(path: str, whose) -> None:
     async def document(chat_id: int = Depends(whose), pool=Depends(get_pool)):
         person = await _person(pool, chat_id)
         target, _ = await files.make(pool, person)
-        name = files.file_name(person)
-        return FileResponse(target, media_type="application/pdf", background=BackgroundTask(target.unlink, missing_ok=True),
-                            headers={**PRIVATE, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+        try:
+            content = await asyncio.to_thread(target.read_bytes)
+        finally:
+            target.unlink(missing_ok=True)  # Before the answer: a broken-off download must not leave it on the disk.
+        return Response(content, media_type="application/pdf",
+                        headers={**PRIVATE, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(files.file_name(person))}"})
 
     @router.get(path + "/media/{name}")
     async def media(name: str, w: Literal["320", "960"] | None = None, chat_id: int = Depends(whose), pool=Depends(get_pool)):

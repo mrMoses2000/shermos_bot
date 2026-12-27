@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiPost } from "../api/client";
+import ChatHost from "../components/ChatHost";
 import Layout, { sections } from "../components/Layout";
 import Dashboard from "../pages/Dashboard";
 import Orders from "../pages/Orders";
@@ -71,7 +72,7 @@ export default function CmsApp() {
 
   return (
     <Layout master={isMaster()} page={page} onLogout={handleLogout}>
-      {content}
+      <ChatHost key={page} initData={CMS_AUTH}>{content}</ChatHost>
     </Layout>
   );
 }
