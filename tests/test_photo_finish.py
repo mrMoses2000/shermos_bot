@@ -78,6 +78,53 @@ def test_a_photograph_a_few_points_off_is_put_back_in_place(ours):
     assert back.shape == (round(HEIGHT * 1.3), round(WIDTH * 1.3), 3)
 
 
+def larger(picture, by, right=0, down=0):
+    """The whole picture a few percent closer, as Codex likes to return it."""
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    return CHECK["sample"](picture, (x - WIDTH / 2) / by + WIDTH / 2 - right, (y - HEIGHT / 2) / by + HEIGHT / 2 - down)
+
+
+def test_a_picture_that_came_closer_is_put_back_to_the_point(ours):
+    """Codex drew an open shower door faultlessly, only 3 % larger. One measurement did not find the way back and two good pictures were lost."""
+    scene, frame = ours
+    verdict, move = CHECK["judge"](scene, frame, larger(drawn(scene), 1.03, 4, -3))
+    assert verdict["ok"] and verdict["before"] > 8 and verdict["after"] < 1 and verdict["picture"] > 16, verdict
+    assert move[1] == pytest.approx(0.03 * WIDTH / 2, abs=1.5) and move[5] == pytest.approx(0.03 * WIDTH / 2, abs=1.5)
+    assert not CHECK["judge"](scene, frame, larger(drawn(scene), 1.12))[0]["ok"]
+    for other in (partition(bars=(1.3, 1.9)), partition(bars=()), partition(posts=(1.06, 2.0))):
+        assert not CHECK["judge"](scene, frame, larger(drawn(other), 1.03, 4, -3))[0]["ok"]
+
+
+def test_a_bent_picture_is_refused(ours):
+    """Everything may be found on it, but the partition has other proportions."""
+    scene, frame = ours
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    wider = CHECK["sample"](drawn(scene), (x - WIDTH / 2) / 1.035 + WIDTH / 2, y)
+    verdict, _ = CHECK["judge"](scene, frame, wider)
+    assert verdict["found"] > 0.9 and verdict["bent"] > 8 and "the picture is shifted" in verdict["why"], verdict
+
+
+def test_two_moves_become_one():
+    first, then = np.array([5, 8, -2, -3, 1, 9.0]), np.array([-2, 1, 0.5, 1, -0.5, 2.0])
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
+    picture = np.stack([x, y, x * 0], -1)
+    twice = CHECK["place"](CHECK["place"](picture, WIDTH, HEIGHT, first), WIDTH, HEIGHT, then)
+    once = CHECK["place"](picture, WIDTH, HEIGHT, CHECK["together"](first, then, WIDTH / 2))
+    assert np.abs(twice - once)[60:-60, 60:-60].max() < 1e-6
+
+
+@pytest.mark.parametrize("metal, other", [(BLACK, GOLD), (GOLD, (140, 140, 140)), (GOLD, BLACK)])
+def test_the_colour_of_a_thin_profile_is_taken_from_its_middle(metal, other):
+    """The profile of a shower is three points wide. Its other edge was measured, and a good picture had "another colour"."""
+    scene = partition(bars=())
+    for part in scene["parts"]:
+        if part["m"] == "metal":
+            part["s"] = [0.012 if size < 0.2 else size for size in part["s"]]
+    frame, answer = drawn(scene, metal), lambda colour: CHECK["judge"](scene, frame, drawn(scene, colour, zoom=1.3, move=(2, -2)))[0]
+    assert answer(metal)["ok"] and answer(metal)["colour"] < 0.05, answer(metal)
+    assert "another colour of the metal" in answer(other)["why"]
+
+
 @pytest.mark.parametrize("move", [(5, 0, 0, -4, 0, 0), (-6, 3, -2, 7, 1, 4), (0, -5, 0, 0, 0, -5), (0, 0, 0, 0, 0, 0)])
 def test_a_moved_picture_has_no_smeared_edge(move):
     y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
@@ -534,6 +581,19 @@ def test_the_painter_hears_of_the_very_handle_that_is_drawn(step, monkeypatch, p
             layout.build(details)
             assert set(drawn) == ({said[step.grip(details)]} if step.grip(details) else set()), details
             assert not drawn or step.GRIP[step.grip(details)].split("{")[0] in step.request(details)
+
+
+def test_the_words_name_every_knob_and_the_side_it_is_seen_from(step):
+    along = {"place": "office", "system": "frameless", "shape": "Прямая", "partition_type": "sliding_2", "width_a": 3.2, "height": 2.4,
+             "slide_on_wall": True, "view": "open"}
+    alone, both = (step.request({**along, "slide_on_wall": wall}) for wall in (False, True))
+    assert "each door" in both and "each door" not in alone, both
+    shower = {"place": "bathroom", "shape": "Прямая", "partition_type": "swing", "width_a": 1.6, "height": 2, "door_leaves": 2}
+    assert step.grip(shower) == "knob"
+    shut, ajar = (step.request({**shower, "view": view}) for view in ("closed", "open"))
+    assert "it is a disc in Image 1" in shut and "from the side" not in shut
+    assert "from the side, as a short spool" in ajar and "it is a disc in Image 1" not in ajar
+    assert "it is a disc in Image 1" in step.request({**shower, "partition_type": "sliding_2", "door_leaves": 1, "view": "open"})
 
 
 def program(path, text):

@@ -61,6 +61,9 @@ FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing c
 GRIP = {
     "knob": " On the glass of {door} sits a small round knob, a flat metal disc as wide as three fingers, on both sides of the glass at half height: "
             "it is a disc in Image 1 and stays a disc of the same size in the same place, never a bar, a pull or a towel rail.",
+    "side": " On the glass of {door} sits a small round knob, as wide as three fingers, on both sides of the glass at half height. The open "
+            "door shows it from the side, as a short spool that sticks out of the glass: it keeps this shape, size and place, never a bar, a "
+            "pull or a towel rail.",
     "towel": " Its vertical grip and its towel bar keep their exact shape, length, thickness and place.",
     "bar": " At half height on the upright of a leaf stands its grip, a slim vertical bar as long as a hand, of the same metal, seen in "
            "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.",
@@ -126,9 +129,10 @@ def request(details, closed=False):
     kind, home, handle = str(details.get("partition_type") or "fixed"), details.get("place"), grip(details)
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
     door = _hinged(details) if kind == "swing" else _sliding(details) if kind.startswith("sliding") else ""
-    several = door_leaves(details) == 2 or more_doors(details)
+    several = door_leaves(details) == 2 or more_doors(details) or on_wall(details)
     if handle is not None:
-        door += GRIP[handle].format(door="each door leaf" if several or kind == "sliding_4" or details.get("corner_entry") else "the door leaf",
+        seen = "side" if handle == "knob" and kind == "swing" and details.get("view") == "open" else handle
+        door += GRIP[seen].format(door="each door leaf" if several or kind == "sliding_4" or details.get("corner_entry") else "the door leaf",
                                     handle="The handle of each leaf is" if several else "Its handle is")
     frost = FROST.get("band" if details.get("matting") == "matting_stripes" and details.get("matting_style") == "band" else details.get("matting"), "")
     beside = "" if details.get("view") == "closed" else ", such as the one beside an open door,"
