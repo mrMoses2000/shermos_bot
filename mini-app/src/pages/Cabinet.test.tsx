@@ -220,7 +220,6 @@ describe("Dashboard", () => {
     server({
       "/api/measurements/2/chat": talk,
       "/alerts": { items: [] },
-      "/followups": { items: [{ chat_id: 4, name: "Г", last_id: 5, last_at: at(-30) }, { chat_id: 42, name: "Согласован", last_id: 6, last_at: at(-40) }] },
       "/api/measurements": { timezone: "Asia/Bishkek", items: [
         { id: 1, scheduled_time: at(50), status: "scheduled", address: "Ждёт ответа" },
         { id: 2, scheduled_time: at(3), status: "confirmed", address: "Уже решён" },
@@ -233,15 +232,14 @@ describe("Dashboard", () => {
     });
     await act(async () => root.render(<ChatHost initData={auth}><Dashboard initData={auth} /></ChatHost>));
     expect(container.querySelector("h1")?.textContent).toBe("2 дела ждут вашего решения"); // Only what stands right under it.
-    expect(text()).toContain("Без замера: 1 клиенту пора написать, он внизу.");
+    expect(text()).toContain("Без замера: 1 клиенту пора написать. Список внизу.");
     const blocks = Array.from(container.querySelectorAll(".block"));
     const under = (title: string) => blocks.find((el) => el.querySelector("h2")?.textContent === title)!;
     expect(blocks.map((el) => el.querySelector("h2")?.textContent)).toEqual(
-      ["Замеры ждут решения", "Ближайшие замеры", "Текущие заказы", "Пока без замера", "Напишите клиентам", "За 30 дней"]);
+      ["Замеры ждут решения", "Ближайшие замеры", "Текущие заказы", "Пока без замера", "За 30 дней"]);
     // The silent one comes first, and nobody stands on the page twice.
     expect(Array.from(under("Пока без замера").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Г", "А", "Б", "В", "Д"]);
     expect(under("Пока без замера").textContent?.match(/Пора написать/g)).toHaveLength(1);
-    expect(Array.from(under("Напишите клиентам").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Согласован"]);
     expect(container.querySelector('a[href="#orders/undecided"]')).not.toBeNull();
     const cards = Array.from(container.querySelectorAll(".visit h3")).map((el) => el.textContent);
     expect(cards).toEqual(["Прошёл", "Ждёт ответа"]);
@@ -253,12 +251,31 @@ describe("Dashboard", () => {
     expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
   });
 
+  it("does not hide a client who waits for an answer behind those who are silent", async () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
+    const silent = Array.from({ length: 12 }, (_, n) => ({ ...person, chat_id: n + 10, name: "Молчит " + n, waits: false, task: n + 1, last_at: ago(3000) }));
+    server({
+      "/alerts": { items: [] }, "/api/measurements": { items: [] }, "/api/orders": { items: [] }, "/api/analytics/dashboard": stats,
+      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: [
+        { ...person, chat_id: 1, name: "Только что", task: null, last_at: ago(1) }, // The bot is thinking. No alarm for that.
+        ...silent, { ...person, chat_id: 2, name: "Без ответа", task: null, last_at: ago(120) },
+      ] },
+    });
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    expect(container.querySelector("h1")?.textContent).toBe("1 клиент ждёт ответа");
+    expect(text()).toContain("Без замера: 1 клиент ждёт ответа, 12 клиентам пора написать. Список внизу.");
+    const names = Array.from(container.querySelectorAll(".contact h3")).map((el) => el.textContent);
+    expect(names.slice(0, 2)).toEqual(["Без ответа", "Молчит 0"]);
+    expect(names).toHaveLength(10);
+    expect(text()).toContain("Показаны первые 10, остальные по ссылке");
+  });
+
   it("keeps the page usable when every request fails", async () => {
     server({});
     await act(async () => root.render(<Dashboard initData={auth} />));
     const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map((el) => el.textContent).join(" ");
     for (const part of ["замеры", "заказы", "контакты", "показатели"]) expect(alerts).toContain("Не удалось загрузить " + part);
-    expect(text()).not.toContain("Срочных дел нет");
+    for (const claim of ["Срочных дел нет", "Назначенных замеров нет", "замеров впереди нет"]) expect(text()).not.toContain(claim);
     expect(container.querySelector('a[href="#measurements"]')).not.toBeNull();
     expect(container.querySelector('a[href="#gallery"]')).not.toBeNull();
   });
@@ -448,7 +465,7 @@ describe("an open conversation", () => {
   const list = () => container.querySelector<HTMLElement>(".chat-list")!;
   let messages: unknown[];
   let down: boolean;
-  let send: ReturnType<typeof vi.fn>;
+  let send: ReturnType<typeof vi.fn<(url: string) => Promise<Response>>>;
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -520,12 +537,72 @@ describe("an open conversation", () => {
     expect(list().textContent).toContain("Новое 1");
   });
 
-  it("does not stop for ever when one request hangs", async () => {
-    send.mockImplementationOnce(() => new Promise(() => {}));
-    await wait(4000);
+  it("does not call it silence of the server when he was away himself", async () => {
+    hidden = true;
+    await wait(3600000);
+    hidden = false;
+    down = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(0); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("tells when requests hang, and goes on as soon as one is answered", async () => {
+    let hangs = true;
+    const answer = send.getMockImplementation()!;
+    send.mockImplementation((url: string) => (hangs ? new Promise(() => {}) : answer(url)));
     messages.push(more(1));
-    await wait(19000);
+    await wait(35000);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Новые сообщения не загружаются");
+    hangs = false;
+    await wait(35000);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(list().textContent).toContain("Новое 1");
+  });
+
+  it("waits for a slow first answer instead of throwing it away", async () => {
+    const answer = send.getMockImplementation()!;
+    send.mockImplementation((url: string) => new Promise((ready) => setTimeout(() => ready(answer(url)), 25000)));
+    await act(async () => root.render(<Conversation key="again" base="/api/chats/996700000101" initData={auth} onClose={() => {}} />));
+    send.mockClear();
+    await wait(24000);
+    expect(send).not.toHaveBeenCalled();
+    await wait(2000);
+    expect(container.querySelectorAll(".chat-bubble")).toHaveLength(3);
+  });
+
+  it("counts an answer to several messages in a row, which become one", async () => {
+    messages = [...talk.messages, more(1), { ...more(2), at: "2026-12-24T09:41:00Z" }, { ...more(3), at: "2026-12-24T09:42:00Z" }];
+    await wait(4000);
+    Object.defineProperties(list(), { scrollHeight: { value: 2000 }, clientHeight: { value: 500 } });
+    act(() => { list().scrollTop = 300; list().dispatchEvent(new Event("scroll", { bubbles: true })); });
+    messages = [...talk.messages, { ...more(1), id: "20.0", text: "Новое 1\nНовое 2\nНовое 3" }, { ...more(4), id: "21.0", side: "company", at: "2026-12-24T09:43:00Z" }];
+    await wait(4000);
+    expect(container.querySelector(".chat-news")?.textContent).toBe("1 новое сообщение");
+  });
+
+  it("lets a voice play on when the bot has answered it", async () => {
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL() {} }));
+    const voice = { ...more(1), voice: true, audio: "v.ogg" };
+    const answer = send.getMockImplementation()!;
+    send.mockImplementation((url: string) => (url.includes("/media/") ? Promise.resolve(new Response("x")) : answer(url)));
+    messages.push({ ...voice, id: "-5.0" });
+    await wait(4000);
+    await act(async () => { [...container.querySelectorAll("button")].filter((el) => el.textContent === "Послушать").pop()!.click(); await vi.advanceTimersByTimeAsync(0); });
+    const playing = container.querySelector("audio");
+    expect(playing).not.toBeNull();
+    messages = [...talk.messages, { ...voice, id: "30.0", text: "Когда приедете?" }, more(2)];
+    await wait(4000);
+    expect(list().textContent).toContain("Новое 2");
+    expect(container.querySelector("audio")).toBe(playing);
+  });
+
+  it("repeats the words of the server and stops when there is nothing to wait for", async () => {
+    send.mockImplementation(async () => Response.json({ detail: "Переписки с этим клиентом нет." }, { status: 404 }));
+    await act(async () => root.render(<Conversation key="none" base="/api/chats/996700000999" initData={auth} onClose={() => {}} />));
+    send.mockClear();
+    await wait(60000);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Переписки с этим клиентом нет.");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("stops asking when it is closed", async () => {

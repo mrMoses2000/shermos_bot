@@ -1,6 +1,7 @@
 """Owner settings and a rate snapshot for each new estimate."""
 from decimal import Decimal, ROUND_HALF_UP
 
+from src.config import settings
 from src.render.photo.layout import door_leaves, is_another_wall, on_wall, pane_beside_door, product
 from src.utils.query_parser import normalize_render_params
 
@@ -264,8 +265,8 @@ def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, p
     return f"{opening}: {link}\n\n{size} {total}\n\n{soon}{question}"
 
 
-async def due_followups(pool):
-    """Read the last turn on demand. No automatic sales messages."""
+async def due_followups(pool, limit: int = 100):
+    """Read the last turn on demand. No automatic sales messages. Colleagues who try the bot are not clients."""
     rows = await pool.fetch("""
         SELECT c.chat_id, coalesce(nullif(c.name,''),c.first_name,'') AS name,
                msg.created_at AS last_at, msg.id AS last_id
@@ -282,7 +283,8 @@ async def due_followups(pool):
               AND (m.status IN ('scheduled','confirmed') OR m.updated_at >= msg.created_at))
           AND NOT EXISTS (SELECT FROM inbound_events i WHERE i.chat_id=c.chat_id AND i.created_at > msg.created_at)
           AND NOT EXISTS (SELECT FROM orders o WHERE o.request_id=s.collected_params->>'_rendered_order_id'
-              AND o.status IN ('completed','cancelled'))
-        ORDER BY msg.created_at LIMIT 100
-    """)
+              AND o.status IN ('confirmed','in_progress','completed','cancelled'))
+          AND c.chat_id <> ALL ($2::bigint[])
+        ORDER BY msg.created_at LIMIT $1
+    """, limit, [int(phone) for phone in settings.manager_whatsapp_numbers_list])
     return [dict(row) for row in rows]

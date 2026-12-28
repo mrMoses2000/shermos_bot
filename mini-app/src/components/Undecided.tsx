@@ -8,11 +8,22 @@ import type { Person } from "./Conversation";
 /** ``task``: he has not answered for long, and it is time to write to him. */
 export type Contact = Person & { task: number | null };
 
+const LATE = 10 * 60000; // The bot needs a minute. When nobody has answered for this long, something is wrong.
+
+/** What a person has to do about him: answer, write first, or nothing. */
+export function need(person: Contact): "answer" | "word" | "" {
+  if (person.waits) return Date.now() - Date.parse(person.last_at) > LATE ? "answer" : "";
+  return person.task != null ? "word" : "";
+}
+const order = { answer: 0, word: 1, "": 2 };
+
 /** Clients who wrote to the bot, but have no visit and no agreed order. Only the owner may ask for them.
- *  ``changed`` grows after each decision on the page: it may bring a client into the list or take him out. */
+ *  ``changed`` grows after each decision on the page: it may bring a client into the list or take him out.
+ *  First those who wait for an answer, then those who have gone silent, then the rest, and the newest first among each. */
 export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
-  const { data, failed, reload } = useLive<{ items: Contact[]; more: boolean; timezone: string }>(
-    owner ? "/api/chats?undecided=true" : null, initData, 15000, changed);
+  const [closed, setClosed] = useState<number[]>([]);
+  const { data, failed } = useLive<{ items: Contact[]; more: boolean; timezone: string }>(
+    owner ? "/api/chats?undecided=true" : null, initData, 15000, changed + closed.length);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -22,8 +33,8 @@ export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
     setMessage("");
     try {
       await apiPost(`/api/measurements/followups/${task}/dismiss`, initData, {});
-      await reload();
-      setMessage("Задача закрыта. Клиент остаётся в списке, пока нет замера.");
+      setClosed((old) => [...old, task]);
+      setMessage("Задача закрыта. Клиент остаётся в разделе «Заказы», вкладка «Без замера».");
     } catch {
       setMessage("Задача не закрылась. Повторите через минуту.");
     } finally {
@@ -31,7 +42,10 @@ export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
     }
   }
 
-  return { people: data?.items ?? [], loaded: Boolean(data), more: data?.more ?? false, zone: data?.timezone ?? ZONE, failed, busy, message, setMessage, close };
+  const people = (data?.items ?? [])
+    .map((person) => (person.task != null && closed.includes(person.task) ? { ...person, task: null } : person))
+    .sort((a, b) => order[need(a)] - order[need(b)]);
+  return { people, loaded: Boolean(data), more: data?.more ?? false, zone: data?.timezone ?? ZONE, failed, busy, message, setMessage, close };
 }
 
 type Props = { people: Contact[]; zone: string; busy: boolean; onClose: (task: number) => void; details?: boolean };

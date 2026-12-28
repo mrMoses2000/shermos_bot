@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -104,16 +105,17 @@ def _money(price: dict) -> str:
     return f"{float(total):,.2f} $".replace(",", " ").replace(".00 ", " ").replace(".", ",").replace(" ", "\u00a0")
 
 
-async def people(pool, limit: int = 5000, words: str = "", undecided: bool = False) -> list[dict]:
+async def people(pool, limit: int = 5000, words: str = "", undecided: bool = False,
+                 also: Collection[int] = ()) -> list[dict]:
     """Everybody who wrote to the bot, the latest conversation first. ``words``: a part of the name, the number or the address.
 
-    ``undecided``: only clients without a visit and without an agreed order.
+    ``undecided``: only clients without a visit and without an agreed order. ``also``: and these, whatever they have.
     """
     rows = await pool.fetch(f"{_PEOPLE} ORDER BY last.at DESC LIMIT $3", settings.timezone, _staff(),
                             5000 if words.strip() or undecided else limit)
     found = [_person(row) for row in rows]
     if undecided:
-        found = [one for one in found if one["stage"] == "open" and not one["colleague"]]
+        found = [one for one in found if one["stage"] == "open" and not one["colleague"] or one["chat_id"] in also]
     if said := " ".join(words.casefold().split()):
         # Here and not in the database: whether it knows small and capital Russian letters depends on how it was set up.
         digits = re.sub(r"\D", "", said) if re.fullmatch(r"[\d\s()+-]+", said) else ""

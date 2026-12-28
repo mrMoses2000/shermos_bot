@@ -131,8 +131,8 @@ export async function apiBlob(path: string, auth: ApiAuth): Promise<Blob> {
   return (await send(path, {}, auth)).blob();
 }
 
-export async function apiGet<T>(path: string, auth: ApiAuth): Promise<T> {
-  return request<T>(path, {}, auth);
+export async function apiGet<T>(path: string, auth: ApiAuth, signal?: AbortSignal): Promise<T> {
+  return request<T>(path, signal ? { signal } : {}, auth);
 }
 
 export async function apiPatch<T>(

@@ -125,9 +125,8 @@ export default function Conversation({ base, initData, onClose }: { base: string
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const outside = useRef(false);
-  const had = useRef<number | null>(null);
-  const { data: talk, failed } = useLive<Talk>(base, initData, REFRESH);
-  const [unread, setUnread] = useState(0);
+  const { data: talk, failed, refused } = useLive<Talk>(base, initData, REFRESH);
+  const [read, setRead] = useState(0); // The time of the newest message he has seen.
   const [big, setBig] = useState("");
   const [file, setFile] = useState<"" | "making" | "failed">("");
 
@@ -138,14 +137,15 @@ export default function Conversation({ base, initData, onClose }: { base: string
     return () => element?.close();
   }, []);
   // The newest words are what people look for. New ones do not pull him away from what he is reading above, a button tells of them.
+  // Counted by time: when the bot answers, messages in a row become one, and the list may even get shorter.
   const toEnd = () => { if (list.current) list.current.scrollTop = list.current.scrollHeight; };
+  const newest = Date.parse(talk?.messages[talk.messages.length - 1]?.at ?? "") || 0;
+  const unread = read ? talk?.messages.filter((message) => Date.parse(message.at) > read).length ?? 0 : 0;
   useLayoutEffect(() => {
-    if (!talk) return;
-    const more = talk.messages.length - (had.current ?? talk.messages.length);
-    had.current = talk.messages.length;
-    if (atEnd.current) toEnd();
-    else if (more > 0) setUnread((n) => n + more);
-  }, [talk]);
+    if (!talk || !atEnd.current) return;
+    toEnd();
+    setRead(newest);
+  }, [talk, newest]);
 
   function cancel(event: SyntheticEvent) {
     event.preventDefault();
@@ -171,10 +171,15 @@ export default function Conversation({ base, initData, onClose }: { base: string
   const person = talk?.person;
   const zone = talk?.timezone;
   const phone = digits(person?.phone);
-  const days = new Map<string, Message[]>();
+  const days = new Map<string, Array<[string, Message]>>();
+  const keys = new Set<string>();
   for (const message of talk?.messages ?? []) {
-    const key = dateKey(message.at, zone);
-    days.set(key, [...(days.get(key) ?? []), message]);
+    // The number of a message changes when the bot has answered it. Its file keeps the name, so a voice plays on.
+    const file = message.audio ?? message.images[0];
+    const key = file && !keys.has(file) ? file : message.id;
+    keys.add(key);
+    const day = dateKey(message.at, zone);
+    days.set(day, [...(days.get(day) ?? []), [key, message]]);
   }
 
   return (
@@ -201,20 +206,20 @@ export default function Conversation({ base, initData, onClose }: { base: string
             {file === "failed" && <span role="alert">Файл не получился. Попробуйте ещё раз.</span>}
           </div>
         )}
-        {failed && <p role="alert" className="error-banner chat-failed">{talk ? "Новые сообщения не загружаются. Проверьте интернет." : "Не удалось загрузить переписку. Проверьте интернет, она откроется сама."}</p>}
+        {failed && <p role="alert" className="error-banner chat-failed">{refused || (talk ? "Новые сообщения не загружаются. Проверьте интернет." : "Не удалось загрузить переписку. Проверьте интернет, она откроется сама.")}</p>}
         <div className="chat-list" ref={list} tabIndex={0} aria-label="Сообщения"
           onScroll={({ currentTarget: at }) => {
             atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 80;
-            if (atEnd.current) setUnread(0);
+            if (atEnd.current) setRead(newest);
           }}>
           {!talk && !failed && <Spinner />}
           {talk?.messages.length === 0 && <div className="empty-state"><p>Сообщений пока нет.</p></div>}
           {[...days].map(([day, messages]) => (
             <section key={day}>
-              <h3>{dayLabel(messages[0].at, zone)}</h3>
+              <h3>{dayLabel(messages[0][1].at, zone)}</h3>
               <ol>
-                {messages.map((message) => (
-                  <Bubble key={message.id} message={message} name={person?.name || "Клиент"} base={base} zone={zone!} initData={initData} onPicture={setBig} />
+                {messages.map(([key, message]) => (
+                  <Bubble key={key} message={message} name={person?.name || "Клиент"} base={base} zone={zone!} initData={initData} onPicture={setBig} />
                 ))}
               </ol>
             </section>

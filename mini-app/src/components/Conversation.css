@@ -44,7 +44,7 @@
 .talk .talk-waits { font-weight: 600; color: var(--ink); }
 
 /* A client without a visit: who he is, and what can be done. */
-.contact a[href^="tel:"] { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
+.contact a[href^="tel:"] { display: inline-block; padding: 11px 0; margin: -11px 0; color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
 .contact strong { color: var(--ink); font-weight: 600; }
 .contact .contact-last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ink); }
 

@@ -39,7 +39,7 @@ export default function Orders({ initData }: { initData: ApiAuth }) {
       <div className="section-heading">
         <h1 className="section-title">Заказы</h1>
         <p className="section-subtitle">
-          {tab === "undecided" ? "Эти люди писали боту, но замер не назначен и заказ не согласован. Новые сверху." : "Нажмите на заказ, чтобы изменить этап."}
+          {tab === "undecided" ? "Эти люди писали боту, но замер не назначен и заказ не согласован. Сначала те, кому нужно ответить или написать." : "Нажмите на заказ, чтобы изменить этап."}
         </p>
       </div>
       {failed && <p role="alert" className="error-banner">Не удалось загрузить заказы. Проверьте интернет и обновите страницу.</p>}

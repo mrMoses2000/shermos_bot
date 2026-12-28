@@ -18,6 +18,7 @@ from src.chats import ask, files, mode, pdf, store, words
 from src.config import settings
 from src.db import postgres
 from src.engine import visit_decisions
+from src.engine.business import due_followups
 from src.engine.voice import MARK
 from src.llm.manager_prompt_builder import build_manager_prompt
 from src.llm.quota import OutOfQuota
@@ -411,7 +412,9 @@ async def test_undecided_are_clients_without_a_visit_and_without_an_agreed_order
 
 
 @pytest.mark.integration
-async def test_an_open_page_gets_the_whole_answer_only_when_something_is_new(shop, cabinet):
+async def test_an_open_page_gets_the_whole_answer_only_when_something_is_new(shop, cabinet, monkeypatch):
+    from src.api import routes_chats
+
     await _two_people(shop)
     base = f"/api/chats/{AZAMAT}"
     for path in (base, "/api/chats", "/api/chats?undecided=true"):
@@ -420,6 +423,12 @@ async def test_an_open_page_gets_the_whole_answer_only_when_something_is_new(sho
         assert (await cabinet(ask_with + first["mark"])).json() == {"same": True}, path
         assert (await cabinet(ask_with + "0" * 24)).json() == first, path
     talk = (await cabinet(base)).json()
+    said = []
+    monkeypatch.setattr(routes_chats.logger, "info", lambda event, extra=None: said.append(event))
+    await cabinet(base + "?seen=" + talk["mark"])
+    assert not said  # «The same» shows nobody's words, so there is nothing to write down.
+    await cabinet(base + "?seen=0")
+    assert said == ["conversation_opened"]
     news = [(lambda: shop.came(AZAMAT, "а рифлёное?", 0), "а рифлёное?"), (lambda: shop.told(AZAMAT, "Мастер приедет завтра в 10:00.", 0), "Мастер приедет завтра")]
     for happens, words in news:  # A message is there before the bot has answered it, and so is a notice from the queue.
         await happens()
@@ -440,6 +449,18 @@ async def test_a_client_who_has_not_answered_for_long_carries_the_task(shop, cab
     listed = {one["name"]: one["task"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]}
     last = await shop.pool.fetchval("SELECT max(id) FROM chat_messages WHERE chat_id=$1", AZAMAT)
     assert listed == {"Нургуль": None, "Азамат": last}  # She wrote last, so she waits for us.
+    # An old agreed order takes him out of the list, a new calculation without an answer brings him back: nobody is lost.
+    for number, status in ((1, "confirmed"), (2, "new")):
+        await postgres.create_order(shop.pool, f"11111111-2222-4333-8444-{number:012}", AZAMAT, {"shape": "Прямая", "width_a": 3, "height": 2.6}, {}, {"total_price": 10})
+        await postgres.update_order_status(shop.pool, f"11111111-2222-4333-8444-{number:012}", status)
+    for number, there in ((2, True), (1, False)):  # The one he is silent about.
+        await postgres.upsert_conversation_state(shop.pool, AZAMAT, "idle", None, {"_rendered_order_id": f"11111111-2222-4333-8444-{number:012}"})
+        assert ("Азамат" in [one["name"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]]) == there
+    # A colleague who tries the bot is no client.
+    await postgres.create_client(shop.pool, OWNER, "Владелец", "")
+    await shop.talked(OWNER, "assistant", "Подскажите размеры.", 300)
+    await postgres.upsert_conversation_state(shop.pool, OWNER, "collecting", None, {})
+    assert not await due_followups(shop.pool)
     assert "task" not in (await cabinet("/api/chats")).json()["items"][0]
 
 

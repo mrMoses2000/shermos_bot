@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { apiGet, type ApiAuth } from "../api/client";
+import type { ApiAuth } from "../api/client";
 import { useLive } from "../api/useLive";
 import Conversation, { type Person } from "../components/Conversation";
 import Spinner from "../components/Spinner";
@@ -16,8 +16,8 @@ const opened = () => location.hash.match(/^#chats\/(\d{5,20})$/)?.[1] ?? "";
 
 export default function Chats({ initData }: { initData: ApiAuth }) {
   const { data, failed } = useLive<Found>("/api/chats", initData, 10000);
-  const [older, setOlder] = useState<Person[]>([]);
-  const [lost, setLost] = useState(false);
+  const [asked, setAsked] = useState("");
+  const older = useLive<Found>(asked ? "/api/chats?q=" + encodeURIComponent(asked) : null, initData, 10000);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(0);
   const [chat, setChat] = useState(opened);
@@ -38,17 +38,9 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
   // The list holds the newest. When there are older ones, the server looks for them.
   const wanted = data?.more ? query.trim() : "";
   useEffect(() => {
-    setOlder([]);
-    setLost(false);
-    if (wanted.length < 2) return;
-    let ignore = false;
-    const timer = setTimeout(() => {
-      apiGet<Found>("/api/chats?q=" + encodeURIComponent(wanted), initData)
-        .then((found) => { if (!ignore) setOlder(found.items); })
-        .catch(() => { if (!ignore) setLost(true); });
-    }, 300);
-    return () => { ignore = true; clearTimeout(timer); };
-  }, [wanted, initData]);
+    const timer = setTimeout(() => setAsked(wanted.length < 2 ? "" : wanted), 300);
+    return () => clearTimeout(timer);
+  }, [wanted]);
 
   /** One step back when it was opened from this list, so «Назад» on the phone never opens a closed conversation again. */
   function close() {
@@ -64,7 +56,7 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
   const words = query.toLowerCase().trim();
   const number = digits(words);
   const known = new Set(people.map((person) => person.chat_id));
-  const found = [...people, ...older.filter((person) => !known.has(person.chat_id))].filter((person) => !words
+  const found = [...people, ...(older.data?.items ?? []).filter((person) => !known.has(person.chat_id))].filter((person) => !words
     || [person.name, person.phone, person.address, person.order, person.last_words].some((value) => value.toLowerCase().includes(words))
     || (number.length > 2 && digits(person.phone).includes(number)));
   const visible = found.filter(filters[filter][1]);
@@ -75,7 +67,7 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
         <h1 className="section-title">Переписки</h1>
         <p className="section-subtitle">Все, кто писал боту в WhatsApp, и с замером, и без. Новые сверху.</p>
       </div>
-      {(failed || lost) && <p role="alert" className="error-banner">Не удалось загрузить переписки. Проверьте интернет, список обновится сам.</p>}
+      {(failed || older.failed) && <p role="alert" className="error-banner">Не удалось загрузить переписки. Проверьте интернет, список обновится сам.</p>}
       {people.length > 0 && (
         <>
           <input className="form-input" type="search" aria-label="Поиск переписки" placeholder="Имя, телефон, адрес или изделие"
@@ -103,7 +95,7 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
         </div>
       )}
       {data?.more && !words && <p className="section-subtitle">Показаны последние {people.length}. Более старые найдёт поиск по имени, номеру или адресу.</p>}
-      {!failed && !lost && visible.length === 0 && (
+      {!failed && !older.failed && visible.length === 0 && (
         <div className="empty-state"><p>{people.length ? "Таких переписок нет. Проверьте имя, номер или фильтр." : "Переписок пока нет. Первая появится, когда клиент напишет боту."}</p></div>
       )}
       {chat && <Conversation key={chat} base={"/api/chats/" + chat} initData={initData} onClose={close} />}

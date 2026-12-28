@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiGet, apiPatch, apiPost, type ApiAuth } from "../api/client";
+import { isMaster } from "../auth";
 import { ZONE } from "../format";
 import type { Measurement } from "./MeasurementCalendar";
 
@@ -28,7 +29,8 @@ export function useVisits(initData: ApiAuth) {
         setFailed(false);
       })
       .catch(() => { if (!ignore) { setFailed(true); setItems((old) => old ?? []); } });
-    apiGet<{ items?: unknown }>("/api/measurements/followups", initData)
+    // The owner has these clients in the list of those without a visit, a master only here.
+    if (isMaster()) apiGet<{ items?: unknown }>("/api/measurements/followups", initData)
       .then((data) => { if (!ignore) setTasks(list<Followup>(data.items)); })
       .catch(() => { /* The old list stays, the next request comes in half a minute. */ });
     const timer = window.setTimeout(() => setRefresh((n) => n + 1), 30000);

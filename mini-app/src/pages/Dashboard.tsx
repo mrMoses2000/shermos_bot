@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { apiGet, type ApiAuth } from "../api/client";
-import Followups from "../components/Followups";
 import MeasurementAlerts from "../components/MeasurementAlerts";
 import { isActive, VisitCard, type Measurement } from "../components/MeasurementCalendar";
 import Notice from "../components/Notice";
 import { useChat } from "../components/ChatHost";
 import OrderList, { isOpen } from "../components/OrderList";
 import Spinner from "../components/Spinner";
-import Undecided, { useUndecided } from "../components/Undecided";
+import Undecided, { need, useUndecided } from "../components/Undecided";
 import { useOrders } from "../components/useOrders";
 import { useVisits } from "../components/useVisits";
 import { amount, clock, dayInText, dayLabel, plural } from "../format";
@@ -42,15 +41,18 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const next = upcoming[0];
   const calm = upcoming.filter((visit) => !needsDecision(visit)).slice(0, 4);
   const count = waiting.length;
-  // One client stands on the page once. Those who are silent come first among the clients without a visit.
-  const silent = undecided.people.filter((person) => person.task != null);
-  const contacts = [...silent, ...undecided.people.filter((person) => person.task == null)].slice(0, 5);
-  const listed = new Set(undecided.people.map((person) => person.chat_id));
-  const tasks = undecided.loaded || undecided.failed ? (visits.tasks ?? []).filter((task) => !listed.has(task.chat_id)) : [];
+  const waits = undecided.people.filter((person) => need(person) === "answer").length;
+  const silent = undecided.people.filter((person) => need(person) === "word").length;
+  const contacts = undecided.people.slice(0, Math.min(Math.max(waits + silent, 5), 10));
+  const todo = [
+    waits && `${waits} ${plural(waits, "клиент ждёт", "клиента ждут", "клиентов ждут")} ответа`,
+    silent && `${silent} ${plural(silent, "клиенту", "клиентам", "клиентам")} пора написать`,
+  ].filter(Boolean).join(", ");
   const latest = orders.orders.filter(isOpen).slice(0, 3);
   const heading = visits.failed ? "Обзор"
     : count ? `${count} ${plural(count, "дело ждёт", "дела ждут", "дел ждут")} вашего решения`
-      : "Срочных дел нет";
+      : waits ? `${waits} ${plural(waits, "клиент ждёт", "клиента ждут", "клиентов ждут")} ответа`
+        : "Срочных дел нет";
 
   return (
     <div className="page-stack is-wide">
@@ -58,8 +60,8 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
         <div>
           <h1 className="section-title">{heading}</h1>
           <p className="section-subtitle">
-            {next ? `Ближайший замер ${dayInText(next.scheduled_time, zone)}, ${clock(next.scheduled_time, zone)}.` : "Назначенных замеров нет."}
-            {silent.length > 0 && ` Без замера: ${silent.length} ${plural(silent.length, "клиенту", "клиентам", "клиентам")} пора написать, ${silent.length === 1 ? "он" : "они"} внизу.`}
+            {next ? `Ближайший замер ${dayInText(next.scheduled_time, zone)}, ${clock(next.scheduled_time, zone)}.` : visits.failed ? "" : "Назначенных замеров нет."}
+            {todo && ` Без замера: ${todo}. Список внизу.`}
           </p>
         </div>
         <a href="#gallery/add" className="btn btn-secondary">Загрузить фото работы</a>
@@ -94,7 +96,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
               </li>
             ))}
           </ol>
-        ) : <p className="note">Подтверждённых замеров впереди нет.</p>}
+        ) : !visits.failed && <p className="note">Подтверждённых замеров впереди нет.</p>}
       </section>
 
       <section className="block">
@@ -111,12 +113,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
           {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты без замера.</p>}
           <Notice text={undecided.message} onClose={() => undecided.setMessage("")} />
           {contacts.length > 0 && <Undecided people={contacts} zone={undecided.zone} busy={undecided.busy} onClose={undecided.close} />}
-        </section>
-      )}
-      {tasks.length > 0 && (
-        <section className="block">
-          <h2>Напишите клиентам</h2>
-          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} owner />
+          {waits + silent > contacts.length && <p className="note">Показаны первые {contacts.length}, остальные по ссылке «Все контакты».</p>}
         </section>
       )}
 

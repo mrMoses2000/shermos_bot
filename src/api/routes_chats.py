@@ -57,9 +57,10 @@ def _new(answer: dict, seen: str) -> dict:
 @router.get("/api/chats", dependencies=[Depends(_owner)])
 async def list_chats(q: str = Query("", max_length=80), undecided: bool = False, seen: str = Query("", max_length=40), pool=Depends(get_pool)):
     """The newest ones. The page asks again and again, so older ones come only when he looks for them with ``q``."""
-    found = await store.people(pool, NEWEST + 1, q, undecided)
-    if undecided:  # Those who have not answered for long: ``task`` is the message that waits for an answer.
-        due = {one["chat_id"]: one["last_id"] for one in await due_followups(pool)}
+    # Those who have not answered for long: ``task`` is the message that waits for an answer.
+    due = {one["chat_id"]: one["last_id"] for one in await due_followups(pool, 5000)} if undecided else {}
+    found = await store.people(pool, NEWEST + 1, q, undecided, due)
+    if undecided:
         found = [{**one, "task": due.get(one["chat_id"])} for one in found]
     return _new({"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}, seen)
 
@@ -70,10 +71,11 @@ def _add(path: str, whose) -> None:
     @router.get(path)
     async def conversation(request: Request, seen: str = Query("", max_length=40), chat_id: int = Depends(whose), pool=Depends(get_pool)):
         person = await _person(pool, chat_id)
-        if not seen:
+        answer = _new({"person": person, "messages": await store.timeline(pool, chat_id), "timezone": settings.timezone}, seen)
+        if "mark" in answer:  # Who has read what. «The same» holds no words of the client.
             user = getattr(request.state, "user", None) or {}
             logger.info("conversation_opened", extra={"by_end": str(user.get("phone") or "admin")[-4:], "client_end": str(chat_id)[-4:]})
-        return _new({"person": person, "messages": await store.timeline(pool, chat_id), "timezone": settings.timezone}, seen)
+        return answer
 
     @router.get(path + "/file")
     async def document(chat_id: int = Depends(whose), pool=Depends(get_pool)):
