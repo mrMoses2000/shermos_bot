@@ -1244,6 +1244,7 @@ async def create_material_with_codegen(
     """
     from src.config import settings
     from src.engine.pricing_cache import material_prices
+    price_modifier = 1.0 if price_modifier is None else price_modifier  # Old field: the cabinet sends prices instead.
     direct = bool(settings.waha_url and kind in {"frame", "glass"} and color and len(color) == 4)
     canonical_key = canonicalize_material_key(kind, name)
     async with pool.acquire() as conn:
