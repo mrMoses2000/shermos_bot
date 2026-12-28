@@ -215,9 +215,9 @@ class Seen(BaseModel):
     def _unknown(cls, value, info):
         if value in ("unknown", "", None):
             return False if info.field_name in ("corner_entry", "on_bath", "drawing") else None
-        # One word that is not in the list must not cost the whole picture.
-        if value not in {"glass": _GLASS, "metal": _METAL, "opening": _OPENINGS}.get(info.field_name, (value,)):
-            return None
+        # One word that is not in the list must not cost the whole picture. Neither must two words in a list.
+        if words := {"glass": _GLASS, "metal": _METAL, "opening": _OPENINGS}.get(info.field_name):
+            return value if isinstance(value, str) and value in words else None
         if info.field_name == "handle" and isinstance(value, bool):
             return "yes" if value else "no"
         return value

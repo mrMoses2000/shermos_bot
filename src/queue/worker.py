@@ -13,6 +13,8 @@ from typing import Any
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
+
 from src.bot.keyboards import gallery_offer_keyboard, manager_measurement_keyboard, open_mini_app_keyboard, rate_render_keyboard
 from pathlib import Path
 from src.bot.transcribe import TranscriptionError, extract_voice_file_id, transcribe_voice
@@ -954,14 +956,11 @@ async def process_client_job(
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except ValueError as exc:
         logger.info("client_job_validation_failed", extra={"update_id": job.update_id, "error": str(exc)})
-        await send_and_record(
-            pg_pool,
-            sender,
-            "",
-            job.chat_id,
-            str(exc),
-        )
-        await _remember(pg_pool, job, str(exc))
+        # Our own questions are Russian. The words of a library are not for the client.
+        question = str(exc) if re.search("[а-яё]", str(exc), re.I) and not isinstance(exc, ValidationError) else (
+            "Простите, не всё понял. Напишите, пожалуйста, ещё раз другими словами.")
+        await send_and_record(pg_pool, sender, "", job.chat_id, question)
+        await _remember(pg_pool, job, question)
         await _refresh_memory_best_effort(pg_pool, job.chat_id)
         await postgres.mark_update_status(pg_pool, job.update_id, "completed")
     except OutOfQuota as limit:

@@ -1,5 +1,6 @@
 """What the owner changes in the price list reaches the talk with a client at once. Real database, no renderer and no model."""
 import json
+import re
 
 import pytest
 
@@ -224,3 +225,169 @@ async def test_door_of_the_named_kind_replaces_what_was_said_about_the_old_door(
     assert shop.sent[-1] == "На какой створке поставить ручку?", "sliding leaves have a handle of their own"
     assert (known["kind"], known["partition_type"]) == ("product_slide", "sliding_2")
     assert not known.get("door_width") and not known.get("door_section")
+
+
+SHOWER = {"place": "bathroom", "system": "frameless", "shape": "Прямая", "partition_type": "sliding_2", "width_a": 1.5, "height": 2,
+          "rows": 1, "cols": 2, "handle_sections": None, "add_handle": False}
+
+
+async def add_service(shop, key="service_dem", name="Демонтаж старой"):  # noqa: F811
+    await shop.pool.execute("""INSERT INTO prices(id,name,category,amount,currency,metadata)
+                               VALUES($1,$2,'service',40,'USD','{"unit":"piece","mode":"ask"}')""", key, name)
+
+
+@pytest.mark.parametrize("written, count", [({"service_dem": "2"}, 2), ({"service_dem": True}, 1), (["service_dem"], 1), ("Демонтаж старой", 1),
+                                            ([{"id": "service_dem", "count": 2}], 2), ({"service_dem": 0}, None)])
+async def test_services_are_the_same_in_the_talk_and_in_the_order(price_list, written, count):
+    shop = price_list  # noqa: F811
+    await add_service(shop)
+    await shop.ask("посчитайте с демонтажом", change={"services": written})
+    order = (await shop.orders())[0]
+    assert (order["details_json"].get("services") or {}).get("service_dem") == count
+    assert "выбрал другое" not in await visit(shop) and shop.sent[-1].startswith("Записал вас на"), shop.sent[-1]
+
+
+async def test_service_refused_after_the_drawing_is_told_to_the_master(price_list):
+    shop = price_list  # noqa: F811
+    await add_service(shop)
+    await shop.ask("посчитайте с демонтажом", change={"services": {"service_dem": 1}})
+    assert "клиент выбрал другое: без услуги «Демонтаж старой»" in await visit(shop, services={"service_dem": 0})
+
+
+@pytest.mark.parametrize("agreed", ["visit", "confirmed"])
+async def test_another_opening_after_an_agreed_kind_is_gone(price_list, agreed):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await shop.ask("давайте лофт премиум", change={"kind": "product_loft"})
+    if agreed == "visit":
+        await visit(shop)
+    else:
+        await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    await switch_off(shop, "product_loft")
+    await shop.ask("давайте тогда на 2 створки", change={"partition_type": "sliding_2", "handle_sections": [2]})
+    assert "Изделие «Лофт премиум» снято с продажи" in shop.chat.model.await_args.args[0]
+    assert "не делаем" not in shop.sent[-1], shop.sent[-1]
+    assert (await shop.orders())[-1]["price"]["details"]["product"]["id"] == "base_sliding2_standard"
+
+
+@pytest.mark.parametrize("words", ["Лофт доводчик", "лофт с доводчиком, 3 створки", "product_soft: Лофт с доводчиком", "kind=product_soft"])
+async def test_unknown_words_do_not_forget_the_chosen_kind(price_list, words):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_soft", "Лофт с доводчиком", {"group": "framed", "opening": "sliding"}, 300)
+    await shop.ask("лофт с доводчиком, 3 створки", reply="Стекло?", state_patch={
+        "mode": "collecting", "step": "materials", "collected_params": {**DESIGN, "kind": "product_soft"}})
+    await shop.ask("прозрачное", change={"kind": words})
+    assert (await shop.orders())[0]["price"]["details"]["product"]["id"] == "product_soft"
+
+
+@pytest.mark.parametrize("told, kind", [({"partition_type": "sliding_3", "place": "room", "object_type": "Спальня"}, "product_soft"),
+                                        ({"partition_type": "swing"}, None), ({"place": "bathroom"}, None)])
+async def test_one_more_of_the_same_kind(price_list, told, kind):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_soft", "Лофт с доводчиком", {"group": "framed", "opening": "sliding"}, 300)
+    await shop.ask("лофт с доводчиком", change={"kind": "product_soft"})
+    await shop.ask("нужна ещё одна", reply="Какие размеры?", another_partition=True, state_patch={
+        "mode": "collecting", "step": "dims", "collected_params": {"kind": "product_soft", **told}})
+    now = await state(shop)
+    assert now.get("kind") == kind and now["_another"] and now.get("place", "room") == told.get("place", "room")
+
+
+async def test_shower_kind_with_the_old_place_repeated_is_a_second_order(price_list):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_sh", "Душ люкс", {"group": "shower", "opening": "sliding"}, 220)
+    await shop.ask("посчитайте", change={})
+    before = (await shop.orders())[0]["price"]
+    await shop.ask("а ещё нужен душ люкс 1,5 на 2", reply="Посчитать?", state_patch={
+        "mode": "collecting", "collected_params": {"kind": "product_sh", "place": "room", "width_a": 1.5, "height": 2}})
+    await shop.ask("да", change={**SHOWER, "kind": "product_sh"})
+    orders = await shop.orders()
+    assert [row["price"]["total_price"] for row in orders] == [before["total_price"], 660] and not orders[0]["versions"]
+
+
+async def test_shower_drawn_without_a_place_in_the_talk_stays_one_order(price_list):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_sh", "Душ люкс", {"group": "shower", "opening": "sliding"}, 220)
+    await shop.ask("душ", render_partition={**DESIGN, **SHOWER}, state_patch={"mode": "rendering"})
+    await shop.ask("давайте душ люкс", render_partition={**DESIGN, **SHOWER, "kind": "product_sh"},
+                   state_patch={"mode": "rendering", "collected_params": {"kind": "product_sh"}})
+    assert len(await shop.orders()) == 1
+
+
+@pytest.mark.parametrize("words, opening", [("Раздвижная, 3 створки", "sliding_3"), ("Распашная дверь", "swing")])
+async def test_name_of_a_partition_does_not_move_a_shower_into_a_room(price_list, words, opening):
+    shop = price_list  # noqa: F811
+    await shop.ask("душ в нишу", change=SHOWER)
+    await shop.ask(words, change={**SHOWER, "partition_type": opening, "kind": words})
+    orders = await shop.orders()
+    assert len(orders) == 1 and orders[0]["details_json"]["place"] == "bathroom" and orders[0]["details_json"]["partition_type"] == opening
+
+
+@pytest.mark.parametrize("gone", ["service", "kind", "glass", "matting"])
+async def test_agreed_order_is_left_alone_when_a_part_of_it_is_off_sale(price_list, gone):
+    shop = price_list  # noqa: F811
+    await add_service(shop)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    choice = {"service": {"services": {"service_dem": 1}, "kind": "base_sliding3_standard"}, "kind": {"kind": "product_loft"},
+              "glass": {"glass_type": "2", "kind": "product_loft"}, "matting": {"matting": "matting_solid", "kind": "product_loft"}}[gone]
+    await shop.ask("посчитайте", change=choice)
+    await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    before, sent = (await shop.orders())[0], len(shop.sent)
+    if gone == "glass":
+        await postgres.set_material_active(shop.pool, "glass_2", False)
+    else:
+        await switch_off(shop, {"service": "service_dem", "kind": "product_loft", "matting": "addon_matting_solid"}[gone])
+    await shop.ask("спасибо", reply="Пожалуйста", change=choice)
+    assert shop.sent[sent:] == ["Пожалуйста"] and "в сумму она не входит" not in shop.chat.model.await_args.args[0]
+    after = (await shop.orders())[0]
+    assert (after["status"], after["price"], after["versions"]) == ("confirmed", before["price"], before["versions"])
+
+
+async def test_service_off_sale_is_no_refusal_of_the_client(price_list):
+    shop = price_list  # noqa: F811
+    await add_service(shop)
+    await shop.ask("душ с демонтажом", change={**SHOWER, "services": {"service_dem": 1}})
+    await switch_off(shop, "service_dem")
+    assert "выбрал другое" not in await visit(shop)
+
+
+async def test_new_equal_kind_brings_no_question_into_a_finished_order(price_list):
+    shop = price_list  # noqa: F811
+    await shop.ask("посчитайте", change={})
+    await add_kind(shop.pool, "product_new", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 210)
+    sent = len(shop.sent)
+    await shop.ask("спасибо", reply="Пожалуйста", change={})
+    assert shop.sent[sent:] == ["Пожалуйста"]
+    await shop.ask("сделайте серое", change={"glass_type": "2"})
+    order = (await shop.orders())[0]
+    assert order["price"]["details"]["base_rate_per_sqm"] == 160 and order["details_json"]["glass_type"] == "2"
+
+
+async def test_kind_that_only_the_master_counts_gives_way_to_a_drawing(price_list):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_fold", "Гармошка", {"group": "framed", "opening": "other"}, 400)
+    await shop.ask("раздвижную", change={})
+    await shop.ask("а гармошку делаете?", reply="Делаем. Передать мастеру?", state_patch={
+        "mode": "collecting", "collected_params": {"kind": "product_fold"}})
+    await shop.ask("посчитайте гармошку", change={"kind": "product_fold"})
+    assert "считает сам мастер" in shop.sent[-1]
+    await shop.ask("нет, оставим раздвижную, стекло серое", change={"glass_type": "2"})
+    assert (await shop.orders())[0]["details_json"]["glass_type"] == "2" and "kind" not in await state(shop)
+
+
+async def test_closer_kind_counts_in_the_talk_as_in_the_cabinet(price_list):
+    shop = price_list  # noqa: F811
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_corner", "Угловой на 3", {"group": "framed", "opening": "sliding_3", "form": "corner"}, 200)
+    await shop.ask("обычную, 3 створки", change={"kind": "base_sliding3_standard"})
+    corner = {"shape": "Г-образная", "width_b": 1, "shape_side": "left", "rows_front": 1, "cols_front": 3, "rows_side": 1, "cols_side": 1,
+              "handle_wall": "front", "handle_sections": [3], "rows": None, "cols": None}
+    await shop.ask("а если угловая, сбоку 1 м?", change={"kind": "base_sliding3_standard", **corner})
+    assert (await shop.orders())[-1]["price"]["details"]["product"]["id"] == "product_corner", shop.sent[-1]
+
+
+async def test_client_never_reads_the_words_of_a_library(price_list):
+    shop = price_list  # noqa: F811
+    await shop.ask("посчитайте", change={"complex_pattern": None, "handle_style": None})
+    assert len(await shop.orders()) == 1, "null means: not told"
+    await shop.ask("а потолок 2,7", change={"glass_type": "2", "handle_sections": "слева", "ceiling_gap_mm": 0, "door_section": "вторая"})
+    assert not re.search("validation|error|input", shop.sent[-1], re.I), shop.sent[-1]

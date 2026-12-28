@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -324,12 +325,14 @@ class PricingCache:
     def named_row(self, value, params: dict) -> str | None:
         """Id of a kind or a service by its id or its name. The model also repeats our own notes: «id («name»)»."""
         rows = {key: row for key, row in self._prices.items() if row["category"] == "service" or kinds.look_of(row)}
-        for text in (str(value).strip(), str(value).partition(" (")[0].strip()):
-            if text in rows:
-                return text
+        value = str(value).strip().removeprefix("kind=")
+        if (key := re.split(r"[\s:(«]", value, maxsplit=1)[0]) in rows:
+            return key
+        for text in (value, value.partition(" (")[0].strip()):
             name = text.strip("«»\"").casefold().replace("ё", "е")
             same = [key for key, row in rows.items() if row["name"].casefold().replace("ё", "е") == name]
-            if len(same) > 1:  # «Без двери» may be both a partition and a shower.
+            # «Без двери» may be both a partition and a shower, and «Раздвижная, 3 створки» in a talk about a shower is no partition.
+            if len(same) > 1 or same and same[0] in kinds.STANDARD:
                 same = [key for key in same if (kinds.look_of(rows[key]) or {}).get("group") == kinds.group_of(params)]
             if len(same) == 1:
                 return same[0]

@@ -88,21 +88,25 @@ async def is_current(pool, context: str) -> bool:
 async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict | None, str]:
     context = await _catalog_text(pool)
     params = ensure_json_object((state or {}).get("collected_params"))
+    unavailable = pricing_cache.unavailable_fields(params)
+    gone_kind = "" if "kind" not in unavailable else (
+        f"Изделие {pricing_cache.price_name(params['kind'])} снято с продажи. Заказанное остаётся в силе. Если клиент хочет другое, "
+        "предложи вид из списка и передай его kind или kind=null.")
     # An accepted visit must stay editable even if the original product is discontinued.
     if params.get("_measurement_id"):
-        return state, context
-    unavailable = pricing_cache.unavailable_fields(params)
+        return state, "\n\n".join(filter(None, (context, gone_kind)))
     rid = params.get("_rendered_order_id")
-    notes = []
-    if lost := pricing_cache.lost_services(params):
+    order = await postgres.get_order(pool, rid) if rid else None
+    agreed = bool(order) and order["chat_id"] == chat_id and order["status"] == "confirmed"
+    notes = [gone_kind] if agreed and gone_kind else []
+    if not agreed and (lost := pricing_cache.lost_services(params)):
         params["services"] = {key: count for key, count in params["services"].items() if key not in lost}
         state = await postgres.upsert_conversation_state(pool, chat_id, state.get("mode") or "collecting", state.get("step"), params)
         names = [pricing_cache.price_name(key) for key in lost]
         notes.append("Услуги " + ", ".join(names) + " больше нет в прайсе. Скажи клиенту, что в сумму она не входит.")
     if rid:
-        order = await postgres.get_order(pool, rid)
         if order and order["chat_id"] == chat_id and order["status"] in ("new", "confirmed"):
-            if current_quote(order) and (not unavailable or order["status"] == "confirmed"):
+            if current_quote(order) and (not unavailable or agreed):
                 total = price_label(order["price"])
                 return state, "\n\n".join((context, "\n".join(
                     (f"Сумма ранее выданного расчёта по курсу на дату выдачи — {total}.", *notes))))

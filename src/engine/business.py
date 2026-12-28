@@ -181,7 +181,8 @@ def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | No
         had = details.get("services") or {}
         found += [f"услуга «{service_name({'name': prices[key]['name'], 'count': count})}»"
                   for key, count in wanted["services"].items() if key in prices and count != had.get(key)]
-        found += [f"без услуги «{prices[key]['name']}»" for key in had if key in prices and key not in wanted["services"]]
+        found += [f"без услуги «{prices[key]['name']}»" for key in had
+                  if key in prices and prices[key].get("is_active", True) and key not in wanted["services"]]
     for key, label in (("width_a", "ширина"), ("width_b", "боковая стена"), ("width_c", "вторая боковая стена"),
                        ("height", "высота")):
         try:

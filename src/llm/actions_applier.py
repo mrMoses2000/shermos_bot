@@ -33,6 +33,7 @@ from src.models import (
     StatePatch,
     UpdateClientProfileAction,
     UpdateMeasurementAction,
+    counted,
 )
 from src.utils.json_tools import ensure_json_object
 from src.utils.query_parser import DOOR_AT, normalize_render_params
@@ -246,23 +247,34 @@ def _own_name(params: dict) -> str | None:
 
 def _name_choices(known: dict, told: dict) -> None:
     """The model may write a name instead of a code. The names of the live price list count."""
-    if known.get("kind") and (row := pricing_cache.named_row(known["kind"], told)):
-        known["kind"] = row
-    if asked := known.get("services"):
-        asked = asked if isinstance(asked, dict) else dict.fromkeys(asked if isinstance(asked, list) else [asked], 1)
-        known["services"] = {pricing_cache.named_row(key, told) or key: count for key, count in asked.items()}
+    if known.get("kind"):
+        known["kind"] = pricing_cache.named_row(known["kind"], told)
+        if not known["kind"]:  # Unknown words are no reason to forget what the client has chosen.
+            known.pop("kind")
+    if known.get("services"):
+        asked = {pricing_cache.named_row(key, told) or key: count for key, count in counted(known["services"]).items()}
+        known["services"] = {key: count for key, count in asked.items() if key.startswith("service_")}
     for field, kind in (("glass_type", "glass"), ("frame_color", "frame")):
         if known.get(field) not in (None, "") and (code := pricing_cache.resolve(kind, known[field])):
             known[field] = code
 
 
 def _place_of_kind(collected: dict, patch: dict, action: dict) -> None:
-    """A shower from the price list named in a talk about a room is another place, even when the model does not say so."""
-    kind = patch.get("kind") or action.get("kind")
+    """A shower from the price list named in a talk about a room is another place, even when the model repeats the old one."""
+    kind, before = patch.get("kind") or action.get("kind"), collected.get("place") or "room"
     look = pricing_cache.kind_look(kind)
-    if look and kind != collected.get("kind") and not patch.get("place") and (
-            (look["group"] == "shower") != (collected.get("place") == "bathroom")):
-        patch["place"] = action.get("place") or ("bathroom" if look["group"] == "shower" else "room")
+    if look and kind != collected.get("kind") and patch.get("place") in (None, "", before) and (
+            (look["group"] == "shower") != (before == "bathroom")):
+        patch["place"] = "bathroom" if look["group"] == "shower" else "room"
+
+
+def _same_kind_again(before: dict, patch: dict, fresh: dict, action: dict) -> None:
+    """«Ещё один такой же лофт»: the kind stays, unless what is said about the new partition speaks against it."""
+    kind, told = patch.get("kind"), {**fresh, **action}
+    if kind and kind == before.get("kind") and not told.get("kind") and (look := pricing_cache.kind_look(kind)):
+        plain = normalize_render_params(told)
+        if all(plain.get(key) == value for key, value in kinds.adapt(plain, look).items() if told.get(key)):
+            fresh["kind"] = kind
 
 
 def _settle_kind(collected: dict, patch: dict, action: dict) -> None:
@@ -270,23 +282,54 @@ def _settle_kind(collected: dict, patch: dict, action: dict) -> None:
     told = {**collected, **patch, **action}
     if not (kind := told.get("kind")):
         return
-    if pricing_cache.is_gone(kind):
+    look, plain, before = pricing_cache.kind_look(kind), normalize_render_params(told), normalize_render_params(collected)
+    if pricing_cache.is_gone(kind) and (kind in (patch.get("kind"), action.get("kind"))
+                                        or plain.get("partition_type") == before.get("partition_type")):
         return  # The client hears it, see `not_on_sale`. Another product at another price is no answer.
-    look, plain = pricing_cache.kind_look(kind), normalize_render_params(told)
     if look and kind != collected.get("kind"):
         brought = {key: value for key, value in kinds.adapt(plain, look).items() if plain.get(key) != value}
         for known in (patch, action):
             if known:
                 known.update(brought, kind=kind)
         return
-    if look and look["opening"] == "other":  # Only the master counts it, until the client chooses something else.
-        before = normalize_render_params(collected)
-        fits = all(before.get(key) == plain.get(key) for key in ("partition_type", "place", "system"))
+    if look and look["opening"] == "other":  # Only the master counts it, until the client chooses something that can be drawn.
+        fits = all(before.get(key) == plain.get(key) for key in ("partition_type", "place", "system")) and not (
+            action.get("partition_type") and not action.get("kind") and not patch.get("kind"))
+    elif kind in kinds.STANDARD:  # A closer kind of the owner wins over a general row, as in the cabinet.
+        fits = kind in {row["id"] for row in pricing_cache.product_rows({**plain, "kind": None})}
     else:
         fits = look and kinds.closeness(look, plain) is not None
     if not fits:
         for known in (collected, patch, action):
             known.pop("kind", None)
+
+
+def _changes(order: dict, wanted: dict) -> list[str] | None:
+    """Fields in which the wish differs from the drawn order. None: it is not a complete partition."""
+    try:
+        now = normalize_render_params(RenderPartitionAction(**wanted).model_dump(exclude_none=True))
+    except Exception:
+        return None
+    old, changed = order.get("details_json", {}), []
+    for key, field in RenderPartitionAction.model_fields.items():
+        # Fields added later are absent from older orders.
+        new_value, old_value = (field.default if value is None else value for value in (now.get(key), old.get(key)))
+        if key == "kind" and (new_value or old_value):  # The same row, whether the client has named it or the form has told it.
+            new_value = new_value or (pricing_cache.product_row(now) or {}).get("id")
+            old_value = pricing_cache.sold_row(old, order.get("price") or {})
+        if new_value != old_value and str(new_value) != str(old_value):
+            changed.append(key)
+    return changed
+
+
+def _keep_the_row(order: dict | None, wanted: dict) -> None:
+    """A kind that the owner has added after the calculation is no reason to ask the client which one he takes."""
+    if not order or wanted.get("kind"):
+        return
+    sold = pricing_cache.sold_row(order["details_json"], order.get("price") or {})
+    rows = {row["id"] for row in pricing_cache.product_rows(normalize_render_params(wanted))}
+    if len(rows) > 1 and sold in rows:
+        wanted["kind"] = sold
 
 
 async def _shapes_without_door(pg_pool, order_id: str | None) -> set[str]:
@@ -324,7 +367,12 @@ async def apply_actions(
     if live:
         for known in (patch_collected, design):
             _name_choices(known, {**current_collected, **patch_collected, **design})
+        rid = current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id")
+        if rid and not current_collected.get("place") and (order := await postgres.get_order(pg_pool, rid)):
+            if (place := product(order["details_json"])[0]) != "room":  # The model has named it only for the drawing.
+                current_collected["place"] = place
         _place_of_kind(current_collected, patch_collected, design)
+    said_before = dict(patch_collected)
     another, previous = bool(actions.actions.get("cancel_order")), current_collected
     only_second = gives_up_second(current_collected, actions.actions)
     if another:
@@ -345,6 +393,8 @@ async def apply_actions(
         # The mark stays until the next calculation, which must not touch the first order.
         if current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id"):
             current_collected["_another"] = True
+    if live and another:
+        _same_kind_again(previous, said_before, patch_collected, design)
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
     if said and any(known.get("no_door") or known.get("partition_type") == "fixed"
@@ -443,33 +493,23 @@ async def apply_actions(
                 if not raw.get("glass_type") or not raw.get("frame_color"):
                     raise ValueError("Какое взять стекло и какого цвета профиль?")
                 await pricing_cache.reload(pg_pool)
-                if lost := pricing_cache.lost_services(normalized):
-                    normalized["services"] = {key: count for key, count in normalized["services"].items() if key not in lost}
-                    result["services_left_out"] = True
+                second = bool(current_collected.get("_another"))
+                _keep_the_row(None if second else existing_order, normalized)
                 normalized = pricing_cache.settle(normalized)
-                pricing_cache.require_quotable(normalized)
-                materials = pricing_cache.material_snapshot(normalized)
+                # What the master has agreed on stays, also when a part of it is off sale by now.
+                agreed = (existing_order and not second and existing_order["status"] == "confirmed"
+                          and missing in ([], ["no_door"]) and _changes(existing_order, normalized) == [])
+                if not agreed:
+                    if lost := pricing_cache.lost_services(normalized):
+                        normalized["services"] = {key: count for key, count in normalized["services"].items() if key not in lost}
+                        result["services_left_out"] = True
+                    pricing_cache.require_quotable(normalized)
+                    materials = pricing_cache.material_snapshot(normalized)
 
-            is_reusable = False
-            changed_keys: list[str] = []
+            changed_keys = None
             if existing_order and missing in ([], ["no_door"]):  # A drawn order that stays as it is needs no question.
-                try:
-                    params = RenderPartitionAction(**normalized)
-                    normalized_current = normalize_render_params(params.model_dump(exclude_none=True))
-                    old_details = existing_order.get("details_json", {})
-                    is_reusable = True
-                    for key, field in RenderPartitionAction.model_fields.items():
-                        # Fields added later are absent from older orders.
-                        curr_val, old_val = (field.default if value is None else value for value in (
-                            normalized_current.get(key), old_details.get(key)))
-                        if key == "kind" and (curr_val or old_val):  # The same row, whether the client has named it or the form has told it.
-                            curr_val = (pricing_cache.product_row(normalized_current) or {}).get("id")
-                            old_val = pricing_cache.sold_row(old_details, existing_order.get("price") or {})
-                        if curr_val != old_val and str(curr_val) != str(old_val):
-                            is_reusable = False
-                            changed_keys.append(key)
-                except Exception:
-                    is_reusable = False
+                changed_keys = _changes(existing_order, normalized)
+            is_reusable = changed_keys == []
 
             # Telemetry: when Gemini drives a re-render, log which geometry
             # fields actually changed vs the previous order. Lets us spot

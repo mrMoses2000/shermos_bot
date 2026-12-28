@@ -5,7 +5,7 @@ All Pydantic models for the system.
 from datetime import UTC, datetime
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class Job(BaseModel):
@@ -27,6 +27,19 @@ class Job(BaseModel):
     received_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     bot_type: str = "client"
     bridge_role: Optional[str] = None
+
+
+def counted(services) -> dict[str, int]:
+    """The model writes one service as a name, several as a list, as objects, or with a number of pieces. 0 means: not wanted."""
+    if isinstance(services, str) or isinstance(services, dict) and "id" in services:
+        services = [services]
+    if isinstance(services, (list, tuple)):
+        services = dict((str(item.get("id")), item.get("count", 1)) if isinstance(item, dict) else (item, 1)
+                        for item in services if isinstance(item, (str, dict)))
+    if not isinstance(services, dict):
+        return {}
+    counts = {str(key): str(int(count) if isinstance(count, bool) else count) for key, count in services.items()}
+    return {key: min(100, int(count)) for key, count in counts.items() if count.isdecimal() and int(count) > 0}
 
 
 class RenderPartitionAction(BaseModel):
@@ -78,19 +91,19 @@ class RenderPartitionAction(BaseModel):
     mullion_positions: Optional[dict] = None
     services: Optional[dict[str, int]] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_is_not_told(cls, data):
+        """The model writes null for what it leaves open, also where a number is needed."""
+        if not isinstance(data, dict):
+            return data
+        return {key: value for key, value in data.items()
+                if value is not None or key not in cls.model_fields or cls.model_fields[key].default is None or cls.model_fields[key].is_required()}
+
     @field_validator("services", mode="before")
     @classmethod
     def _asked_services(cls, value):
-        """The model writes one service as a name, several as a list, or with a number of pieces."""
-        if isinstance(value, str):
-            value = [value]
-        if isinstance(value, (list, tuple)):
-            value = {str(item): 1 for item in value}
-        if not isinstance(value, dict):
-            return None
-        counts = {str(key): min(100, int(count)) for key, count in value.items()
-                  if str(count).isdigit() and int(count) > 0 and str(key).startswith("service_")}
-        return counts or None
+        return {key: count for key, count in counted(value).items() if key.startswith("service_")} or None
 
 
 class ScheduleMeasurementAction(BaseModel):

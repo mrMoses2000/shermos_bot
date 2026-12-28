@@ -333,3 +333,5 @@ def test_every_word_that_the_question_offers_is_accepted():
             seen = look.parse(json.dumps({"subject": "partition", "place": "room", "shape": "straight", "frame": "framed", field: word}))
             assert getattr(seen, field) == word and look.describe(seen), word
     assert look.parse('{"subject": "partition", "opening": "sliding_9", "glass": "?"}').opening is None
+    seen = look.parse('{"subject": "partition", "place": "room", "glass": ["clear", "gray"]}')
+    assert seen.place == "room" and seen.glass is None, "two glasses in one picture"
