@@ -240,7 +240,7 @@ describe("Dashboard", () => {
       ["Замеры ждут решения", "Ближайшие замеры", "Текущие заказы", "Пока без замера", "Напишите клиентам", "За 30 дней"]);
     // The silent one comes first, and nobody stands on the page twice.
     expect(Array.from(under("Пока без замера").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Г", "А", "Б", "В", "Д"]);
-    expect(under("Пока без замера").textContent?.match(/пора написать/g)).toHaveLength(1);
+    expect(under("Пока без замера").textContent?.match(/Пора написать/g)).toHaveLength(1);
     expect(Array.from(under("Напишите клиентам").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Согласован"]);
     expect(container.querySelector('a[href="#orders/undecided"]')).not.toBeNull();
     const cards = Array.from(container.querySelectorAll(".visit h3")).map((el) => el.textContent);
@@ -355,7 +355,7 @@ describe("clients without a visit", () => {
     expect(location.hash).toBe("#orders/undecided"); // It stays after a reload.
     const rows = [...container.querySelectorAll(".contact")];
     expect(rows.map((row) => row.querySelector("h3")?.textContent)).toEqual(["Айгерим", "+996 555 111 222"]);
-    for (const part of ["+996 700 000 101", "есть расчёт, замера нет", "ждёт ответа", "1 170 $", "а когда приедете?"]) expect(rows[0].textContent).toContain(part);
+    for (const part of ["+996 700 000 101", "есть расчёт, замера нет", "Ждёт ответа", "1 170 $", "а когда приедете?"]) expect(rows[0].textContent).toContain(part);
     expect([...rows[1].querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["tel:+996555111222", "https://wa.me/996555111222"]);
     expect(rows.map((row) => [...row.querySelectorAll(".acts > *")].map((el) => el.textContent))).toEqual(
       [["Открыть WhatsApp", "Переписка"], ["Открыть WhatsApp", "Переписка", "Закрыть задачу"]]);
@@ -368,12 +368,12 @@ describe("clients without a visit", () => {
     const send = server({ ...routes, "/api/chats?undecided=true": () => ({ items: [{ ...silent, task }], more: false, timezone: "Asia/Bishkek" }) });
     location.hash = "#orders/undecided";
     await act(async () => root.render(page));
-    expect(text()).toContain("пора написать");
+    expect(text()).toContain("Пора написать");
     task = null;
     await act(async () => button("Закрыть задачу").click());
     expect(send).toHaveBeenCalledWith("/api/measurements/followups/77/dismiss", expect.objectContaining({ method: "POST" }));
     expect(text()).toContain("Задача закрыта");
-    expect(text()).not.toContain("пора написать");
+    expect(text()).not.toContain("Пора написать");
     expect(container.querySelectorAll(".contact")).toHaveLength(1);
   });
 

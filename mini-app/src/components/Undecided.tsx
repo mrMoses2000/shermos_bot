@@ -50,8 +50,10 @@ export default function Undecided({ people, zone, busy, onClose, details = false
               <p>{person.name && <>{phone}, </>}{person.stage_words}</p>
               {details && person.order && <p>{person.order}</p>}
               {details && person.last_words && <p className="contact-last">{person.last_words}</p>}
-              <p>Последнее сообщение {moment(person.last_at, zone)}
-                {person.waits ? <strong>, ждёт ответа</strong> : person.task != null && <strong>, пора написать</strong>}</p>
+              <p>
+                {person.waits ? <strong>Ждёт ответа. </strong> : person.task != null && <strong>Пора написать. </strong>}
+                Последнее сообщение {moment(person.last_at, zone)}
+              </p>
             </div>
             <div className="acts">
               <a href={"https://wa.me/" + digits(person.phone)} className="btn btn-primary" target="_blank" rel="noreferrer">Открыть WhatsApp</a>
