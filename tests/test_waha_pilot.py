@@ -185,7 +185,7 @@ async def test_pilot_decision_rules(pilot, monkeypatch):
     pool.acquire.return_value = nullcontext(conn)
     conn.transaction.return_value = nullcontext()
     now = datetime.now(UTC)
-    visit = {"id": 7, "client_chat_id": 70000000003, "status": "scheduled",
+    visit = {"id": 7, "client_chat_id": 70000000003, "status": "scheduled", "order_request_id": None,
              "scheduled_time": now + timedelta(days=1), "updated_at": now,
              "pending_reschedule_at": None}
     conn.fetchrow = AsyncMock(return_value=visit)

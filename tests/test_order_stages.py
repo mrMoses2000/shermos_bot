@@ -94,7 +94,8 @@ async def test_visit_moves_only_its_own_stage_db(reset_integration_db, pg_pool_i
     await visit_decisions.decide(pool, second, "completed")
     row = await order()
     assert (row["status"], row["visit_status"]) == ("scheduled", "completed")
-    assert (await postgres.get_conversation_state(pool, 77))["collected_params"] == {}
+    # The order can still be changed. Another visit needs a new calculation.
+    assert (await postgres.get_conversation_state(pool, 77))["collected_params"] == {"_last_order_id": "stage"}
 
     await postgres.update_order_status(pool, "stage", "in_progress")
     third = await book("12:15")

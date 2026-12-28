@@ -40,7 +40,7 @@ def visit(monkeypatch):
     conn.transaction = MagicMock(return_value=nullcontext())
     now = datetime.now(UTC)
     row = dict(id=3, scheduled_time=now + timedelta(minutes=59), status="confirmed",
-               client_chat_id=88, address="Бишкек, улица 1", pending_address=None,
+               client_chat_id=88, order_request_id=None, address="Бишкек, улица 1", pending_address=None,
                pending_reschedule_at=None, updated_at=now, reminder_version=0)
     conn.fetchrow.return_value = row
     pool.fetch = AsyncMock(return_value=[row])
