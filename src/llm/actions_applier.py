@@ -81,7 +81,7 @@ def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: 
     fresh = {key: value for key, value in patch.items()
              if key not in collected or str(value) != str(collected[key]) or key == "place"
              or (key in _SIZES and _names_size(said, value))
-             or (key in ("partition_type", "no_door") and says_no_door(said))}
+             or (key in ("partition_type", "no_door") and (says_no_door(said) or _SAME.search(said)))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
@@ -161,68 +161,68 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
 
 
 # The client's own words that there is no door.
+_NOT = r"не\s+(нуж|над[оа]|нада|треба|буд|хо[чт]|став|дела)\w*"
 _NO_DOOR = re.compile(
-    r"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|сплошн\w*\s+стекл|просто\s+стекл\w*(?!\s*(сер|бронз|риф|мат|тем|тём|проз))"
-    r"|двер\w*\s+(\w+\s+)?не\s+(?!зна|пон|реш|важ|разд|расп|откр)\w+|не\s+(нуж|над|хо[чт]|став|дела)\w*\s+(\w+\s+)?двер"
-    r"|(убер|убра|убир)\w*\s+(\w+\s+)?двер|двер\w*\s+(\w+\s+)?(убер|убра|убир)|проход\w*\s+(есть|рядом|сбоку|останет)|есть\s+проход"
+    rf"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|сплошн\w*\s+стекл|просто\s+стекл\w*(?!\s*(сер|бронз|риф|мат|тем|тём|проз))"
+    rf"|двер\w*\s+(\w+\s+)?{_NOT}|{_NOT}\s+(\w+\s+)?двер|(убер|убра|убир)\w*\s+(\w+\s+)?двер|двер\w*\s+(\w+\s+)?(убер|убра|убир)"
+    r"|проход\w*\s+(есть|рядом|сбоку|останет)|есть\s+проход"
     r"|эшиксиз|есіксіз|(эши[кг]|есі[кг])\w*\s+(\w+\s+)?(жок|жоқ|кере\w+\s+(жок|жоқ|эмес|емес))"
     r"|without\s+(a\s+|any\s+)?door|no\s+door", re.I)
 # These are about one wall of the partition or about the walls of the house, not about the way in.
 _OTHER_WALL = re.compile(r"бок\w*\s+(\w+\s+)?глух\w*|глух\w*\s+(\w+\s+)?бок\w*|глух\w*\s+стен\w*(?!\s+из\s+стекл)", re.I)
-_DOOR_QUESTION = re.compile(r"[^.!?\n]*(двер|глух|проходить внутрь|эши[кг]|есі[кг]|door)[^.!?\n]*\?", re.I)
+_DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь|эши[кг]|есі[кг]|door)[^.!?\n]*\?", re.I)
 _NO = r"(нет|не\s+(нуж\w*|надо|нада|треба)|жок|жоқ|керек\s+(эмес|емес)|кереги\s+жок|no|nope)"
 _REFUSAL = re.compile(rf"{_NO}([\s,.!]+({_NO}|спасибо|рахмат))*[\s.!]*", re.I)
 _AGREES = re.compile(r"(да|ага|ок|окей|хорошо|давай\w*|ооба|макул|иә|жарайды|(по|рас)?счита\w+|(на)?рису\w+|покаж\w+)\b", re.I)
-_UNDECIDED = re.compile(r"усмотр|вс[её]\s+равно|люб(ую|ой|ая)|не\s+(зна|важ|пон|реш)|реш(и|ай)|посовет|как\s+лучше|с\s+двер|билбей|білмей|^\W*(спасибо|рахмат|благодар\w*)\W*$", re.I)
-# An earlier variant as a whole. «Остальное как было» with another shape is not that.
-_BACK = re.compile(r"\bверн\w*\s+(\w+\s+)?(угл|прям|вариант|перв|втор|трет|прошл|прежн)|\bверните?\W*$|\bкак\s+(было|раньше)", re.I)
-_SHAPE = re.compile(r"угл|прям|образн|букв|бурч", re.I)
+_WAY_IN = re.compile(r"открыт[оаы]\b|обход|обойт|проход", re.I)
 _SAME = re.compile(r"(так|тако|таку|таки)\w*\s+же|ушундай|дәл\s+сондай", re.I)
 
 
-def _without_picture(said: str) -> str:
-    """Our own words about a picture are no words of the client."""
-    return re.sub(r"\[Картинка клиента[^\]]*\]", "", said).strip()
-
-
 def says_no_door(said: str) -> bool:
-    return bool(_NO_DOOR.search(_OTHER_WALL.sub("", _without_picture(said))))
+    # Our own words about a picture are no words of the client.
+    return bool(_NO_DOOR.search(_OTHER_WALL.sub("", re.sub(r"\[Картинка клиента[^\]]*\]", "", said))))
 
 
-def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked: str, another: bool) -> bool:
-    """«Без двери» of the model counts only with the client's own words behind it: said right now, or as the answer to our question.
+def _agrees_to_no_door(said: str, asked: str) -> bool:
+    """«Да» to «Тогда без двери. Посчитать?», but not to a choice between doors."""
+    return bool(says_no_door(asked) and not re.search(r"раздвиж|распаш|жылма|жылдырма|ачылма|сырғыма", asked, re.I)
+                and (says_yes(said) or _AGREES.match(said)))
 
-    The model repeats the old word, or decides by itself. An earlier word is about one shape of one partition: a corner closes off
-    a place that a straight screen leaves open. ``asked`` is our last message, ``another`` means that a new partition begins.
-    When in doubt the client gets one question. A glass box that nobody can enter is worse.
+
+def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked: str, another: bool, known_shapes: set[str]) -> bool:
+    """«Без двери» of the model counts only with the client's own words behind it. In all other cases the client gets one question:
+    a glass box that nobody can enter is worse.
+
+    An earlier word is about one shape of one partition: a corner closes off a place that a straight screen leaves open.
+    ``asked`` is our last message, ``another`` means that a new partition begins, ``known_shapes`` had no door before with his consent.
     """
     told = {**collected, **patch, **action}
     before, after = normalize_render_params(collected), normalize_render_params(told)
     kind = after["partition_type"] if told.get("partition_type") else None
     claimed = bool(patch.get("no_door") or action.get("no_door"))
     turned = another or bool(collected.get("shape")) and before["shape"] != after["shape"]
-    said = _without_picture(said)
-    # Our own question may be followed by news about the picture, so it is also marked in the state, until the next message.
-    question = collected.pop("_door_asked", None) == after["shape"] or _DOOR_QUESTION.search(asked)
-    agrees = bool(says_yes(said) or _AGREES.match(said))
-    # «Да» to «раздвижную, распашную или глухую?» chooses nothing.
-    choice = _DOOR_QUESTION.search(asked)
-    vague = _UNDECIDED.search(said) or agrees and choice and re.search(r"\b(или|либо|же|or)\b", choice[0], re.I)
-    word = says_no_door(said) or question and _REFUSAL.fullmatch(said) or claimed and (
-        not turned and not vague and (question or agrees and _NO_DOOR.search(asked))
-        or _BACK.search(said) and (not _SHAPE.search(said) or re.search(r"\bверн", said, re.I) and not re.search("остальн", said, re.I))
-        or another and _SAME.search(said) and not _SHAPE.search(said))
     kept = collected.get("no_door") and not turned
+    answers = _DOOR_QUESTION.search(asked)
+    word = says_no_door(said) or answers and _REFUSAL.fullmatch(said.strip()) or claimed and (
+        answers and _WAY_IN.search(said) or not turned and _agrees_to_no_door(said, asked)
+        or (turned or collected.get("partition_type") not in (None, "fixed")) and after["shape"] in known_shapes)
     if kind in (None, "fixed") and (word or kept):
         if kind is None and not claimed:
             return False
         for known in (patch, action):
             if known:
-                known["no_door"] = True
+                known |= {"no_door": True, "partition_type": "fixed"}
         return True
     for known in (collected, patch, action):
         known.pop("no_door", None)
     return False
+
+
+async def _shapes_without_door(pg_pool, order_id: str | None) -> set[str]:
+    """The shapes that this order has had without a door, so the client may have such a variant back."""
+    order = await postgres.get_order(pg_pool, order_id) if order_id else None
+    variants = [order["details_json"], *(version["details"] for version in order.get("versions") or [])] if order else []
+    return {details.get("shape") for details in variants if details.get("partition_type") == "fixed"}
 
 
 async def apply_actions(
@@ -245,9 +245,9 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another", "_door_asked"):
+    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another"):
         patch_collected.pop(key, None)
-    another = bool(actions.actions.get("cancel_order"))
+    another, previous = bool(actions.actions.get("cancel_order")), current_collected
     if another:
         # A picture from this very message belongs to the new order.
         current_collected, patch_collected = _start_over(
@@ -267,10 +267,13 @@ async def apply_actions(
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
     if said and any(known.get("no_door") or known.get("partition_type") == "fixed"
-                    for known in (current_collected, patch_collected, design, pending_state_patch.get("collected_params") or {})):
-        if _settle_no_door(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id), another):
+                    for known in (current_collected, patch_collected, design)):
+        if another:
+            shapes = {previous.get("shape")} if previous.get("no_door") and _SAME.search(said) else set()
+        else:
+            shapes = await _shapes_without_door(pg_pool, current_collected.get("_rendered_order_id"))
+        if _settle_no_door(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id), another, shapes):
             system_collected_patch["no_door"] = True
-    current_collected.pop("_door_asked", None)
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
@@ -340,11 +343,6 @@ async def apply_actions(
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             missing = missing_render_params(normalized)
-            if "no_door" in missing and normalized.get("shape"):
-                # The next answer is about this shape. How it opens is unknown again, the model has only guessed.
-                system_collected_patch |= {"shape": normalized["shape"], "_door_asked": normalized["shape"]}
-                for known in (current_collected, patch_collected):
-                    known.pop("partition_type", None)
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.

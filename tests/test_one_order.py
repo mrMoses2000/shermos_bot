@@ -371,13 +371,23 @@ async def test_nobody_is_walled_in_by_i_do_not_know(shop):
     corner = {**DESIGN, **CORNER, "partition_type": "fixed"}
     await shop.ask("посчитайте угловую", change={**CORNER, "partition_type": "fixed"})
     assert "проходить внутрь" in shop.sent[-1]
-    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
-    assert "partition_type" not in known and known["_door_asked"] == "Г-образная", "how it opens was only a guess"
     await shop.ask("не знаю", render_partition={**corner, "no_door": True})
     assert await shop.orders() == []
     await shop.ask("ну давайте раздвижную", change={**CORNER, "partition_type": "sliding_2"})
     known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
-    assert (await shop.orders())[0]["details_json"]["partition_type"] == "sliding_2" and not {"no_door", "_door_asked"} & set(known)
+    assert (await shop.orders())[0]["details_json"]["partition_type"] == "sliding_2" and "no_door" not in known
+
+
+async def test_no_door_without_a_type_is_never_a_sliding_one(shop):
+    corner = {key: value for key, value in {**DESIGN, **CORNER}.items() if key != "partition_type"}
+    await shop.ask("посчитайте угловую", change={**CORNER, "partition_type": "fixed"})
+    await shop.ask("без двери", render_partition={**corner, "no_door": True})
+    assert (await shop.orders())[0]["details_json"]["partition_type"] == "fixed"
+    # A drawn order keeps its type, whatever is asked in between.
+    await shop.pool.execute("UPDATE conversation_state SET collected_params = collected_params - 'no_door' WHERE chat_id=$1", CHAT)
+    await shop.ask("спасибо", render_partition={**corner, "partition_type": "fixed"})
+    await shop.ask("сделайте серое", render_partition={"glass_type": "2"})
+    assert "проходить внутрь" in shop.sent[-1] and (await shop.orders())[0]["details_json"]["partition_type"] == "fixed"
 
 
 async def test_a_second_partition_needs_its_own_word(shop):
