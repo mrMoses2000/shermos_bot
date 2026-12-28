@@ -571,9 +571,9 @@ def test_the_painter_hears_of_the_very_handle_that_is_drawn(step, monkeypatch, p
     import layout
 
     drawn = []
-    for name in ("_knob", "_pull", "_towel_handle"):
+    for name in ("_knob", "_pull", "_offset_pull", "_towel_handle"):
         monkeypatch.setattr(layout, name, lambda *_, name=name: drawn.append(name))
-    said = {"knob": "_knob", "bar": "_pull", "posts": "_pull", "towel": "_towel_handle"}
+    said = {"knob": "_knob", "bar": "_pull", "posts": "_pull", "offset": "_offset_pull", "towel": "_towel_handle"}
     for shape in SHAPES:
         for more in MORE:
             details = {"place": place, "system": system, "partition_type": kind, "height": 2.4, "cols": 2, **shape, **more}

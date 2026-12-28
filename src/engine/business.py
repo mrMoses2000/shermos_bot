@@ -3,7 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from src.config import settings
 from src.engine.kinds import OPENINGS
-from src.render.photo.layout import door_leaves, is_another_wall, on_wall, pane_beside_door, product
+from src.render.photo.layout import door_leaves, is_another_wall, on_wall, one_hinged_leaf, pane_beside_door, product
 from src.utils.query_parser import normalize_render_params
 
 
@@ -111,6 +111,13 @@ def door_extras(details: dict) -> str:
     return f"ещё {'двери' if len(more) > 1 else 'дверь'} {' и '.join(more)}" if more else ""
 
 
+def handle_place(details: dict) -> str:
+    """«ручка слева, петли справа». Empty where the client has no choice."""
+    if not one_hinged_leaf(details):
+        return ""
+    return {"Лево": "ручка слева, петли справа", "Право": "ручка справа, петли слева"}.get(details.get("handle_position"), "")
+
+
 def ceiling_gap(details: dict) -> str:
     """«до потолка» or «до потолка остаётся 30 см». Empty when nobody has said it."""
     gap = details.get("ceiling_gap_mm")
@@ -131,6 +138,8 @@ def describe(order: dict) -> str:
         parts.append(gap)
     if place := door_place(details):
         parts.append(f"дверь {place}")
+    if handle := handle_place(details):
+        parts.append(handle)
     if extras := door_extras(details):
         parts.append(extras)
     if details.get("pane_width"):
@@ -148,11 +157,14 @@ def _finish(details: dict, price: dict) -> list[str]:
 
 
 def about(order: dict) -> str:
-    """«Дверь на передней стене · прозрачное · чёрный матовый · с ручкой»: all but the name and the size, for the card of an order."""
+    """«Дверь на передней стене · прозрачное · чёрный матовый · с ручкой»: all but the name and the size, for the card of an order.
+
+    A hinged door always has a handle, so the card says only on which side.
+    """
     details, price = order.get("details_json") or {}, order.get("price") or {}
     place = door_place(details)
     parts = [f"дверь {place}" if place else "", *_finish(details, price),
-             "с ручкой" if details.get("add_handle") and product(details)[1] == "framed" else ""]
+             handle_place(details) or ("с ручкой" if details.get("add_handle") and product(details)[1] == "framed" else "")]
     text = " · ".join(filter(None, parts))
     return text[:1].upper() + text[1:]
 
@@ -201,6 +213,9 @@ def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | No
     place = door_place({**door, **named})
     if named and place and place != door_place(details):
         found.append(f"дверь {place}")
+    if wanted.get("handle_position") and (side := handle_place(normalize_render_params(
+            {**door, "handle_position": wanted["handle_position"]}))) and side != handle_place(details):
+        found.append(side)
     doors = {key: wanted[key] for key in ("door_wall", "more_doors", "slide_on_wall") if wanted.get(key) is not None}
     if (extras := door_extras(normalize_render_params({**door, **doors}))) and extras != door_extras(details):
         found.append(extras)
@@ -243,9 +258,12 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
             found.append(f"{label} {names[0]} → {names[1]}")
     if _matting(old) != _matting(new):
         found.append(f"{_matting(old)} → {_matting(new)}")
-    if bool(old.get("add_handle")) != bool(new.get("add_handle")):
+    if (side := handle_place(new)) and (not same_kind or side != handle_place(old)):
+        found.append(side)
+    elif bool(old.get("add_handle")) != bool(new.get("add_handle")) and (same_kind or old.get("partition_type") != "swing"):
+        # The handle of a hinged door goes away together with the door.
         found.append("добавили ручку" if new.get("add_handle") else "убрали ручку")
-    elif new.get("add_handle") and any(old.get(key) != new.get(key) for key in _HANDLE):
+    elif same_kind and new.get("add_handle") and any(old.get(key) != new.get(key) for key in _HANDLE):
         found.append("ручка в другом месте")
     if before == after and any((old.get(key) or None) != (new.get(key) or None) for key in _BARS):
         found.append("другие перемычки")

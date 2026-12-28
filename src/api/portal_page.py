@@ -6,10 +6,10 @@ from zoneinfo import ZoneInfo
 
 from src.config import settings
 from src.engine.business import (
-    MATTING, ceiling_gap, door_extras, door_place, matting_name, price_label, price_lines, product_name, service_name,
+    MATTING, ceiling_gap, door_extras, door_place, handle_place, matting_name, price_label, price_lines, product_name, service_name,
 )
 from src.engine.order_stages import STAGES, progress
-from src.render.photo.layout import on_wall, product
+from src.render.photo.layout import door_leaves, on_wall, product
 from src.utils.datetime_format import fmt_local
 
 ACTIVE = ("scheduled", "confirmed")
@@ -275,7 +275,11 @@ def _specs(params: dict, price: dict) -> str:
         rows.append(("Матировка", matting_name(params)))
     if params.get("complex_pattern"):
         rows.append(("Перемычки", "Сложный рисунок"))
-    if params.get("add_handle") and params.get("handle_style") and product(params)[1] == "framed":
+    if side := handle_place(params):
+        rows.append(("Ручка", side.removeprefix("ручка ").capitalize()))
+    elif params.get("partition_type") == "swing" and door_leaves(params) == 2:
+        rows.append(("Ручки", "На каждой створке, посередине"))
+    elif params.get("add_handle") and params.get("handle_style") and product(params)[1] == "framed":
         rows.append(("Ручка", " · ".join(str(params[k]) for k in ("handle_style", "handle_position") if params.get(k)) or "Да"))
     if isinstance(params.get("rows"), int) and isinstance(params.get("cols"), int):
         rows.append(("Секции", f"{params['rows']} × {params['cols']}"))

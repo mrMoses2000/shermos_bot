@@ -51,6 +51,9 @@ HINGED = {
     "long bath screen": {**SHOWER, "partition_type": "swing", "on_bath": True, "height": 1.5, "width_a": 1.1},
     "three doors": {**OFFICE, **THREE, "more_doors": ["left", "right"]},
     "three framed doors": {**ROOM, **THREE, "more_doors": ["left", "right"]},
+    **{f"{base['place']}, handle on the left": {**base, "partition_type": "swing", "handle_position": "Лево"} for base in (ROOM, OFFICE)},
+    "door is the whole opening, handle on the left": {**ROOM, "partition_type": "swing", "width_a": 0.9, "handle_position": "Лево"},
+    "three framed doors, handles on the left": {**ROOM, **THREE, "more_doors": ["left", "right"], "handle_position": "Лево"},
 }
 ALL = [*SLIDING.values(), *ENTRY.values(), *ON_WALL.values(), *HINGED.values()]
 
@@ -79,8 +82,9 @@ def free(panes, length):
 
 
 # Taken before the views existed: the catalogue, old orders and the check of old pictures rely on exactly these parts.
-OLD = {"room": "865f5e1e6d8a85d2", "office": "5efda78df6309dc3", "office, framed": "617b10a3450642ee",
-       "bathroom": "3e8a16b5e0e4e90e", "bath": "a1eb5d26bdc03524"}
+# On 29 December the hinged doors in a profile got a longer handle beside the profile, everything else in them stayed.
+OLD = {"room": "056897fc19b744ff", "office": "e3c0ce4b57659acb", "office, framed": "e384e16500993671",
+       "bathroom": "1035539242978f43", "bath": "57f8e9e45ef6e8b5"}
 
 
 def _old_orders():
@@ -90,8 +94,9 @@ def _old_orders():
              "bath": {**SHOWER, "width_b": 0.8, "on_bath": True, "height": 1.5}}
     more = [{}, {"door_leaves": 2, "shape_side": "left"}, {"door_wall": "left", "door_section": 2}, {"corner_entry": True, "door_at": "wall"},
             {"add_handle": False, "door_width": 0.8, "ceiling_gap_mm": 0, "door_full_height": False}]
-    for name, look in looks.items():
-        yield name, [{**look, "shape": shape, "partition_type": kind, **extra} for extra in more
+    for name, look in looks.items():  # A hinged door has had a handle in every picture since 29 December.
+        yield name, [{**look, "shape": shape, "partition_type": kind, **extra, **({"add_handle": True} if kind == "swing" else {})}
+                     for extra in more
                      for shape in ("Прямая", "Г-образная", "П-образная", "Пятиугольная")
                      for kind in ("fixed", "swing", "sliding_2", "sliding_3", "sliding_4")]
 
@@ -149,6 +154,33 @@ def test_open_leaves_stand_far_out_and_do_not_touch(order):
         assert free(fixed, order["width_a"]) >= door
         assert all(y <= 0.001 for _, other in leaves for _, y in edge(other))  # To the viewer, out of the shower.
         assert all(0 <= x <= order["width_a"] for _, other in leaves for x, _ in edge(other))  # Not into the walls beside.
+
+
+@pytest.mark.parametrize("base", [ROOM, OFFICE])
+@pytest.mark.parametrize("extra", [{}, {"door_width": 0.9, "door_section": 2}, {"width_a": 0.9}, {"add_handle": False}])
+def test_handle_is_on_the_side_that_the_client_named(base, extra):
+    """29 December, the owner: a hinged door always has a handle, and the client says where."""
+    order = {**base, "partition_type": "swing", "add_handle": True, **extra}
+    for side, sign in (("Право", 1), ("Лево", -1)):
+        closed, opened = both({**order, "handle_position": side})
+        moved = [(one, other) for one, other in zip(closed["parts"], opened["parts"]) if one != other]
+        (pane,) = [one for one, _ in moved if one["m"] == "glass"]
+        rods = [one["a"][0] for one, _ in moved if one["k"] == "rod"]
+        assert rods and all(0.25 * pane["s"][0] < sign * (x - pane["c"][0]) for x in rods), "the handle is at the named edge"
+        assert opened.get("hinge") == ("right" if side == "Лево" else None), "the viewer stands on the side of the free edge"
+        assert build({**order, "handle_position": side, "add_handle": False}) == build({**order, "handle_position": side})
+    assert build({**order, "handle_position": "Право"}) == build(order), "orders without the answer look as before"
+
+
+def test_handle_of_a_door_in_a_profile_stands_in_front_of_the_glass():
+    """In front of the profile a black bar is not seen, and the closed door looks as if it had none."""
+    for extra in ({}, {"handle_position": "Лево"}, {"door_leaves": 2}, {"width_a": 0.9}):
+        plan = build({**ROOM, "partition_type": "swing", "view": "closed", **extra})
+        bars = [p for p in plan["parts"] if p["k"] == "rod" and p["a"][2] != p["b"][2]]
+        uprights = [(p["c"][0] - p["s"][0] / 2, p["c"][0] + p["s"][0] / 2) for p in plan["parts"]
+                    if p["m"] == "metal" and p["k"] == "box" and p["s"][2] > 1]
+        assert len(bars) == 2 * int(extra.get("door_leaves", 1))
+        assert all(bar["a"][0] + bar["r"] < start or bar["a"][0] - bar["r"] > end for bar in bars for start, end in uprights)
 
 
 @pytest.mark.parametrize("order", [order for order in SLIDING.values() if order["shape"] == "Прямая"])

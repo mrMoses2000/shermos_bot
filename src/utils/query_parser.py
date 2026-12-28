@@ -6,7 +6,8 @@ import re
 from typing import Any
 
 from src.render.photo.layout import (
-    LEAVES, PENTAGON, door_leaves, door_walls, free_screen, more_doors, on_wall, product, usual_end)
+    LEAVES, PENTAGON, door_leaves, door_walls, free_screen, more_doors, on_wall, one_hinged_leaf, product,
+    usual_end)
 
 SHAPE_ALIASES = {
     "прямая": "Прямая",
@@ -288,6 +289,12 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
     low = str(normalized.pop("door_full_height", "")).strip().lower() in ("false", "0", "no", "нет")
     if low and normalized["partition_type"] == "swing" and product(normalized)[0] != "bathroom":
         normalized["door_full_height"] = False
+    if normalized["partition_type"] == "swing":  # Such a door always has a handle. On which side, the client says.
+        normalized["add_handle"] = True
+        if not one_hinged_leaf(normalized):
+            normalized["handle_position"] = "Право"
+        elif params.get("handle_position") in (None, "") or normalized["handle_position"] not in ("Лево", "Право"):
+            normalized.pop("handle_position")
     gap = _millimetres(normalized.pop("ceiling_gap_mm", None))
     if gap is not None and product(normalized)[0] != "bathroom":
         normalized["ceiling_gap_mm"] = gap

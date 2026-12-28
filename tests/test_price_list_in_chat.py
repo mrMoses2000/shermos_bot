@@ -43,7 +43,7 @@ async def test_kind_of_the_owner_is_counted_under_its_own_name(price_list):
     shop = price_list  # noqa: F811
     await add_kind(shop.pool, "product_loft", "Лофт с распашной дверью", {"group": "framed", "opening": "swing"}, 175)
     # The client names the kind only. Its opening comes with it, although the model has kept the old one.
-    await shop.ask("давайте лофт с распашной дверью", change={"kind": "product_loft", "ceiling_gap_mm": 0, "rows": 1, "cols": 3})
+    await shop.ask("давайте лофт с распашной дверью, ручка слева", change={"kind": "product_loft", "ceiling_gap_mm": 0, "rows": 1, "cols": 3})
     order = (await shop.orders())[0]
     details, price = order["details_json"], order["price"]
     assert (details["partition_type"], details["kind_name"], (await state(shop))["kind"]) == (

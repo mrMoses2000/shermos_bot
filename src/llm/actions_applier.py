@@ -25,7 +25,7 @@ from src.engine.render_engine import render_partition
 from src.engine.visit_decisions import last_said
 from src.engine import kinds
 from src.llm.live_catalog import current_quote, price_args, same_materials
-from src.render.photo.layout import is_another_wall, product
+from src.render.photo.layout import is_another_wall, one_hinged_leaf, product
 from src.models import (
     ActionsJson,
     RenderPartitionAction,
@@ -101,7 +101,8 @@ def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: 
     fresh = {key: value for key, value in patch.items()
              if key not in collected or str(value) != str(collected[key]) or key == "place"
              or (key in _SIZES and _names_size(said, value))
-             or (key in ("partition_type", "no_door") and (says_no_door(said) or _SAME.search(said)))}
+             or (key in ("partition_type", "no_door") and (says_no_door(said) or _SAME.search(said)))
+             or (key == "handle_position" and (_HANDLE_SIDE.search(said) or _SAME.search(said)))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
@@ -162,7 +163,19 @@ def _order_from_rendered_draft(draft: dict | None) -> dict | None:
     }
 
 
-_OF_HINGED, _OF_SLIDING = ("door_section", "door_sections", "door_leaves", "door_width", "door_full_height", "more_doors"), ("slide_on_wall",)
+_OF_HINGED = ("door_section", "door_sections", "door_leaves", "door_width", "door_full_height", "more_doors", "handle_position")
+_OF_SLIDING = ("slide_on_wall", "handle_position")
+# On which side the handle or the hinges are: «ручку слева», «с левой стороны ручка», «открывается вправо», and our own question.
+# «Дверь справа с ручкой» is about the place of the door. Other languages have no such sorting, the word alone counts.
+_LEFT_RIGHT = r"\b(с|на|в)?(лев|прав)(а|о|ой|ую|ая|ый|ом|ого|ым)?\b"
+_ABOUT_HANDLE = re.compile(r"\bруч(к\w*|ек\b)|\bпетл\w*|\bтутк\w*|\bтұтқа\w*|\bhandle|\bhinge|\bknob", re.I)
+_HANDLE_SIDE = re.compile(
+    rf"\b(ручк|петл)\w*[^.,;!?\n]{{0,30}}({_LEFT_RIGHT}|\bсторон)|\b(где|сторон\w*)\b[^.,;!?\n]{{0,30}}\b(ручк|петл)"
+    rf"|{_LEFT_RIGHT}\s+(стороны?\s+)?(\w{{3,}}\s+)?(ручк|петл)|\bоткры\w*\s+(с\s+|в\s+)?{_LEFT_RIGHT}"
+    r"|\bтутк\w*|\bтұтқа\w*|\bhandle|\bhinge|\bknob", re.I)
+# «На ваше усмотрение», «просто цену скажите»: the client leaves the choice to us.
+_YOUR_CHOICE = re.compile(r"усмотрени|как\s+(вам\s+|вы\s+)?(обычно|лучше|удобн|правильн|хотите|считаете)|не\s+знаю|сам\w*\s+(реш|выб)|без\s+разниц|вс[её]\s+равно|\bлюб(ая|ую|ой)\b"
+                          r"|не\s+(важно|принципиальн)|просто\s+(\w+\s+)?цен", re.I)
 
 
 def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -> None:
@@ -176,8 +189,26 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
     for key in _OF_HINGED if before == "swing" else _OF_SLIDING:
         old = collected.pop(key, None)
         for known in (patch, action):
-            if old is not None and str(known.get(key)) == str(old) and not _names_size(said, old):
+            if old is not None and str(known.get(key)) == str(old) and not (
+                    _HANDLE_SIDE.search(said) if key == "handle_position" else _names_size(said, old)):
                 known.pop(key)
+
+
+def _settle_handle(collected: dict, patch: dict, action: dict, said: str, asked: str) -> None:
+    """On which side of a hinged door the handle is, only the client knows. A guess of the model is dropped, so he gets the question.
+
+    ``asked`` is our last message: when it was about the handle, any answer counts.
+    """
+    if not one_hinged_leaf(normalize_render_params({**collected, **patch, **action})):
+        return
+    # Our words about a picture count when they say at which edge the handle is.
+    words = re.sub(r"\[Картинка клиента[^\]]*\]", lambda seen: seen[0] if "handle_position=" in seen[0] else "", said)
+    if _HANDLE_SIDE.search(words) or _HANDLE_SIDE.search(asked) or _YOUR_CHOICE.search(words) or _SAME.search(words) or (
+            _ABOUT_HANDLE.search(asked) and re.search(_LEFT_RIGHT, words, re.I)):
+        return
+    for known in (patch, action):
+        if known.get("handle_position") and str(known["handle_position"]) != str(collected.get("handle_position")):
+            known.pop("handle_position")
 
 
 # The client's own words that there is no door.
@@ -408,6 +439,8 @@ async def apply_actions(
     if live:
         _settle_kind(current_collected, patch_collected, design)
         _forget_other_doors(current_collected, patch_collected, design, said)  # The kind may have brought another door.
+    if said and (patch_collected.get("handle_position") or design.get("handle_position")):
+        _settle_handle(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id))
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
@@ -485,7 +518,12 @@ async def apply_actions(
         else:
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
+            drawn = existing_order["details_json"] if existing_order and not current_collected.get("_another") else {}
+            if one_hinged_leaf(normalized) and not normalized.get("handle_position") and one_hinged_leaf(drawn):
+                normalized["handle_position"] = drawn.get("handle_position") or "Право"  # It stays where it was drawn.
             missing = missing_render_params(normalized)
+            if one_hinged_leaf(normalized) and not normalized.get("handle_position") and "handle_position" not in missing:
+                missing.append("handle_position")  # The order had another door, so nobody has asked yet.
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.
@@ -658,6 +696,8 @@ async def apply_actions(
                         known.pop("door_at", None)
                     if normalized.get("door_at"):
                         system_collected_patch["door_at"] = normalized["door_at"]
+                    if one_hinged_leaf(normalized):  # Also when the model has named it only for the drawing.
+                        system_collected_patch["handle_position"] = normalized["handle_position"]
 
                     _new_order_text = (
                         f"<b>Клиент изменил заказ {request_id.split('-')[0]}.</b>\n"

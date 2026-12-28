@@ -37,6 +37,15 @@ def door_leaves(details: dict) -> int:
     return 2 if double else 1
 
 
+def one_hinged_leaf(details: dict) -> bool:
+    """A hinged door whose handle may be at its left or its right edge, with the hinges at the other one. The client says where.
+
+    Two leaves meet at their handles, and in a shower the place of the door decides, see `door_at`.
+    """
+    return details.get("partition_type") == "swing" and door_leaves(details) == 1 and product(details)[0] != "bathroom" and (
+        details.get("shape") != PENTAGON)
+
+
 def door_walls(details: dict) -> tuple[int, int, int]:
     """Numbers of the wall with the door, the front wall and the last wall, counted along the glass from the left."""
     shape = details.get("shape")
@@ -196,6 +205,17 @@ def _pull(wall, u, z0, z1, n, radius=0.009, stand=0.045):
         wall.rod("metal", (u, n + sign * stand, z0), (u, n + sign * stand, z1), radius)
         for z in (z0 + 0.03, z1 - 0.03):
             wall.rod("metal", (u, n, z), (u, n + sign * stand, z), radius * 0.8)
+
+
+def _offset_pull(leaf, way, width):
+    """The bar of a hinged door in a profile. Its posts stand on the profile and carry it over the glass: a black bar in front of
+    a black profile is not seen on a closed door, and the client says that there is no handle.
+    """
+    post, bar = way * (width - 0.034), way * (width - 0.068)
+    for sign in (-1, 1):
+        leaf.rod("metal", (bar, sign * 0.05, 0.86), (bar, sign * 0.05, 1.22), 0.009)
+        for z in (0.92, 1.16):
+            leaf.rod("metal", (post, 0, z), (bar, sign * 0.05, z), 0.007)
 
 
 def _towel_handle(wall, u, side, z, n):
@@ -390,7 +410,7 @@ def _line_up(length, door, section, pane, usual=1.25, leaves=1, centred=False):
 
 
 def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(), position=None, door=0, section=0,
-            angle=28, doors=1, full=True, centred=False, opened=False):
+            angle=28, doors=1, full=True, centred=False, opened=False, hinge_right=False):
     length = wall.length
     if kind == "fixed":
         _framed_leaf(wall, 0, length, 0, z1, rows, cols, zones)
@@ -427,11 +447,11 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
                 wall.box("metal", start, end, 0, top, 0, 0.05)
         if head:
             wall.box("metal", side, side + door, top - head, top, 0, 0.05)
-        for leaf, way, width in _hung(wall, side + jambs[0], door - sum(jambs), doors, angle):
+        for leaf, way, width in _hung(wall, side + jambs[0], door - sum(jambs), doors, angle, hinge_right):
             near, far = sorted((way * 0.004, way * (width - 0.004)))
             _framed_leaf(leaf, near, far, 0.008, top - head - 0.004, rows, bars, zones, stile=0.045)
             if handle:
-                _pull(leaf, way * (width - 0.024), 0.98, 1.16, 0, 0.007, 0.05)
+                _offset_pull(leaf, way, width)
         return
     leaves = LEAVES[kind] if corner is None else 2
     overlap, head = 0.032, 0.075
@@ -460,7 +480,8 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
         start = end - laps[index]
 
 
-def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True, centred=False):
+def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True, centred=False,
+                      hinge_right=False):
     length = wall.length
     if kind == "swing":
         # «Каждая створка метровая»: the door is one of these panes, or two of them.
@@ -475,7 +496,7 @@ def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0,
         if door and index == before:
             if not full:
                 wall.glass(u + 0.002, u + door - 0.002, top + 0.004, z1 - 0.01, zones)
-            for leaf, way, width in _hung(wall, u, door, doors, angle):
+            for leaf, way, width in _hung(wall, u, door, doors, angle, hinge_right):
                 leaf.glass(way * 0.004, way * (width - 0.006), 0.012, top, zones)
                 for z0, z in ((0.012, 0.075), (top - 0.063, top)):
                     leaf.box("metal", 0.0, way * 0.165, z0, z, 0, 0.030)
@@ -863,7 +884,7 @@ def build(details: dict) -> dict:
     base = 0.58 if on_bath else (0.12 if place == "bathroom" and shape != "Прямая" else 0.0)
     top = base + height
     zones = matte_zones(*matting_of(details), base, top)
-    handle = bool(details.get("add_handle", True))
+    handle = kind == "swing" or bool(details.get("add_handle", True))  # Nobody opens a hinged door without one.
     parts: list[dict] = []
     points = _path(shape, side, a, b, c, _number(details, "door_width"))
     walls = []
@@ -874,7 +895,8 @@ def build(details: dict) -> dict:
     view, more, doors = details.get("view"), more_doors(details), door_leaves(details)
     angle = {"closed": {"angle": 0.0}, "open": {"angle": 90.0}}.get(view, {})
     # A hinged door is as high as the partition. Glass above it is drawn only for a client who asked for a low door.
-    look = {"doors": doors, "full": details.get("door_full_height") is not False}
+    right_hung = one_hinged_leaf(details) and details.get("handle_position") == "Лево"
+    look = {"doors": doors, "full": details.get("door_full_height") is not False, "hinge_right": right_hung}
     gap = details.get("ceiling_gap_mm")
     free_end = free_screen(details)
     corner_entry = bool(details.get("corner_entry")) and shape == "Г-образная" and kind.startswith("sliding")
@@ -922,8 +944,8 @@ def build(details: dict) -> dict:
 
     sides = {index for index in (main, *more) if index != front}
     # The viewer of a niche stands on the side of the free edge, from there an open leaf is seen best.
-    hinge_right = (view and place == "bathroom" and kind == "swing" and shape == "Прямая" and doors == 1
-                   and not free_end and door_on_left(details, 0, 0))
+    hinge_right = view and shape == "Прямая" and (right_hung or place == "bathroom" and kind == "swing" and doors == 1
+                                                  and not free_end and door_on_left(details, 0, 0))
     depth = max(y for _, y in points) or (0.75 if on_bath else 0.95 if place == "bathroom" else 0.0)
     return {
         "parts": parts, "place": place, "system": system, "shape": shape, "side": side, "kind": kind,

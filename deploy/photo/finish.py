@@ -76,6 +76,9 @@ GRIP = {
            "Image 1 as a slightly darker strip. It is easy to miss: it must be there, clearly visible, in the same place.",
     "posts": " {handle} a slim straight bar on two thin posts, one on either side of the door, both as visible as in Image 1: exact shape, "
              "length, thickness and place.",
+    "offset": " {handle} a slim straight vertical bar, as long as a forearm, on two short posts, one on either side of the door. It stands in front "
+              "of the glass close beside the upright of the door, with a narrow strip of glass between them: it must be there, clearly visible, "
+              "with exactly the length, thickness and place of Image 1.",
     "": " It has no handle, knob or grip in Image 1 and gets none."}
 
 
@@ -144,10 +147,10 @@ def grip(details):
     kind, (place, system) = str(details.get("partition_type") or "fixed"), product(details)
     if kind == "fixed":
         return "bar" if system == "framed" and details.get("add_handle", True) and (details.get("handle_sections") or details.get("door_sections")) else None
-    if not details.get("add_handle", True) or free_screen(details):
+    if kind != "swing" and not details.get("add_handle", True) or free_screen(details):
         return ""
     if system == "framed":
-        return "bar" if kind.startswith("sliding") else "posts"
+        return "bar" if kind.startswith("sliding") else "offset"
     if kind.startswith("sliding") or place == "bathroom" and door_leaves(details) == 2:
         return "knob"
     return "towel" if place == "bathroom" else "posts"

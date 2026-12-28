@@ -38,7 +38,7 @@ def test_place_is_asked_first_and_showers_have_short_list():
         assert missing_render_params({**BASE, "place": "bathroom", **extra}) == []
     room = missing_render_params({**BASE, "place": "room", "shape": "Прямая", "partition_type": "sliding_2"})
     assert room == ["add_handle", "rows", "cols"]
-    assert missing_render_params({**BASE, "place": "office", "shape": "Прямая", "partition_type": "swing"}) == ["ceiling_gap_mm"]
+    assert missing_render_params({**BASE, "place": "office", "shape": "Прямая", "partition_type": "swing"}) == ["ceiling_gap_mm", "handle_position"]
 
 
 @pytest.mark.parametrize("name", SHOWERS)
@@ -341,7 +341,7 @@ def test_client_is_asked_how_far_the_ceiling_is():
     from src.engine.business import ceiling_gap, describe
     from src.engine.fsm import get_missing_params
 
-    door = details("room", **LOFT, glass_type="1", frame_color="1", matting="none")
+    door = details("room", **LOFT, glass_type="1", frame_color="1", matting="none", handle_position="Право")
     assert get_missing_params(door) == ["ceiling_gap_mm"]
     assert get_missing_params({**door, "ceiling_gap_mm": 0}) == []  # «До потолка» is an answer.
     assert get_missing_params({**door, "door_full_height": False}) == []

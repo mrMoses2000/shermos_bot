@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.render.photo.layout import draws_from_layout, product
+from src.render.photo.layout import draws_from_layout, one_hinged_leaf, product
 from src.utils.json_tools import ensure_json_object
 
 VALID_TRANSITIONS = {
@@ -41,9 +41,12 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
     door = ["no_door"] if (
         collected_params.get("partition_type") == "fixed" and product(collected_params)[0] != "bathroom"
         and collected_params.get("place") and not _is_truthy(collected_params.get("no_door"))) else []
+    # A hinged door always has a handle, the client chooses the side. For sliding leaves the question is whether they want one.
+    handle = [] if collected_params.get("partition_type") == "swing" else ["add_handle"]
+    side = ["handle_position"] if collected_params.get("place") and one_hinged_leaf(collected_params) and not drawn else []
     if not collected_params.get("place") or product(collected_params)[1] == "frameless":
         # Bars, sections and grips are questions for framed partitions only.
-        required = ["place", "shape", "partition_type", *door, "height", *ceiling, "width_a", "glass_type", "frame_color", "matting"]
+        required = ["place", "shape", "partition_type", *door, "height", *ceiling, "width_a", "glass_type", "frame_color", "matting", *side]
         required += {"Г-образная": ["width_b", "shape_side"], "П-образная": ["width_b", "width_c"],
                      "Пятиугольная": ["width_b", "shape_side"]}.get(shape_value, [])
         return [key for key in required if key in door or collected_params.get(key) in (None, "")]
@@ -57,7 +60,8 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
         "glass_type",
         "frame_color",
         "matting",
-        "add_handle",
+        *handle,
+        *side,
     ]
     # Section grids depend on shape:
     #   - Прямая: top-level rows + cols
@@ -126,6 +130,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "frame_thickness": "Толщина рамы",
         "add_handle": "Ручка",
         "door_at": "Дверь душевой у угла или у стены",
+        "handle_position": "Ручка у края",
         "handle_side": "Сторона ручки",
         "handle_wall": "Стена ручки",
         "handle_sections": "Секции ручки",
