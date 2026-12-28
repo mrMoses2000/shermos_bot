@@ -227,11 +227,11 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
     if gaps[0] != gaps[1] and gaps[1]:
         found.append(gaps[1])
     places = [door_place(details) for details in (old, new)]
-    if places[0] != places[1]:
+    same_kind = len({str(details.get("partition_type")).split("_")[0] for details in (old, new)}) == 1
+    if places[0] != places[1] and (places[1] or same_kind):  # Another way of opening has said it already.
         found.append(f"дверь {places[1]}" + (f" (было {places[0]})" if places[0] else "") if places[1]
                      else "место двери не указано")
     extras = [door_extras(details) for details in (old, new)]
-    same_kind = len({str(details.get("partition_type")).split("_")[0] for details in (old, new)}) == 1
     if extras[0] != extras[1] and (extras[1] or same_kind):  # Without sliding leaves nobody asks where they go.
         found.append(extras[1] or ("створки едут внутри проёма" if on_wall(old) else "других дверей нет"))
     if (old.get("pane_width") or 0) != (new.get("pane_width") or 0):

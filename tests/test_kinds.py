@@ -220,3 +220,10 @@ def test_kind_is_understood_by_its_name(said):
     key = own(cache, "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     assert cache.named_row(said.format(key=key), {}) == key
     assert cache.resolve("glass", "2 (Серое)") == "2" and cache.named_row("раздвижная какая-нибудь", {}) is None
+
+
+def test_new_opening_says_nothing_about_the_place_of_the_old_door():
+    hinged = {**order({"group": "framed", "opening": "swing"}), "door_section": 3, "cols": 3, "rows": 1}
+    sliding = {**order({"group": "framed", "opening": "sliding_3"}), "cols": 3, "rows": 1}
+    assert difference(hinged, {}, sliding, {}) == "перегородка с распашной дверью → раздвижная, 3 створки"
+    assert "место двери не указано" in difference(hinged, {}, {**hinged, "door_section": None}, {})
