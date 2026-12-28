@@ -189,7 +189,7 @@ async def apply_actions(
     if not actions.actions:
         return result
     render_created_order = False
-    system_collected_patch: dict[str, str] = {}
+    system_collected_patch: dict = {}
     current_mode = (conversation_state or {}).get("mode") or "idle"
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
@@ -283,6 +283,8 @@ async def apply_actions(
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             missing = missing_render_params(normalized)
+            if normalized.get("no_door") and normalized["partition_type"] == "fixed" and "no_door" not in missing:
+                system_collected_patch["no_door"] = True  # The model may write the word only into the calculation.
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.

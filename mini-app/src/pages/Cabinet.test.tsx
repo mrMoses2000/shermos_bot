@@ -150,6 +150,49 @@ describe("Orders", () => {
     }
   });
 
+  it("is not disturbed by the reload for a picture: a late answer, a lost one and a new order change nothing under the hand", async () => {
+    vi.useFakeTimers();
+    try {
+      let status = "new";
+      let answer: "at once" | "late" | "lost" = "at once";
+      let more: object[] = [];
+      let release = () => {};
+      const list = () => ({ items: [...more, { ...order, status, drawing: true }] });
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "PATCH") { status = "cancelled"; return Response.json({ ok: true }); }
+        if (!url.includes("/api/orders")) return Response.json({ items: [] });
+        const now = list();
+        if (answer === "lost") throw new TypeError("offline");
+        if (answer === "late") await new Promise<void>((done) => { release = done; });
+        return Response.json(now);
+      }));
+      const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      await act(async () => root.render(<Orders initData={auth} />));
+      act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+
+      answer = "lost";
+      await tick();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      answer = "at once";
+      more = [{ ...order, request_id: "new" }];
+      await tick();
+      expect(container.querySelectorAll(".order")).toHaveLength(1);
+
+      more = [];
+      answer = "late";
+      await tick();
+      answer = "at once";
+      await act(async () => button("Отменить заказ").click());
+      await act(async () => button("Да, отменить").click());
+      expect(text()).toContain("Заказ отменён.");
+      expect(text()).toContain("Архив 1");
+      await act(async () => { release(); await vi.advanceTimersByTimeAsync(10); });
+      expect(text()).toContain("Архив 1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens an order in place, moves it to the next stage and reloads the list", async () => {
     let status = "new";
     const send = server({ "/api/orders": () => ({ items: [{ ...order, status, progress: status === "new" ? 0.5 : 2 }] }) });

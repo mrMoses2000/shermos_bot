@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPatch, type ApiAuth } from "../api/client";
 import type { Order } from "./OrderList";
 
@@ -19,32 +19,55 @@ export function useOrders(initData: ApiAuth, limit = 200) {
   const [message, setMessage] = useState("");
   const [changed, setChanged] = useState(0);
 
-  const load = useCallback(() =>
-    apiGet<{ items?: unknown }>("/api/orders?limit=" + limit, initData)
+  const asked = useRef(0);
+
+  /** `quiet` is the reload that nobody asked for: it only refreshes the orders that are already on the screen. */
+  const load = useCallback((quiet = false) => {
+    const mine = ++asked.current;
+    return apiGet<{ items?: unknown }>("/api/orders?limit=" + limit, initData, quiet ? AbortSignal.timeout(DRAWING_MS) : undefined)
       .then((data) => {
+        // A slow old answer must not bring back the stage from before a decision.
+        if (mine !== asked.current) return;
         const items = Array.isArray(data.items) ? data.items as Order[] : [];
-        // Every answer has new links to the same files. The old link stays, so an open picture is not loaded again.
-        setOrders((old) => items.map((order) => {
-          const before = old?.find((one) => one.request_id === order.request_id);
-          return before?.preview && order.preview && JSON.stringify(before.render_paths) === JSON.stringify(order.render_paths)
-            ? { ...order, preview: before.preview } : order;
-        }));
+        setOrders((old) => {
+          // Every answer has new links to the same files. The old link stays, so an open picture is not loaded again.
+          const fresh = items.map((order) => {
+            const before = old?.find((one) => one.request_id === order.request_id);
+            return before?.preview && order.preview && JSON.stringify(before.render_paths) === JSON.stringify(order.render_paths)
+              ? { ...order, preview: before.preview } : order;
+          });
+          return quiet && old ? old.map((order) => fresh.find((one) => one.request_id === order.request_id) ?? order) : fresh;
+        });
         setFailed(false);
       })
-      .catch(() => { setFailed(true); setOrders((old) => old ?? []); }), [initData, limit]);
+      .catch(() => {
+        if (quiet || mine !== asked.current) return;
+        setFailed(true);
+        setOrders((old) => old ?? []);
+      });
+  }, [initData, limit]);
 
   useEffect(() => { void load(); }, [load]);
 
-  // A picture takes several minutes. It comes into an open list by itself.
+  // A picture takes several minutes. It comes into an open list by itself. The next question waits for the answer to the last one.
   const drawing = orders?.some((order) => order.drawing) ?? false;
   useEffect(() => {
-    if (!drawing) return;
-    const timer = setInterval(() => { if (!document.hidden) void load(); }, DRAWING_MS);
-    return () => clearInterval(timer);
-  }, [drawing, load]);
+    if (!drawing || busy) return;
+    let timer = 0;
+    let over = false;
+    const next = () => {
+      timer = window.setTimeout(async () => {
+        if (!document.hidden) await load(true);
+        if (!over) next();
+      }, DRAWING_MS);
+    };
+    next();
+    return () => { over = true; clearTimeout(timer); };
+  }, [drawing, busy, load]);
 
   const setStatus = useCallback(async (order: Order, status: string) => {
     if (busy) return;
+    asked.current += 1;
     setBusy(true);
     setMessage("");
     try {

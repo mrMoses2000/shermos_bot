@@ -307,6 +307,16 @@ async def test_a_corner_is_never_closed_without_the_word_of_the_client(shop):
     assert (await shop.orders())[0]["details_json"]["glass_type"] == "2" and "проходить" not in shop.sent[-1]
 
 
+async def test_the_word_is_kept_when_the_model_writes_it_only_into_the_calculation(shop):
+    screen = {**DESIGN, "partition_type": "fixed", "add_handle": False, "handle_sections": None}
+    patch = {"mode": "rendering", "step": "confirm", "collected_params": screen}
+    await shop.ask("глухую, без двери", render_partition={**screen, "no_door": True}, state_patch=patch)
+    assert len(await shop.orders()) == 1
+    grey = {**screen, "glass_type": "2"}
+    await shop.ask("сделайте серое", render_partition=grey, state_patch={**patch, "collected_params": grey})
+    assert (await shop.orders())[0]["details_json"]["glass_type"] == "2" and "проходить" not in shop.sent[-1]
+
+
 async def test_no_door_of_a_straight_screen_says_nothing_about_a_corner(shop):
     await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
     assert len(await shop.orders()) == 1
