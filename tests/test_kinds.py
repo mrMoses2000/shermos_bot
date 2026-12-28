@@ -125,10 +125,11 @@ def test_kind_named_after_another_form_is_counted_by_its_own_row():
     cache = PricingCache()
     three = own(cache, "Душевая, 3 створки", {"group": "shower", "opening": "sliding_3"}, 300)
     double = own(cache, "Душевая, две двери", {"group": "shower", "opening": "swing_2"}, 310)
+    screen = own(cache, "Шторка, 2 створки", {"group": "shower", "opening": "sliding_2", "form": "on_bath"}, 320)
     entry = order({"group": "shower", "opening": "sliding", "form": "corner_entry"})
     pentagon = order({"group": "shower", "opening": "swing", "form": "pentagon"})
     bath = order({"group": "shower", "opening": "swing", "form": "on_bath"})
-    for before, key in ((entry, three), (pentagon, double), (bath, double)):
+    for before, key in ((entry, three), (entry, screen), (pentagon, double), (bath, double)):
         params = normalize_render_params(cache.settle({**before, "kind": key}))
         assert cache.product_row(params)["id"] == key, before
 

@@ -110,7 +110,7 @@ def adapt(params: dict, look: dict) -> dict:
     elif form == "corner_entry":
         params.update(shape=_SHAPES["corner"], corner_entry=True, on_bath=False)
     elif form:
-        params.update({"on_bath": True} if form == "on_bath" else {"shape": _SHAPES["straight"], "slide_on_wall": True})
+        params.update({"on_bath": True, "corner_entry": False} if form == "on_bath" else {"shape": _SHAPES["straight"], "slide_on_wall": True})
     else:  # The kind goes with any form, but the form of the previous choice may not go with it.
         params.update({key: False for key in ("on_bath", "corner_entry") if params.get(key) and not fits(opening, key)})
         if params.get("shape") == PENTAGON and not fits(opening, "pentagon"):

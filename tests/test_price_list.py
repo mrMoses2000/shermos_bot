@@ -179,6 +179,14 @@ async def test_preview_counts_by_the_row_that_the_client_gets(cabinet):
     assert (wall["product"], wall["total_price"]) == ("Вдоль стены", 800)
     inside = await ask(cabinet, "POST", "/preview", **asked)
     assert (inside["product"], inside["total_price"]) == ("Раздвижная, 2 створки", 600)
+    # An own kind is chosen by its name, although the standard row says more exactly how it opens.
+    loft = await ask(cabinet, "POST", "/products", name="Лофт с доводчиком", group="framed", opening="sliding", amount=300)
+    for form in ("straight", "on_wall"):
+        named = await ask(cabinet, "POST", "/preview", **{**asked, "kind": loft["id"]}, form=form)
+        assert (named["product"], named["total_price"]) == ("Лофт с доводчиком", 1200)
+    unpriced = await ask(cabinet, "POST", "/products", name="Лофт на заказ", group="framed", opening="sliding")
+    named = await ask(cabinet, "POST", "/preview", **{**asked, "kind": unpriced["id"]})
+    assert (named["product"], named["total_price"]) == ("Лофт на заказ", None)
     # Two equal looks: the client chooses by name, so the chosen row counts.
     await ask(cabinet, "POST", "/products", name="Лофт премиум", group="framed", opening="sliding_2", amount=210)
     assert (await ask(cabinet, "POST", "/preview", **asked))["total_price"] == 600

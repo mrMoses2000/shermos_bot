@@ -277,8 +277,8 @@ async def preview(asked: Preview, pool=Depends(get_pool)):
     look = _checked(look["group"], look["opening"], asked.form or look.get("form"))
     params = {**asked.model_dump(exclude_none=True, exclude={"form"}), **kinds.params_of(look), "shape_side": "left"}
     params = pricing_cache.settle(normalize_render_params(params))
-    # The client does not name a general row. If the owner has a closer one for this form, that one counts.
-    if asked.kind not in {row["id"] for row in pricing_cache.product_rows({**params, "kind": None})}:
+    # The client names an own kind of the owner, and then it counts. A general row he does not name: a closer one for this form counts.
+    if row["category"] != "product" and asked.kind not in {row["id"] for row in pricing_cache.product_rows({**params, "kind": None})}:
         params["kind"] = None
     try:
         pricing_cache.require_quotable(params)
