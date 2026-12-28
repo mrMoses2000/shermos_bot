@@ -53,10 +53,12 @@ export function PriceRows({ head, rows }: { head: [string, string]; rows: { key:
 }
 
 /** Rates of the products, matting and the discount. Glass, profile and services have their own blocks. */
-export default function PriceTable({ initData, onPriceSaved, prices }: {
+export default function PriceTable({ initData, onPriceSaved, prices, showers }: {
   initData: ApiAuth;
   onPriceSaved: (price: Price) => void;
   prices: Price[];
+  /** The owner's own kinds of showers. They stand below the rates that the bot counts with. */
+  showers?: ReactNode;
 }) {
   const { cell, problem } = usePriceCells(initData, onPriceSaved);
   const order = Object.keys(PRODUCTS);
@@ -64,6 +66,8 @@ export default function PriceTable({ initData, onPriceSaved, prices }: {
     .filter((p) => p.category === "base" && metadataOf(p).partition_type)
     .sort((a, b) => order.indexOf(String(metadataOf(a).partition_type)) - order.indexOf(String(metadataOf(b).partition_type)));
   const others = prices.filter((p) => p.category === "base" && metadataOf(p).family);
+  const isShower = (p: Price) => String(metadataOf(p).family).startsWith("shower_");
+  const later = "Цена за м² вместе с фурнитурой. Пока её нет, бот говорит, что цену назовёт мастер после замера.";
   const matting = prices.filter(isMatting);
   const projects = prices.filter((p) => p.category === "project");
   const rules = prices.filter((p) => p.category === "modifier" || p.category === "discount");
@@ -78,11 +82,18 @@ export default function PriceTable({ initData, onPriceSaved, prices }: {
           }))} />
         </Section>
       )}
-      {others.length > 0 && (
-        <Section title="Душевые, цельное стекло и распашные двери" hint="Цена за м² вместе с фурнитурой. Пока её нет, бот говорит, что цену назовёт мастер после замера.">
-          <PriceRows head={["Изделие", "Цена за м²"]} rows={others.map((p) => ({ key: p.id, label: p.name, cell: cell(p) }))} />
-        </Section>
-      )}
+      {(["Душевые", "Цельное стекло и распашные двери"] as const).map((title) => {
+        const rows = others.filter((p) => isShower(p) === (title === "Душевые"));
+        const list = title === "Душевые" ? showers : null;
+        return (rows.length > 0 || list) && (
+          <Section key={title} title={title} hint={later}>
+            {rows.length > 0 && (
+              <PriceRows head={["Изделие", "Цена за м²"]} rows={rows.map((p) => ({ key: p.id, label: p.name, cell: cell(p) }))} />
+            )}
+            {list}
+          </Section>
+        );
+      })}
       {projects.length > 0 && (
         <Section title="Проекты дизайнеров" hint="Цена за м² в сметах по чертежам. Остальные изделия там считаются по таблице выше. Клиентам в чате эти ставки не видны.">
           <PriceRows head={["Изделие", "Цена за м²"]} rows={projects.map((p) => ({

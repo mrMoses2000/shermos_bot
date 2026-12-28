@@ -6,6 +6,7 @@ import type { Material, Price } from "../components/PriceCell";
 import PricePreview from "../components/PricePreview";
 import PriceTable from "../components/PriceTable";
 import Services from "../components/Services";
+import Showers from "../components/Showers";
 import Spinner from "../components/Spinner";
 
 export type PriceHistoryItem = {
@@ -166,6 +167,11 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     }
   };
 
+  const priceAdded = (item: Price) => {
+    setPrices((current) => [...(current || []), item]);
+    if (historyOpenRef.current) void loadHistory();
+  };
+
   if (!prices || !materials) return <Spinner />;
   if (prices.length === 0) {
     return (
@@ -191,11 +197,9 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
         <MaterialCards key={kind} kind={kind} initData={initData} materials={materials} prices={prices}
           onChanged={load} onPriceSaved={priceSaved} />
       ))}
-      <PriceTable initData={initData} prices={prices} onPriceSaved={priceSaved} />
-      <Services initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={(item) => {
-        setPrices((current) => [...(current || []), item]);
-        if (historyOpenRef.current) void loadHistory();
-      }} />
+      <PriceTable initData={initData} prices={prices} onPriceSaved={priceSaved}
+        showers={<Showers initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} />} />
+      <Services initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} />
       <PricePreview initData={initData} materials={materials} prices={prices} />
       <details
         className="table-card price-history"

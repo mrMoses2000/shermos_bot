@@ -372,7 +372,7 @@ class PricingCache:
             lines.append(f"{label}: " + (", ".join(choices) or "нет в наличии"))
         lines.append("Действующие ставки:")
         for key, row in self._prices.items():
-            if key not in self._published or row["category"] in ("glass", "frame", "service", "project"):
+            if key not in self._published or row["category"] in ("glass", "frame", "service", "project", "shower"):
                 continue
             meta = row.get("metadata") or {}
             if meta.get("family"):

@@ -80,9 +80,9 @@ def _actor_phone(request: Request) -> str | None:
 
 @router.get("/prices")
 async def get_prices(pool=Depends(get_pool)):
-    """Rows that take part in calculations, and services, even switched off."""
+    """Rows that take part in calculations. Services and the owner's kinds of showers come even switched off."""
     return {"items": [row for row in await postgres.get_prices(pool)
-                      if row.get("is_active", True) or row["category"] == "service"]}
+                      if row.get("is_active", True) or row["category"] in ("service", "shower")]}
 
 
 class Service(BaseModel):
@@ -125,6 +125,65 @@ async def change_service(price_id: str, patch: ServicePatch, pool=Depends(get_po
     if not row:
         raise HTTPException(404, "Услуга не найдена.")
     pricing_cache._loaded_at = 0
+    return dict(row)
+
+
+class Shower(BaseModel):
+    """A kind of shower as the owner names it. The chat does not count with it until it is matched to what we can draw."""
+    name: str = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=300)
+    amount: Amount | None = None
+    unit: Literal["sqm", "piece"] = "sqm"
+
+
+class ShowerPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=300)
+    unit: Literal["sqm", "piece"] | None = None
+    is_active: bool | None = None
+
+
+async def _shower_name(conn, name: str, own_id: str = "") -> str:
+    name = " ".join(name.split())
+    if not name:
+        raise HTTPException(422, "Введите название душевой.")
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('prices:shower'))")  # Two equal names at the same moment.
+    others = await conn.fetch("SELECT name, is_active FROM prices WHERE category='shower' AND id<>$1", own_id)
+    same = next((row for row in others if row["name"].casefold() == name.casefold()), None)
+    if same:
+        raise HTTPException(409, f"«{same['name']}» уже есть в списке." + ("" if same["is_active"] else " Она убрана, её можно вернуть."))
+    return name
+
+
+@router.post("/showers")
+async def add_shower(item: Shower, request: Request, pool=Depends(get_pool)):
+    async with pool.acquire() as conn, conn.transaction():
+        name = await _shower_name(conn, item.name)
+        price = await conn.fetchrow(
+            """INSERT INTO prices(id,name,category,amount,currency,metadata)
+               VALUES($1,$2,'shower',$3,'USD',$4) RETURNING *""",
+            "shower_" + uuid4().hex[:8], name, Decimal(str(item.amount or 0)),
+            {"unit": item.unit, "note": item.note.strip(), **({"unset": True} if item.amount is None else {})},
+        )
+        if item.amount is not None:
+            await _record(conn, price, None, request)
+    return dict(price)
+
+
+@router.patch("/showers/{price_id}")
+async def change_shower(price_id: str, patch: ShowerPatch, pool=Depends(get_pool)):
+    """Everything but the price: a price is changed like any other one."""
+    about = patch.model_dump(exclude_none=True, include={"note", "unit"})
+    if "note" in about:
+        about["note"] = about["note"].strip()
+    async with pool.acquire() as conn, conn.transaction():
+        name = None if patch.name is None else await _shower_name(conn, patch.name, price_id)
+        row = await conn.fetchrow("""
+            UPDATE prices SET name = coalesce($2, name), metadata = metadata || $3::jsonb, is_active = coalesce($4, is_active)
+            WHERE id=$1 AND category='shower' RETURNING *
+        """, price_id, name, about, patch.is_active)
+    if not row:
+        raise HTTPException(404, "Такой душевой нет в списке.")
     return dict(row)
 
 

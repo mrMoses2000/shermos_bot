@@ -621,6 +621,15 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px var(--space-4); }
 .service-row strong { flex: 1 1 160px; overflow-wrap: anywhere; }
 .service-row .form-select { width: auto; flex: 0 1 200px; }
+.shower-list { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.shower-list-title { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--font-semibold); }
+.shower-list .pricing-section-hint { margin: 0 0 var(--space-1); }
+.shower-name { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.shower-name p { margin: 3px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.4; }
+.service-row.is-off .shower-name { opacity: 0.5; }
+.service-row.is-off .shower-name strong { opacity: 1; }
+.shower-edit, .service-row > .info-banner, .service-row > .error-banner { flex: 1 1 100%; min-width: 0; margin: 0; }
+.shower-edit summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 .preview-sum { grid-column: 1/-1; }
 .preview-sum ul { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); }
 .material-tile summary { cursor: pointer; text-align: center; color: var(--accent); font-size: 14px; font-weight: var(--font-medium); }

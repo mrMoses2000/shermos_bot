@@ -173,6 +173,29 @@ describe("PricingEditor — smoke", () => {
     expect(sent[0].body.name).toBeUndefined();
   });
 
+  it("writes down a kind of shower without a price and says that the bot does not count with it", async () => {
+    const made = { id: "shower_ab", name: "Угловая", category: "shower", amount: 0, currency: "USD", is_active: true,
+      metadata: { unit: "sqm", note: "стекло 8 мм", unset: true } };
+    const sent = await open(({ url, body }) => ({ ...made, ...(url.includes("/showers/") ? body : {}) }));
+    const list = container.querySelector<HTMLElement>(".shower-list")!;
+    expect(list.textContent).toContain("Бот по этому списку пока не считает");
+    const form = [...list.querySelectorAll("summary")].find((one) => one.textContent === "Добавить вид душевой")!.parentElement!.querySelector("form")!;
+    (form.elements.namedItem("name") as HTMLInputElement).value = "Угловая";
+    (form.elements.namedItem("note") as HTMLInputElement).value = "стекло 8 мм";
+    await submit(form);
+    expect(sent[0].url).toContain("/api/pricing/showers");
+    expect(sent[0].body).toEqual({ name: "Угловая", note: "стекло 8 мм", unit: "sqm", amount: null });
+    const row = list.querySelector<HTMLElement>(".service-row")!;
+    expect(row.textContent).toContain("Указать цену");
+    expect(list.textContent).toContain("«Угловая» добавлена в список.");
+
+    await act(async () => { row.querySelector<HTMLButtonElement>("button.btn-secondary")!.click(); await flushAsync(); });
+    expect(sent[1]).toMatchObject({ method: "PATCH", body: { is_active: false } });
+    expect(sent[1].url).toContain("/api/pricing/showers/shower_ab");
+    expect(row.textContent).toContain("Вернуть");
+    expect(row.querySelector('[role="status"]')?.textContent).toBe("«Угловая» убрана. Её можно вернуть.");
+  });
+
   it("switches a service between constant and on request, and checks a sum on the server", async () => {
     const sent = await open(({ url }) => url.includes("/preview")
       ? { total_price: 1265, details: { base_price: 1215, services: [{ name: "Монтаж", amount: 50 }] } }
