@@ -169,11 +169,11 @@ _NO_DOOR = re.compile(
     r"|without\s+(a\s+|any\s+)?door|no\s+door", re.I)
 # These are about one wall of the partition or about the walls of the house, not about the way in.
 _OTHER_WALL = re.compile(r"бок\w*\s+(\w+\s+)?глух\w*|глух\w*\s+(\w+\s+)?бок\w*|глух\w*\s+стен\w*(?!\s+из\s+стекл)", re.I)
-_DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь|эши[кг]|есі[кг]|door)[^.!?\n]*\?", re.I)
+_DOOR_QUESTION = re.compile(r"[^.!?\n]*(двер|глух|проходить внутрь|эши[кг]|есі[кг]|door)[^.!?\n]*\?", re.I)
 _NO = r"(нет|не\s+(нуж\w*|надо|нада|треба)|жок|жоқ|керек\s+(эмес|емес)|кереги\s+жок|no|nope)"
 _REFUSAL = re.compile(rf"{_NO}([\s,.!]+({_NO}|спасибо|рахмат))*[\s.!]*", re.I)
 _AGREES = re.compile(r"(да|ага|ок|окей|хорошо|давай\w*|ооба|макул|иә|жарайды|(по|рас)?счита\w+|(на)?рису\w+|покаж\w+)\b", re.I)
-_UNDECIDED = re.compile(r"усмотр|вс[её]\s+равно|люб(ую|ой|ая)|не\s+(зна|важ|пон|реш)|реш(и|ай)|посовет|как\s+лучше|с\s+двер|билбей|білмей", re.I)
+_UNDECIDED = re.compile(r"усмотр|вс[её]\s+равно|люб(ую|ой|ая)|не\s+(зна|важ|пон|реш)|реш(и|ай)|посовет|как\s+лучше|с\s+двер|билбей|білмей|^\W*(спасибо|рахмат|благодар\w*)\W*$", re.I)
 # An earlier variant as a whole. «Остальное как было» with another shape is not that.
 _BACK = re.compile(r"\bверн\w*\s+(\w+\s+)?(угл|прям|вариант|перв|втор|трет|прошл|прежн)|\bверните?\W*$|\bкак\s+(было|раньше)", re.I)
 _SHAPE = re.compile(r"угл|прям|образн|букв|бурч", re.I)
@@ -204,8 +204,12 @@ def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked
     said = _without_picture(said)
     # Our own question may be followed by news about the picture, so it is also marked in the state, until the next message.
     question = collected.pop("_door_asked", None) == after["shape"] or _DOOR_QUESTION.search(asked)
+    agrees = bool(says_yes(said) or _AGREES.match(said))
+    # «Да» to «раздвижную, распашную или глухую?» chooses nothing.
+    choice = _DOOR_QUESTION.search(asked)
+    vague = _UNDECIDED.search(said) or agrees and choice and re.search(r"\b(или|либо|же|or)\b", choice[0], re.I)
     word = says_no_door(said) or question and _REFUSAL.fullmatch(said) or claimed and (
-        not turned and not _UNDECIDED.search(said) and (question or _NO_DOOR.search(asked) and (says_yes(said) or _AGREES.match(said)))
+        not turned and not vague and (question or agrees and _NO_DOOR.search(asked))
         or _BACK.search(said) and (not _SHAPE.search(said) or re.search(r"\bверн", said, re.I) and not re.search("остальн", said, re.I))
         or another and _SAME.search(said) and not _SHAPE.search(said))
     kept = collected.get("no_door") and not turned

@@ -114,7 +114,7 @@ def test_no_door_needs_the_words_of_the_client():
     assert settled("да, посчитайте", "Тогда глухое стекло, без двери. Посчитать?", first, wish)
     news = "Картинка в интерьере рисуется дольше обычного."
     assert settled("нет, не нужна", news, {**first, "_door_asked": "Г-образная"}, wish) and not settled("нет, не нужна", news, first, wish)
-    for said in ("не знаю", "не понял вопроса", "пока не решили", "не важно", "нет, с дверью", "спасибо", "на твоё усмотрение", "решите сами"):
+    for said in ("не знаю", "не понял вопроса", "пока не решили", "не важно", "нет, с дверью", "спасибо", "на твоё усмотрение", "решите сами", "да", "давайте", "ок"):
         assert not settled(said, ours, first, wish), said
         assert not settled(said, ours, first, {"partition_type": "fixed"}), said
 
