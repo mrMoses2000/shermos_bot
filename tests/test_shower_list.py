@@ -51,6 +51,14 @@ async def test_shower_is_written_down_with_its_price_and_changed_later(cabinet):
     assert [(one["old_amount"], one["new_amount"]) for one in history if one["price_id"] == row["id"]] == [(210.5, 230), (None, 210.5)]
 
 
+async def test_list_keeps_the_order_in_which_it_was_written(cabinet):
+    names = ["Прямая", "Угловая, одна дверь", "Угловая, две двери", "Шторка на ванну", "Ниша", "Без двери"]
+    for name in names:
+        assert (await cabinet.post(URL, json={"name": name})).status_code == 200
+    rows = [row for row in (await cabinet.get("/api/pricing/prices")).json()["items"] if row["category"] == "shower"]
+    assert [row["name"] for row in rows] == names
+
+
 async def test_price_may_be_named_later(cabinet):
     row = (await cabinet.post(URL, json={"name": "Шторка на ванну", "amount": None})).json()
     assert row["metadata"]["unset"] is True

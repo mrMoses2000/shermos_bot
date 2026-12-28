@@ -6,11 +6,13 @@ const UNITS = { sqm: "за м²", piece: "за штуку" };
 const units = Object.entries(UNITS).map(([id, label]) => <option key={id} value={id}>{label}</option>);
 
 /** Kinds of showers in the words of the owner. The bot does not count with them yet, and the page says so. */
-export default function Showers({ initData, prices, onPriceSaved, onAdded }: {
+export default function Showers({ initData, prices, onPriceSaved, onAdded, onRefused }: {
   initData: ApiAuth;
   prices: Price[];
   onPriceSaved: (price: Price) => void;
   onAdded: (price: Price) => void;
+  /** Somebody else could have changed the list, or an answer was lost on the way: read it again. */
+  onRefused: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   /** The answer stands where the owner pressed the button: in the row or above the form. */
@@ -25,7 +27,8 @@ export default function Showers({ initData, prices, onPriceSaved, onAdded }: {
     try { setAnswer({ at, text: await work(), bad: false }); }
     catch (error) {
       const known = error instanceof ApiError && /[а-яё]/i.test(error.detail);
-      setAnswer({ at, text: known ? error.detail : "Не удалось сохранить душевую. Повторите попытку.", bad: true });
+      setAnswer({ at, text: known ? error.detail : "Не удалось сохранить душевую. Проверьте список и повторите попытку.", bad: true });
+      await onRefused().catch(() => undefined);
     } finally { setBusy(false); }
   }
   const patch = (price: Price, fields: Record<string, unknown>, text: string) => void run(price.id, async () => {
@@ -66,7 +69,10 @@ export default function Showers({ initData, prices, onPriceSaved, onAdded }: {
               <form className="material-form" onSubmit={(event) => {
                 event.preventDefault();
                 const fields = new FormData(event.currentTarget);
-                patch(p, { name: String(fields.get("name")), note: String(fields.get("note")) }, "Изменение сохранено.");
+                const now = { name: String(fields.get("name")), note: String(fields.get("note")) };
+                const before = { name: p.name, note: String(meta.note ?? "") };
+                // Only what was edited here: the other field could have been changed on another device.
+                patch(p, { ...(now.name !== before.name && { name: now.name }), ...(now.note !== before.note && { note: now.note }) }, "Изменение сохранено.");
               }}>
                 <input className="form-input" name="name" defaultValue={p.name} maxLength={100} required aria-label={`Название · ${p.name}`} />
                 <textarea className="form-input" name="note" defaultValue={String(meta.note ?? "")} maxLength={300} rows={2} aria-label={`Описание · ${p.name}`} />

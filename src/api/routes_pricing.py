@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from time import time_ns
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -162,7 +163,8 @@ async def add_shower(item: Shower, request: Request, pool=Depends(get_pool)):
         price = await conn.fetchrow(
             """INSERT INTO prices(id,name,category,amount,currency,metadata)
                VALUES($1,$2,'shower',$3,'USD',$4) RETURNING *""",
-            "shower_" + uuid4().hex[:8], name, Decimal(str(item.amount or 0)),
+            # Prices are read in the order of ids, so the list keeps the order in which it was written.
+            f"shower_{time_ns() // 1000:014x}{uuid4().hex[:4]}", name, Decimal(str(item.amount or 0)),
             {"unit": item.unit, "note": item.note.strip(), **({"unset": True} if item.amount is None else {})},
         )
         if item.amount is not None:

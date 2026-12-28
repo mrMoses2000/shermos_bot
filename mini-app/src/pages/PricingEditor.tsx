@@ -198,7 +198,7 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
           onChanged={load} onPriceSaved={priceSaved} />
       ))}
       <PriceTable initData={initData} prices={prices} onPriceSaved={priceSaved}
-        showers={<Showers initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} />} />
+        showers={<Showers initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} onRefused={loadPrices} />} />
       <Services initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} />
       <PricePreview initData={initData} materials={materials} prices={prices} />
       <details

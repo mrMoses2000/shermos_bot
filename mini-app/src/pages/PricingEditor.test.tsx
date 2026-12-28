@@ -106,16 +106,17 @@ describe("PricingEditor — smoke", () => {
   };
   type Sent = { url: string; method: string; body: Record<string, unknown> };
 
-  async function open(answer: (request: Sent) => unknown = () => ({})) {
+  async function open(answer: (request: Sent) => unknown = () => ({}), listed: () => unknown[] = () => catalogue.prices) {
     const sent: Sent[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === "PATCH" || init?.method === "POST") {
         const request = { url, method: init.method, body: JSON.parse(String(init.body)) };
         sent.push(request);
-        return Response.json(answer(request));
+        const made = answer(request);
+        return made instanceof Response ? made : Response.json(made);
       }
-      return Response.json({ items: url.includes("/prices") ? catalogue.prices : url.includes("/materials") ? catalogue.materials : [] });
+      return Response.json({ items: url.includes("/prices") ? listed() : url.includes("/materials") ? catalogue.materials : [] });
     }));
     await act(async () => { root.render(<PricingEditor initData={auth} />); await flushAsync(); });
     return sent;
@@ -194,6 +195,31 @@ describe("PricingEditor — smoke", () => {
     expect(sent[1].url).toContain("/api/pricing/showers/shower_ab");
     expect(row.textContent).toContain("Вернуть");
     expect(row.querySelector('[role="status"]')?.textContent).toBe("«Угловая» убрана. Её можно вернуть.");
+  });
+
+  it("reads the list of showers again after a refusal and sends only what was edited", async () => {
+    const corner = price("shower_1", "Угловая", "shower", 210, { unit: "sqm", note: "" });
+    let listed: unknown[] = catalogue.prices;
+    const sent = await open(({ method }) => {
+      if (method === "PATCH") return { ...corner, metadata: { unit: "sqm", note: "стекло 8 мм" } };
+      listed = [...catalogue.prices, corner];  // Somebody else has added it in the meantime.
+      return Response.json({ detail: "«Угловая» уже есть в списке." }, { status: 409 });
+    }, () => listed);
+    const list = container.querySelector<HTMLElement>(".shower-list")!;
+    expect(list.querySelector(".service-row")).toBeNull();
+    const form = list.querySelector<HTMLFormElement>("form.form-grid")!;
+    (form.elements.namedItem("name") as HTMLInputElement).value = "угловая";
+    await submit(form);
+    await act(flushAsync);
+    expect(list.querySelector('[role="alert"]')?.textContent).toBe("«Угловая» уже есть в списке.");
+    const row = list.querySelector<HTMLElement>(".service-row")!;
+    expect(row.textContent).toContain("Угловая");
+    expect((form.elements.namedItem("name") as HTMLInputElement).value).toBe("угловая");
+
+    const edit = row.querySelector("form")!;
+    (edit.elements.namedItem("note") as HTMLTextAreaElement).value = "стекло 8 мм";
+    await submit(edit);
+    expect(sent[1].body).toEqual({ note: "стекло 8 мм" });
   });
 
   it("switches a service between constant and on request, and checks a sum on the server", async () => {
