@@ -15,6 +15,7 @@ from src.engine.measurement_service import (
     schedule_measurement,
     update_measurement,
 )
+from src.engine.plain_words import says_yes
 from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import merge_render_params, missing_render_params
@@ -159,14 +160,24 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
                 known.pop(key)
 
 
-# The client's own words that there is no door, a wish to have an earlier variant back, and our question about a door.
+# The client's own words that there is no door.
 _NO_DOOR = re.compile(
-    r"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|двер\w*\s+(\w+\s+)?не\s+(нуж|над|нада|треб|буд)|не\s+(нуж|над)\w*\s+двер"
-    r"|просто\s+стекл\w*\s*([,.!]|$)|эшиксиз|есіксіз|(эши[кг]|есі[кг])\w*\s+(\w+\s+)?(жок|жоқ|кере\w+\s+(жок|жоқ|эмес|емес))"
-    r"|without\s+(a\s+)?door|no\s+door", re.I)
-_BACK = re.compile(r"\bверни\w*|\bвернуть\b|\bверн[её]м\w*|\bпрежн|как\s+был|как\s+раньше|кайтар|қайтар", re.I)
-_DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь|эши[кг]|есі[кг])[^.!?\n]*\?", re.I)
-_BARE_NO = re.compile(r"\b(нет|не|жок|жоқ|эмес|емес)\b(?!.*(ручк|тутк|угл|прям|образн|бурч))", re.I | re.S)
+    r"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|сплошн\w*\s+стекл|просто\s+стекл\w*(?!\s*(сер|бронз|риф|мат|тем|тём|проз))"
+    r"|двер\w*\s+(\w+\s+)?не\s+(?!зна|пон|реш|важ|разд|расп|откр)\w+|не\s+(нуж|над|хо[чт]|став|дела)\w*\s+(\w+\s+)?двер"
+    r"|(убер|убра|убир)\w*\s+(\w+\s+)?двер|двер\w*\s+(\w+\s+)?(убер|убра|убир)|проход\w*\s+(есть|рядом|сбоку|останет)|есть\s+проход"
+    r"|эшиксиз|есіксіз|(эши[кг]|есі[кг])\w*\s+(\w+\s+)?(жок|жоқ|кере\w+\s+(жок|жоқ|эмес|емес))"
+    r"|without\s+(a\s+|any\s+)?door|no\s+door", re.I)
+# These are about one wall of the partition or about the walls of the house, not about the way in.
+_OTHER_WALL = re.compile(r"бок\w*\s+(\w+\s+)?глух\w*|глух\w*\s+(\w+\s+)?бок\w*|глух\w*\s+стен\w*(?!\s+из\s+стекл)", re.I)
+_DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь|эши[кг]|есі[кг]|door)[^.!?\n]*\?", re.I)
+_NO = r"(нет|не\s+(нуж\w*|надо|нада|треба)|жок|жоқ|керек\s+(эмес|емес)|кереги\s+жок|no|nope)"
+_REFUSAL = re.compile(rf"{_NO}([\s,.!]+({_NO}|спасибо|рахмат))*[\s.!]*", re.I)
+_AGREES = re.compile(r"(да|ага|ок|окей|хорошо|давай\w*|ооба|макул|иә|жарайды|(по|рас)?счита\w+|(на)?рису\w+|покаж\w+)\b", re.I)
+_UNDECIDED = re.compile(r"усмотр|вс[её]\s+равно|люб(ую|ой|ая)|не\s+(зна|важ|пон|реш)|реш(и|ай)|посовет|как\s+лучше|с\s+двер|билбей|білмей", re.I)
+# An earlier variant as a whole. «Остальное как было» with another shape is not that.
+_BACK = re.compile(r"\bверн\w*\s+(\w+\s+)?(угл|прям|вариант|перв|втор|трет|прошл|прежн)|\bверните?\W*$|\bкак\s+(было|раньше)", re.I)
+_SHAPE = re.compile(r"угл|прям|образн|букв|бурч", re.I)
+_SAME = re.compile(r"(так|тако|таку|таки)\w*\s+же|ушундай|дәл\s+сондай", re.I)
 
 
 def _without_picture(said: str) -> str:
@@ -175,15 +186,15 @@ def _without_picture(said: str) -> str:
 
 
 def says_no_door(said: str) -> bool:
-    """«Боковая глухая» is about one wall and not about the way in."""
-    return bool(_NO_DOOR.search(re.sub(r"бок\w*\s+(\w+\s+)?глух\w*|глух\w*\s+(\w+\s+)?бок\w*", "", _without_picture(said), flags=re.I)))
+    return bool(_NO_DOOR.search(_OTHER_WALL.sub("", _without_picture(said))))
 
 
 def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked: str, another: bool) -> bool:
-    """«Без двери» counts only with the client's own words behind it: said right now, or as the answer to our question.
+    """«Без двери» of the model counts only with the client's own words behind it: said right now, or as the answer to our question.
 
     The model repeats the old word, or decides by itself. An earlier word is about one shape of one partition: a corner closes off
     a place that a straight screen leaves open. ``asked`` is our last message, ``another`` means that a new partition begins.
+    When in doubt the client gets one question. A glass box that nobody can enter is worse.
     """
     told = {**collected, **patch, **action}
     before, after = normalize_render_params(collected), normalize_render_params(told)
@@ -191,10 +202,16 @@ def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked
     claimed = bool(patch.get("no_door") or action.get("no_door"))
     turned = another or bool(collected.get("shape")) and before["shape"] != after["shape"]
     said = _without_picture(said)
-    answer = bool(_DOOR_QUESTION.search(asked))
-    word = says_no_door(said) or answer and len(said.split()) <= 4 and _BARE_NO.search(said) \
-        or claimed and (_BACK.search(said) or answer and not turned)
-    if (kind == "fixed" or kind is None and claimed) and (word or collected.get("no_door") and not turned):
+    # Our own question may be followed by news about the picture, so it is also marked in the state, until the next message.
+    question = collected.pop("_door_asked", None) == after["shape"] or _DOOR_QUESTION.search(asked)
+    word = says_no_door(said) or question and _REFUSAL.fullmatch(said) or claimed and (
+        not turned and not _UNDECIDED.search(said) and (question or _NO_DOOR.search(asked) and (says_yes(said) or _AGREES.match(said)))
+        or _BACK.search(said) and (not _SHAPE.search(said) or re.search(r"\bверн", said, re.I) and not re.search("остальн", said, re.I))
+        or another and _SAME.search(said) and not _SHAPE.search(said))
+    kept = collected.get("no_door") and not turned
+    if kind in (None, "fixed") and (word or kept):
+        if kind is None and not claimed:
+            return False
         for known in (patch, action):
             if known:
                 known["no_door"] = True
@@ -224,7 +241,7 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another"):
+    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another", "_door_asked"):
         patch_collected.pop(key, None)
     another = bool(actions.actions.get("cancel_order"))
     if another:
@@ -249,6 +266,7 @@ async def apply_actions(
                     for known in (current_collected, patch_collected, design, pending_state_patch.get("collected_params") or {})):
         if _settle_no_door(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id), another):
             system_collected_patch["no_door"] = True
+    current_collected.pop("_door_asked", None)
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
@@ -319,7 +337,10 @@ async def apply_actions(
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             missing = missing_render_params(normalized)
             if "no_door" in missing and normalized.get("shape"):
-                system_collected_patch["shape"] = normalized["shape"]  # Then the next answer is about this shape.
+                # The next answer is about this shape. How it opens is unknown again, the model has only guessed.
+                system_collected_patch |= {"shape": normalized["shape"], "_door_asked": normalized["shape"]}
+                for known in (current_collected, patch_collected):
+                    known.pop("partition_type", None)
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.

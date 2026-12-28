@@ -81,30 +81,49 @@ def test_no_door_needs_the_words_of_the_client():
     done = "Готово! Перегородка без двери, 10,8 м². Предварительно 1 053 $. Записать вас на замер?"
     straight = {"place": "room", "shape": "Прямая", "partition_type": "fixed", "no_door": True}
     corner = {"shape": "Г-образная", "partition_type": "fixed", "no_door": True}
+    first, wish = {"place": "room", "shape": "Г-образная"}, {"partition_type": "fixed", "no_door": True}
 
     def settled(said, asked=done, known=straight, patch=corner, another=False):
         known, patch, action = dict(known), dict(patch), {}
         kept = _settle_no_door(known, patch, action, said, asked, another)
-        assert kept == bool({**known, **patch}.get("no_door"))
+        assert not kept or {**known, **patch}["no_door"]
         return kept
 
     # The straight one had no door. That says nothing about a corner.
     for said in ("давайте угловую", "нет, давайте угловую", "не прямую, а угловую", "наверное, лучше угловую", "нет, лучше Г-образную",
                  "она должна повернуть за угол, 2 метра", "всё верно, только угловую сделайте", "угловую, у входа в офис", "угловую, ручка не нужна",
-                 "а замер входит в цену? и сделайте угловую", "угловую, боковая стенка глухая", "[Картинка клиента. Видно: без двери] вот так"):
+                 "а замер входит в цену? и сделайте угловую", "угловую, боковая стенка глухая", "[Картинка клиента. Видно: без двери] вот так",
+                 "давайте угловую, остальное как было", "угловую, стекло прежнее", "угловую, профиль как был", "угловую, верните серое стекло",
+                 "угловую, слева глухая стена дома", "такую же, но угловую"):
         assert not settled(said), said
         assert not settled(said, another=True), said
+    assert not settled("нет, буквой Г", "Прямая без двери, 3 на 2,7, посчитать?")
     for said in ("угловую, тоже без двери", "угловую, глухую", "угловую, дверь там не нужна", "стационарную угловую", "угловую, просто стекло",
-                 "бурчтук, эшиги жок болсун", "эшигинин кереги жок", "есігі керек емес", "верните первый вариант", "сделайте как раньше"):
+                 "бурчтук, эшиги жок болсун", "эшигинин кереги жок", "есігі керек емес", "верните первый вариант", "сделайте как раньше",
+                 "верните прямую", "уберите дверь", "дверь не хочу", "дверь не ставьте", "просто стекло нужно", "просто стеклянную стену",
+                 "сплошное стекло", "проход есть рядом", "no door please"):
         assert settled(said), said
-    # An answer to our own question.
-    for said in ("нет", "нет, не нужна", "не надо", "жок"):
-        assert settled(said, ours) and not settled(said), said
-    assert settled("у нас с другой стороны открыто", ours, {**corner, "no_door": None})
+        assert settled(said, "Какая высота?", first, wish), said
+    assert settled("нужна ещё одна точно такая же", known={}, patch=straight, another=True)
+
+    # An answer to our own question. The model may forget to write it down.
+    for said in ("нет", "нет, не нужна", "не надо", "жок", "Нет, спасибо!"):
+        assert settled(said, ours, first, {"partition_type": "fixed"}) and not settled(said), said
+    assert settled("no", "Do you need a door?", first, wish)
+    assert settled("у нас с другой стороны открыто", ours, first, wish)
+    assert settled("да, посчитайте", "Тогда глухое стекло, без двери. Посчитать?", first, wish)
+    news = "Картинка в интерьере рисуется дольше обычного."
+    assert settled("нет, не нужна", news, {**first, "_door_asked": "Г-образная"}, wish) and not settled("нет, не нужна", news, first, wish)
+    for said in ("не знаю", "не понял вопроса", "пока не решили", "не важно", "нет, с дверью", "спасибо", "на твоё усмотрение", "решите сами"):
+        assert not settled(said, ours, first, wish), said
+        assert not settled(said, ours, first, {"partition_type": "fixed"}), said
+
     # The model decided by itself, or the client chose a door.
-    first = {"place": "room", "shape": "Г-образная"}
-    assert not settled("на твоё усмотрение", "Какая высота?", first) and settled("глухую", "Какая высота?", first)
+    for said in ("на твоё усмотрение", "справа", "3 на 2", "посчитайте"):
+        assert not settled(said, "Какая высота?", first, wish), said
     assert not settled("раздвижную", ours, straight, {"partition_type": "sliding_2", "no_door": True})
-    # Said once, kept for every other change; and the model may forget to write it.
+    # Said once, kept for every other change, also before the model has written how it opens.
     assert settled("сделайте серое", known=straight, patch={"glass_type": "2"})
-    assert settled("глухое стекло, без двери", ours, {**straight, "no_door": None}, {"partition_type": "fixed"})
+    early = {"no_door": True}
+    _settle_no_door(early, {"width_a": 3}, {}, "3 на 2,7", "Какие размеры?", False)
+    assert early == {"no_door": True}
