@@ -21,6 +21,7 @@ export type Order = {
   price?: { total_price?: number | null; on_request?: boolean; currency?: string; total_kgs?: number; usd_kgs?: number };
   created_at?: string;
   preview?: string;
+  drawing?: boolean;
 };
 
 const NEXT: Record<string, [string, string]> = {
@@ -48,9 +49,36 @@ function size(order: Order) {
   return `${widths} × ${d.height} м`.replace(/\./g, ",") + (gap > 0 ? `, до потолка ${String(gap / 10).replace(".", ",")} см` : "");
 }
 
-function picture(order: Order, key = "photo", width = 320) {
+function picture(order: Order, key = "photo", width: 320 | 960 | null = 320) {
   // Only the pictures in the interior are for people. The 3D drafts stay on the server.
-  return order.preview && order.render_paths?.[key] ? `${order.preview}/render/${key}?w=${width}` : null;
+  return order.preview && order.render_paths?.[key] ? `${order.preview}/render/${key}${width ? `?w=${width}` : ""}` : null;
+}
+
+/** What the client has got: one picture of a partition without a door, a door closed and open. A tap opens the full size. */
+function Pictures({ order }: { order: Order }) {
+  const [broken, setBroken] = useState<string[]>([]);
+  const shown = [["photo", "Закрыта"], ["photo_open", "Открыта"]].filter(([key]) => picture(order, key));
+  return (
+    <>
+      {shown.length > 0 && (
+        <div className={shown.length > 1 ? "order-states is-pair" : "order-states"}>
+          {shown.map(([key, label]) => (
+            <figure key={key}>
+              {broken.includes(picture(order, key) ?? "") ? <p className="note">Картинка не загрузилась. Обновите страницу.</p> : (
+                <a href={picture(order, key, null) ?? ""} target="_blank" rel="noreferrer" title="Открыть в полном размере">
+                  <img src={picture(order, key, 960) ?? ""} decoding="async" onError={() => setBroken((old) => [...old, picture(order, key) ?? ""])}
+                    alt={"Перегородка в интерьере" + (shown.length > 1 ? ": " + label.toLowerCase() : "")} />
+                </a>
+              )}
+              {shown.length > 1 && <figcaption>{label}</figcaption>}
+            </figure>
+          ))}
+        </div>
+      )}
+      {order.drawing ? <p className="note">{shown.length ? "Рисуем новую картинку" : "Рисуем картинку"}, она появится здесь сама через несколько минут.</p>
+        : shown.length === 0 && <p className="note">Картинки у этого заказа нет.</p>}
+    </>
+  );
 }
 
 type RowProps = {
@@ -89,6 +117,7 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
       </button>
       {open && (
         <div className="order-more" id={"order-" + number}>
+          <Pictures order={order} />
           <OrderTape position={order.progress} />
           <p className="note">
             Заказ {number}{order.created_at && `, создан ${dayInText(order.created_at, zone)}`}.
@@ -100,16 +129,6 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
             {order.preview && <a href={"https://wa.me/" + order.chat_id} target="_blank" rel="noreferrer">WhatsApp</a>}
             {!isMaster() && <button type="button" onClick={() => openChat(`/api/chats/${order.chat_id}`)}>Переписка</button>}
           </div>
-          {picture(order, "photo_open") && (
-            <div className="order-states">
-              {[["photo", "Закрыта"], ["photo_open", "Открыта"]].map(([key, label]) => (
-                <figure key={key}>
-                  <img src={picture(order, key, 960) ?? ""} alt={"Перегородка в интерьере: " + label.toLowerCase()} loading="lazy" decoding="async" />
-                  <figcaption>{label}</figcaption>
-                </figure>
-              ))}
-            </div>
-          )}
           {Boolean(order.details_json?.client_example) && (
             <figure className="client-example">
               <PrivateImage path={`/api/orders/${encodeURIComponent(order.request_id)}/example`} alt="Фото, которое прислал клиент" />

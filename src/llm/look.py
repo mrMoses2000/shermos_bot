@@ -358,9 +358,12 @@ def _facts(seen: Seen) -> tuple[list[str], list[str]]:
         codes.append(f"shape={_SHAPES[seen.shape]}")
     if seen.opening:
         sliding = seen.opening.startswith("sliding")
-        words.append({"fixed": "без двери", "swing": "распашная дверь"}.get(seen.opening, "раздвижная дверь"))
+        # One picture of a room does not tell that the client wants no door. In a bathroom a pane without a door is usual.
+        hidden = seen.opening == "fixed" and seen.place != "bathroom" and not seen.on_bath
+        words.append("двери не видно (это не значит, что она не нужна, спроси)" if hidden else
+                     {"fixed": "без двери", "swing": "распашная дверь"}.get(seen.opening, "раздвижная дверь"))
         # The number of leaves in a row is only a product choice for a straight partition.
-        if not sliding or seen.shape == "straight":
+        if not hidden and (not sliding or seen.shape == "straight"):
             codes.append(f"partition_type={seen.opening}")
     if seen.corner_entry:
         words.append("вход с угла")

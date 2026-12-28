@@ -304,3 +304,13 @@ def test_two_leaves_and_a_tall_door_are_read_from_the_photo():
     assert "door_full_height=false" in told(door_leaves=1, door_top="transom")
     assert "door_leaves=2" in told(place="bathroom", door_leaves=2) and "door_full_height" not in told(place="bathroom", door_top="full")
     assert "door_" not in told(opening="sliding_2", door_leaves=2, door_top="full")
+
+
+def test_a_photo_without_a_visible_door_is_no_wish_for_glass_without_a_door():
+    def told(**seen):
+        return look.describe(look.Seen(**{"subject": "partition", "place": "room", "shape": "corner", "opening": "fixed", **seen}))
+
+    for hidden in (told(), told(place="office", shape="straight"), told(place=None)):
+        assert "двери не видно" in hidden and "без двери" not in hidden and "partition_type" not in hidden
+    for bathroom in (told(place="bathroom"), told(place=None, on_bath=True)):
+        assert "без двери" in bathroom and "partition_type=fixed" in bathroom

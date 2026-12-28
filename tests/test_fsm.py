@@ -32,6 +32,19 @@ def test_fsm_transitions_and_missing_params():
     )
     assert "handle_wall" in handle_missing
     assert "handle_sections" in handle_missing
+    assert "no_door" in handle_missing
+
+
+def test_glass_without_a_door_needs_the_word_of_the_client():
+    room = {"place": "room", "system": "framed", "shape": "Прямая", "height": 2.5, "width_a": 3, "partition_type": "fixed", "glass_type": "1",
+            "frame_color": "1", "matting": "none", "add_handle": False, "rows": 1, "cols": 2}
+    office = {**room, "place": "office", "system": "frameless"}
+    for wish in (room, office):
+        assert get_missing_params(wish) == ["no_door"] == get_missing_params({**wish, "no_door": False}), wish
+        assert get_missing_params({**wish, "no_door": True}) == []
+        assert "no_door" not in get_missing_params({**wish, "partition_type": "sliding_2"})
+    # A walk-in screen and a glass on a bath have no door more often than not.
+    assert get_missing_params({**office, "place": "bathroom"}) == []
 
 
 def test_format_summary():

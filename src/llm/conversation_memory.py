@@ -51,6 +51,7 @@ _FACT_KEYS = (
     "width_b",
     "width_c",
     "partition_type",
+    "no_door",
     "glass_type",
     "frame_color",
     "matting",

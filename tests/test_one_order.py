@@ -287,3 +287,53 @@ async def test_two_voice_messages_get_one_answer(shop, monkeypatch):
     voice.words.side_effect = RuntimeError
     await shop.chat.handle((await shop.chat.arrive("голосовое", msg_type="voice")).model_copy(update={"media_path": "c.ogg"}))
     assert "Не получилось расслышать" in shop.sent[-1]
+
+
+CORNER = {"shape": "Г-образная", "shape_side": "right", "width_a": 3, "width_b": 2, "rows_front": 1,
+          "cols_front": 3, "rows_side": 1, "cols_side": 2, "add_handle": False, "handle_sections": None}
+
+
+async def test_a_corner_is_never_closed_without_the_word_of_the_client(shop):
+    """28 December: nobody spoke about a door, the bot decided «без двери» and drew a glass box that nobody can enter."""
+    await shop.ask("на твоё усмотрение", change={**CORNER, "partition_type": "fixed"})
+    assert await shop.orders() == [] and "проходить внутрь" in shop.sent[-1]
+    actions_applier.render_partition.assert_not_awaited()
+
+    await shop.ask("без двери, рядом есть проход", change={**CORNER, "partition_type": "fixed", "no_door": True})
+    order = (await shop.orders())[0]
+    assert order["details_json"]["partition_type"] == "fixed" and "no_door" not in order["details_json"]
+    # He has said it once. The next change is not the time to ask again.
+    await shop.ask("сделайте стекло серым", change={**CORNER, "partition_type": "fixed", "glass_type": "2"})
+    assert (await shop.orders())[0]["details_json"]["glass_type"] == "2" and "проходить" not in shop.sent[-1]
+
+
+async def test_no_door_of_a_straight_screen_says_nothing_about_a_corner(shop):
+    await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
+    assert len(await shop.orders()) == 1
+    # The model repeats the old word, and the picture has its own words about a door.
+    corner = {**CORNER, "partition_type": "fixed", "no_door": True}
+    await shop.ask("а давайте угловую, боковая 2 метра справа", change=corner)
+    order = (await shop.orders())[0]
+    assert order["details_json"]["shape"] == "Прямая" and "проходить внутрь" in shop.sent[-1]
+    await shop.ask("дверь не нужна", change=corner)
+    assert (await shop.orders())[0]["details_json"]["shape"] == "Г-образная"
+    # With a door the old word is gone, so it does not come back with the next partition without one.
+    await shop.ask("нет, давайте раздвижную", change={**CORNER, "partition_type": "sliding_2"})
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert (await shop.orders())[0]["details_json"]["partition_type"] == "sliding_2" and "no_door" not in known
+
+
+async def test_the_list_of_orders_tells_which_picture_is_being_drawn(shop, tmp_path):
+    await shop.ask("посчитайте", change={})
+    order = (await shop.orders())[0]["request_id"]
+
+    async def drawing():
+        return (await postgres.list_orders(shop.pool))[0]["drawing"]
+
+    assert await drawing() is True
+    job = await photo_jobs.claim(shop.pool)
+    assert await drawing() is True
+    assert await photo_jobs.complete(shop.pool, order, job["attempt"], f"{tmp_path}/photo_1.jpg")
+    assert await drawing() is False
+    await shop.pool.execute("UPDATE photo_jobs SET status='pending', created_at=now() - interval '2 days'")
+    assert await drawing() is False, "after a day nobody draws it any more"

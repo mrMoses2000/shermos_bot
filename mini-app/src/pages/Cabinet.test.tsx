@@ -103,17 +103,51 @@ describe("Orders", () => {
     expect(asked[0][0]).toContain("/api/orders/a41f7c20-demo/example");
   });
 
-  it("shows a door closed and open once both pictures are there", async () => {
+  it("shows the final picture in every opened order, and a door closed and open", async () => {
     const both = { ...order, request_id: "b2", render_paths: { ...order.render_paths, photo_open: "c.jpg" } };
     server({ "/api/orders": () => ({ items: [order, both] }) });
     await act(async () => root.render(<Orders initData={auth} />));
     act(() => container.querySelectorAll<HTMLButtonElement>(".order-top").forEach((row) => row.click()));
-    expect(container.querySelectorAll(".order-more")).toHaveLength(2);
-    const shown = [...container.querySelectorAll(".order-states figure")];
-    expect(shown.map((one) => [one.textContent, one.querySelector("img")?.getAttribute("src")])).toEqual([
-      ["Закрыта", "https://cabinet.test/o/token/render/photo?w=960"],
-      ["Открыта", "https://cabinet.test/o/token/render/photo_open?w=960"],
+    const shown = [...container.querySelectorAll(".order-more")].map((card) => [...card.querySelectorAll(".order-states figure")]
+      .map((one) => [one.textContent, one.querySelector("img")?.getAttribute("src"), one.querySelector("a")?.getAttribute("href")]));
+    const link = "https://cabinet.test/o/token/render/";
+    expect(shown).toEqual([
+      [["", link + "photo?w=960", link + "photo"]],
+      [["Закрыта", link + "photo?w=960", link + "photo"], ["Открыта", link + "photo_open?w=960", link + "photo_open"]],
     ]);
+    act(() => { container.querySelector(".order-states img")!.dispatchEvent(new Event("error")); });
+    expect(text()).toContain("Картинка не загрузилась. Обновите страницу.");
+    expect(container.querySelectorAll(".order-states img")).toHaveLength(2);
+  });
+
+  it("says that a picture is being drawn and shows it as soon as it is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      let paths: Record<string, string> = { "0deg": "a.png" };
+      let turn = 0;
+      const ready = { ...order, request_id: "b2" };
+      const never = { ...order, request_id: "c3", render_paths: { "0deg": "a.png" } };
+      const send = server({ "/api/orders": () => ({ items: [
+        { ...order, render_paths: paths, drawing: !paths.photo }, ready, never].map((one) => ({ ...one, preview: `https://cabinet.test/o/t${turn}` })) }) });
+      await act(async () => root.render(<Orders initData={auth} />));
+      act(() => container.querySelectorAll<HTMLButtonElement>(".order-top").forEach((row) => row.click()));
+      const cards = () => [...container.querySelectorAll(".order-more")];
+      const image = (card: number) => cards()[card].querySelector(".order-states img")?.getAttribute("src");
+      expect(cards()[0].textContent).toContain("Рисуем картинку, она появится здесь сама через несколько минут.");
+      expect(cards()[1].textContent).not.toContain("Рисуем");
+      expect(cards()[2].textContent).toContain("Картинки у этого заказа нет.");
+      [paths, turn] = [{ "0deg": "a.png", photo: "photo_1.jpg" }, 1];
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      expect(image(0)).toBe("https://cabinet.test/o/t1/render/photo?w=960");
+      expect(image(1)).toBe("https://cabinet.test/o/t0/render/photo?w=960"); // The same file is not loaded again.
+      expect(cards()[0].textContent).not.toContain("Рисуем");
+      const asked = () => send.mock.calls.filter(([url]) => url.startsWith("/api/orders")).length;
+      const before = asked();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+      expect(asked()).toBe(before); // Nothing is drawn any more, so nobody asks again.
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens an order in place, moves it to the next stage and reloads the list", async () => {

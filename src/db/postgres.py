@@ -943,7 +943,9 @@ async def list_orders(
             (SELECT m.status FROM measurements m WHERE m.order_request_id=orders.request_id
              AND m.client_chat_id=orders.chat_id ORDER BY m.id DESC LIMIT 1) AS visit_status,
             (SELECT m.scheduled_time FROM measurements m WHERE m.order_request_id=orders.request_id
-             AND m.client_chat_id=orders.chat_id ORDER BY m.id DESC LIMIT 1) AS visit_time
+             AND m.client_chat_id=orders.chat_id ORDER BY m.id DESC LIMIT 1) AS visit_time,
+            EXISTS (SELECT FROM photo_jobs j WHERE j.request_id=orders.request_id
+             AND j.status IN ('pending', 'rendering') AND j.created_at > now() - interval '1 day') AS drawing
         FROM orders
         {where}
         ORDER BY created_at DESC

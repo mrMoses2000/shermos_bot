@@ -157,6 +157,23 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
                 known.pop(key)
 
 
+_DOOR_WORDS = re.compile(r"двер|глух|проход|вход|эшик|есік|\bdoor", re.I)
+
+
+def _forget_no_door(collected: dict, patch: dict, action: dict, said: str) -> None:
+    """«Без двери» was said about one shape. A corner closes off a place that a straight screen leaves open, so the client is asked again.
+
+    The model repeats the old word in its patch, so it goes from there too, unless the client speaks about the door right now.
+    """
+    told = {**collected, **patch, **action}
+    before, after = normalize_render_params(collected), normalize_render_params(told)
+    has_door = bool(told.get("partition_type")) and after["partition_type"] != "fixed"
+    turned = bool(collected.get("no_door") and collected.get("shape")) and before["shape"] != after["shape"]
+    if has_door or (turned and not _DOOR_WORDS.search(re.sub(r"\[Картинка клиента.*\]", "", said))):
+        for known in (collected, patch, action):
+            known.pop("no_door", None)
+
+
 async def apply_actions(
     actions: ActionsJson,
     chat_id: int,
@@ -196,6 +213,7 @@ async def apply_actions(
         actions.actions["render_partition"] = design
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
+    _forget_no_door(current_collected, patch_collected, design, said)
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
