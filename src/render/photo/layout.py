@@ -207,14 +207,14 @@ def _pull(wall, u, z0, z1, n, radius=0.009, stand=0.045):
             wall.rod("metal", (u, n, z), (u, n + sign * stand, z), radius * 0.8)
 
 
-def _offset_pull(leaf, way, width):
+def _offset_pull(leaf, way, width, top):
     """The bar of a hinged door in a profile. Its posts stand on the profile and carry it over the glass: a black bar in front of
     a black profile is not seen on a closed door, and the client says that there is no handle.
     """
-    post, bar = way * (width - 0.034), way * (width - 0.068)
+    post, bar, high = way * (width - 0.034), way * (width - 0.068), min(1.22, top - 0.12)
     for sign in (-1, 1):
-        leaf.rod("metal", (bar, sign * 0.05, 0.86), (bar, sign * 0.05, 1.22), 0.009)
-        for z in (0.92, 1.16):
+        leaf.rod("metal", (bar, sign * 0.05, high - 0.36), (bar, sign * 0.05, high), 0.009)
+        for z in (high - 0.30, high - 0.06):
             leaf.rod("metal", (post, 0, z), (bar, sign * 0.05, z), 0.007)
 
 
@@ -451,7 +451,7 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
             near, far = sorted((way * 0.004, way * (width - 0.004)))
             _framed_leaf(leaf, near, far, 0.008, top - head - 0.004, rows, bars, zones, stile=0.045)
             if handle:
-                _offset_pull(leaf, way, width)
+                _offset_pull(leaf, way, width, top)
         return
     leaves = LEAVES[kind] if corner is None else 2
     overlap, head = 0.032, 0.075

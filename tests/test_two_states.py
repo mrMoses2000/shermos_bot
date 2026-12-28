@@ -181,6 +181,9 @@ def test_handle_of_a_door_in_a_profile_stands_in_front_of_the_glass():
                     if p["m"] == "metal" and p["k"] == "box" and p["s"][2] > 1]
         assert len(bars) == 2 * int(extra.get("door_leaves", 1))
         assert all(bar["a"][0] + bar["r"] < start or bar["a"][0] - bar["r"] > end for bar in bars for start, end in uprights)
+    for height in (1.0, 1.25, 2.5):  # A low door carries it lower, and never over its own top.
+        plan = build({**ROOM, "partition_type": "swing", "view": "closed", "height": height})
+        assert max(p["b"][2] for p in plan["parts"] if p["k"] == "rod") == pytest.approx(min(1.22, height - 0.12), abs=0.03)
 
 
 @pytest.mark.parametrize("order", [order for order in SLIDING.values() if order["shape"] == "Прямая"])

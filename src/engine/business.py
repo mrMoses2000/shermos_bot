@@ -112,8 +112,8 @@ def door_extras(details: dict) -> str:
 
 
 def handle_place(details: dict) -> str:
-    """«ручка слева, петли справа». Empty where the client has no choice."""
-    if not one_hinged_leaf(details):
+    """«ручка слева, петли справа». Empty where the client has no choice, and for a door that was drawn without a handle."""
+    if not one_hinged_leaf(details) or details.get("add_handle") is False:
         return ""
     return {"Лево": "ручка слева, петли справа", "Право": "ручка справа, петли слева"}.get(details.get("handle_position"), "")
 
@@ -259,11 +259,11 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
     if _matting(old) != _matting(new):
         found.append(f"{_matting(old)} → {_matting(new)}")
     if (side := handle_place(new)) and (not same_kind or side != handle_place(old)):
-        found.append(side)
+        found.append(f"добавили ручку ({side.removeprefix('ручка ')})" if same_kind and old.get("add_handle") is False else side)
     elif bool(old.get("add_handle")) != bool(new.get("add_handle")) and (same_kind or old.get("partition_type") != "swing"):
         # The handle of a hinged door goes away together with the door.
         found.append("добавили ручку" if new.get("add_handle") else "убрали ручку")
-    elif same_kind and new.get("add_handle") and any(old.get(key) != new.get(key) for key in _HANDLE):
+    elif same_kind and new.get("add_handle") and new.get("partition_type") != "swing" and any(old.get(key) != new.get(key) for key in _HANDLE):
         found.append("ручка в другом месте")
     if before == after and any((old.get(key) or None) != (new.get(key) or None) for key in _BARS):
         found.append("другие перемычки")
