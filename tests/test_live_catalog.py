@@ -1,5 +1,6 @@
 """Catalogue consistency across turns in the WhatsApp pilot."""
 
+import contextlib
 import json
 from copy import deepcopy
 from decimal import Decimal
@@ -46,6 +47,7 @@ def shop(monkeypatch):
     monkeypatch.setattr(postgres, "upsert_order_draft", AsyncMock())
     monkeypatch.setattr(postgres, "create_order", AsyncMock(return_value={}))
     monkeypatch.setattr(postgres, "mark_active_order_draft_rendered", AsyncMock())
+    monkeypatch.setattr(actions_applier, "_together", lambda pool, _live: contextlib.nullcontext(pool))
     return cache, prices, materials
 
 
@@ -73,7 +75,7 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     assert "Белый глянцевый" not in prompt and "Медь" in prompt
     assert "Бишкек" in prompt and "88.1 KGS" in prompt
     assert "расчёт устарел" in prompt and state["collected_params"] == {
-        **PARAMS, "_outdated_order_id": "order"}
+        **PARAMS, "_last_order_id": "order"}
     assert ORDER["price"]["total_price"] == 780
 
 

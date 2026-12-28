@@ -181,20 +181,28 @@ def _measurement_section(state: dict[str, Any]) -> str:
 
 def _order_context_section(state: dict[str, Any]) -> str:
     collected = ensure_json_object(state.get("collected_params", {}))
-    rendered_order_id = str(collected.get("_rendered_order_id") or "").strip()
     # The server changes and cancels only the order of this conversation, see _OF_THIS_CONVERSATION.
     others = (" Другие заказы клиента, посчитанные раньше, ты сам не меняешь и не отменяешь. Если он просит об этом, передай просьбу "
               "через ask_master и скажи, что передал. Не говори, что уже отменил или поменял.")
-    if not rendered_order_id:
-        return "Расчёта в этом разговоре ещё нет: cancel_order отменять нечего, новый расчёт будет новым заказом." + others
+    drawn, last = (str(collected.get(key) or "").strip() for key in ("_rendered_order_id", "_last_order_id"))
+    if not (drawn or last):
+        return ("Расчёта в этом разговоре ещё нет, новый расчёт будет новым заказом. cancel_order сейчас только забудет то, что клиент "
+                "назвал." + others)
+    if collected.get("_another"):
+        return (
+            f"Клиент описывает ЕЩЁ ОДНУ перегородку. Прежний заказ, order_request_id: {drawn or last}, остаётся в силе. "
+            "Если он передумал только о новой, вызови \"cancel_order\": true: прежний заказ останется. "
+            "Если отказывается от всего, напиши \"cancel_order\": \"all\"." + others
+        )
     return (
-        f"Расчёт уже сделан, order_request_id: {rendered_order_id}.\n"
+        (f"Расчёт уже сделан, order_request_id: {drawn}.\n" if drawn else
+         f"Последний заказ в этом разговоре, order_request_id: {last}. Чтобы записать на замер, сначала нужен новый расчёт.\n") +
         "Если клиент меняет в этой перегородке что угодно (стекло, цвет, размер, ручку, перемычки, услуги) или возвращается к прежнему "
         "варианту, это тот же заказ: вызови render_partition с новыми значениями, сервер сам обновит заказ и цену. "
         "Если клиент хочет ЕЩЁ ОДНУ перегородку, вдобавок к этой, добавь в actions \"another_partition\": true: этот заказ останется, "
         "а для новой узнай размеры заново.\n"
         "Если клиент ничего не менял, render_partition не вызывай (кроме просьбы показать её открытой или закрытой, когда такой картинки "
-        "ещё нет), просто отвечай и собирай запись на замер. "
+        "ещё нет" + ("" if drawn else ", и согласия на новый расчёт") + "), просто отвечай и собирай запись на замер. "
         "Если клиент отказывается от заказа целиком или просит начать с нуля, вызови cancel_order: это отменит заказ."
         + others
     )
@@ -460,7 +468,7 @@ state_patch обязателен в каждом ответе и должен с
     "render_partition": {{ ... }} | null,
     "schedule_measurement": {{ ... }} | null,
     "update_client_profile": {{ ... }} | null,
-    "cancel_order": true | null,
+    "cancel_order": true | "all" | null,
     "another_partition": true | null,
     "ask_master": "..." | null,
     "urgent": true | null,

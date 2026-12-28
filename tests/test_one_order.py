@@ -450,7 +450,7 @@ async def test_an_outdated_calculation_is_renewed_in_the_same_order(shop):
     await shop.pool.execute("UPDATE orders SET price = jsonb_set(price, '{total_price}', '1')")
     await shop.ask("а сколько сейчас?")
     known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
-    assert "_rendered_order_id" not in known and known["_outdated_order_id"]
+    assert "_rendered_order_id" not in known and known["_last_order_id"]
     await shop.ask("да, посчитайте заново", change={})
     [order] = await shop.orders()
     assert len(order["versions"]) == 1 and "по той же ссылке" in shop.sent[-1]
@@ -480,6 +480,178 @@ async def test_giving_up_the_second_partition_keeps_the_first(shop):
     await shop.ask("сделайте серое", change={"glass_type": "2"})
     [order] = await shop.orders()
     assert order["request_id"] == first["request_id"] and len(order["versions"]) == 1
+
+
+async def _second(shop):
+    await shop.ask("нужна ещё одна, бронза", reply="Какая ширина?", another_partition=True, state_patch={
+        "mode": "collecting", "step": "dims", "collected_params": {"glass_type": "3"}})
+
+
+async def _book(shop, order, **patch):
+    day = f"{_workday(2):%Y-%m-%d}"
+    await postgres.insert_outbound_event(shop.pool, CHAT, "Записать вас на замер?", channel="whatsapp", external_chat_id=str(CHAT))
+    params = {"measurement_date": day, "measurement_time": "17:00", "measurement_name": "Айбек",
+              "measurement_phone": f"+{CHAT}", "measurement_address": "Манаса 1"}
+    await shop.ask("давайте в 17:00", schedule_measurement={
+        "date": day, "time": "17:00", "client_name": "Айбек", "phone": f"+{CHAT}", "address": "Манаса 1"},
+        state_patch={"mode": "scheduling", "step": "measurement", "collected_params": params} | patch)
+    visit = await shop.pool.fetchrow("SELECT * FROM measurements ORDER BY id DESC LIMIT 1")
+    assert visit and visit["order_request_id"] == order, shop.sent[-1]
+    return visit
+
+
+async def test_giving_up_everything_while_a_second_partition_is_described(shop):
+    await shop.ask("посчитайте", change={})
+    await _second(shop)
+    await shop.ask("передумал, ничего не нужно", cancel_order="all")
+    assert [row["status"] for row in await shop.orders()] == ["cancelled"]
+    assert (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"] == {}
+
+
+@pytest.mark.parametrize("command", ["/cancel", "/reset"])
+async def test_a_command_gives_up_the_drawn_order_too(shop, command):
+    await shop.ask("посчитайте", change={})
+    await _second(shop)
+    await shop.chat.handle(await shop.chat.arrive(command, msg_type="command"))
+    assert [row["status"] for row in await shop.orders()] == ["cancelled"]
+
+
+async def test_the_size_found_at_the_visit_goes_into_the_same_order(shop):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]["request_id"]
+    await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    visit = await _book(shop, first)
+    for status in ("confirmed", "completed"):
+        await visits.decide(shop.pool, visit["id"], status)
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert "_rendered_order_id" not in known and known["_last_order_id"] == first
+    await shop.ask("мастер намерил 2,9, поменяйте ширину", change={"width_a": 2.9})
+    [order] = await shop.orders()
+    assert order["details_json"]["width_a"] == 2.9 and len(order["versions"]) == 1
+    assert "Вы его уже согласовали" in (await shop.staff())[-1]
+
+
+async def test_a_visit_for_the_first_order_says_nothing_about_the_second(shop):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]["request_id"]
+    await _second(shop)
+    visit = await _book(shop, first)
+    assert "бронза" not in (visit["notes"] or "") + "".join(await shop.staff())
+    # The second one is not wanted: this is no question about the visit.
+    await shop.ask("вторую не надо", reply="Хорошо, остаётся первая.", cancel_order=True)
+    assert shop.sent[-1] == "Хорошо, остаётся первая."
+    assert await shop.pool.fetchval("SELECT status FROM measurements") == "scheduled" and len(await shop.orders()) == 1
+
+
+async def test_the_visit_of_the_first_order_does_not_close_the_second(shop):
+    await shop.ask("посчитайте", change={})
+    visit = await _book(shop, (await shop.orders())[0]["request_id"])
+    await shop.ask("нужна ещё одна, 2 метра", another_partition=True, change={"width_a": 2})
+    second = (await shop.orders())[1]["request_id"]
+    for status in ("confirmed", "completed"):
+        await visits.decide(shop.pool, visit["id"], status)
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert known["_rendered_order_id"] == second
+    await shop.ask("вторую сделайте серой", change={"width_a": 2, "glass_type": "2"})
+    rows = await shop.orders()
+    assert len(rows) == 2 and rows[1]["details_json"]["glass_type"] == "2"
+
+
+async def test_the_agreed_visit_is_booked_after_a_talk_about_a_second_partition(shop):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]["request_id"]
+    await postgres.insert_outbound_event(shop.pool, CHAT, "Записать вас на замер?", channel="whatsapp", external_chat_id=str(CHAT))
+    await shop.ask("да, хочу замер", reply="На какой день?", visit_agreed=True)
+    await _second(shop)
+    await shop.ask("а нет, вторую не надо", reply="Хорошо", cancel_order=True)
+    await _book(shop, first, mode="collecting")
+
+
+async def test_moving_the_visit_and_one_more_partition_in_one_message(shop):
+    await shop.ask("посчитайте", change={})
+    visit = await _book(shop, (await shop.orders())[0]["request_id"])
+    await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    await shop.ask("нужна ещё одна, 2 метра, а замер давайте в 15:00", another_partition=True, change={"width_a": 2},
+                   update_measurement={"measurement_id": visit["id"], "date": f"{_workday(2):%Y-%m-%d}", "time": "15:00"})
+    first, second = await shop.orders()
+    await shop.ask("спасибо", state_patch={"mode": "collecting", "step": "confirm", "collected_params": {}})
+    await shop.ask("вторую сделайте серой", change={"width_a": 2, "glass_type": "2"})
+    rows = await shop.orders()
+    assert len(rows) == 2 and dict(rows[0]) == dict(first) and rows[1]["details_json"]["glass_type"] == "2"
+
+
+async def test_a_second_calculation_that_failed_does_not_touch_the_first_order(shop, monkeypatch):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]
+    draw = actions_applier.render_partition
+    monkeypatch.setattr(actions_applier, "render_partition", AsyncMock(side_effect=ValueError("Не получилось. Повторим?")))
+    await shop.ask("нужна ещё одна, 2 метра", another_partition=True, change={"width_a": 2})
+    assert shop.sent[-1] == "Не получилось. Повторим?"
+    monkeypatch.setattr(actions_applier, "render_partition", draw)
+    await shop.ask("давайте", change={"width_a": 2})
+    rows = await shop.orders()
+    assert len(rows) == 2 and dict(rows[0]) == dict(first), "the answer to a question went into the first order"
+
+    monkeypatch.setattr(actions_applier, "render_partition", AsyncMock(side_effect=ValueError("Не получилось. Повторим?")))
+    await shop.ask("и третья, 1 метр", another_partition=True, change={"width_a": 1})
+    await shop.ask("нет, тогда не надо", cancel_order=True)
+    assert [row["status"] for row in await shop.orders()] == ["new", "new"]
+
+
+async def test_the_first_order_is_known_again_after_the_second_is_given_up(shop):
+    office = {"place": "office", "object_type": "Переговорная"}
+    await shop.ask("посчитайте", render_partition={**DESIGN, **office},
+                   state_patch={"mode": "rendering", "step": "confirm", "collected_params": {**DESIGN, **office}})
+    first = (await shop.orders())[0]["request_id"]
+    await _second(shop)
+    await shop.ask("а нет, вторую не надо", cancel_order=True)
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert (known["place"], known["width_a"], known["glass_type"], known["object_type"]) == ("office", 3, "1", "Переговорная")
+    await shop.ask("сделайте стекло серым", render_partition={"glass_type": "2"}, state_patch={
+        "mode": "collecting", "step": "confirm", "collected_params": {"place": "office", "glass_type": "2"}})
+    [order] = await shop.orders()
+    assert order["request_id"] == first and order["details_json"]["glass_type"] == "2"
+    # Both wishes in one message.
+    await _second(shop)
+    await shop.ask("вторую не надо, а первую верните с прозрачным", cancel_order=True, render_partition={"glass_type": "1"})
+    [order] = await shop.orders()
+    assert order["details_json"]["glass_type"] == "1" and len(order["versions"]) == 2
+
+
+async def test_an_order_without_its_picture_task_is_not_left_behind(shop, monkeypatch):
+    add = photo_jobs.add
+    monkeypatch.setattr(photo_jobs, "add", AsyncMock(side_effect=ValueError("Не получилось. Повторим?")))
+    await shop.ask("посчитайте", change={})
+    assert await shop.orders() == []
+    monkeypatch.setattr(photo_jobs, "add", add)
+    await shop.ask("давайте", change={})
+    assert len(await shop.orders()) == 1 and "Готово! Расчёт здесь" in shop.sent[-1]
+
+
+async def test_a_change_after_booking_stays_in_the_order_of_the_visit(shop):
+    await shop.ask("посчитайте", change={})
+    visit = await _book(shop, (await shop.orders())[0]["request_id"])
+    await shop.ask("давайте всё-таки серое", change={"glass_type": "2"})
+    [order] = await shop.orders()
+    assert (order["status"], order["details_json"]["glass_type"]) == ("scheduled", "2")
+    assert "Клиент изменил заказ" in (await shop.staff())[-1]
+    # After the visit the same: the master may have found another size.
+    for status in ("confirmed", "completed"):
+        await visits.decide(shop.pool, visit["id"], status)
+    await shop.ask("мастер намерил 2,9", change={"glass_type": "2", "width_a": 2.9})
+    [order] = await shop.orders()
+    assert order["details_json"]["width_a"] == 2.9
+
+
+async def test_an_agreed_order_is_cancelled_by_the_master_only(shop):
+    await shop.ask("посчитайте", change={})
+    await shop.pool.execute("UPDATE orders SET status='confirmed'")
+    await shop.ask("отмените заказ", reply="Хорошо, отменил.", cancel_order=True)
+    [order] = await shop.orders()
+    assert order["status"] == "confirmed" and "передал вашу просьбу" in shop.sent[-1]
+    assert f"Просит отменить заказ {order['request_id'].split('-')[0]}" in (await shop.staff())[-1]
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert known["_rendered_order_id"] == order["request_id"]
 
 
 async def test_a_calculation_that_was_not_written_down_is_found_again(shop, monkeypatch):

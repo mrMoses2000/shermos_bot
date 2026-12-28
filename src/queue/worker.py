@@ -27,7 +27,7 @@ from src.engine.business import price_label, product_name, quote_text
 from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
 from src.db import postgres
 from src.db.redis_client import RedisClient
-from src.llm.actions_applier import apply_actions
+from src.llm.actions_applier import apply_actions, gives_up_second
 from src.llm.actions_parser import FALLBACK, parse_actions
 from src.llm.conversation_memory import refresh_conversation_memory_if_needed
 from src.llm.dialogue import past, pause_note, quoted, with_quote, without_quote
@@ -883,10 +883,15 @@ async def process_client_job(
             from src.engine.visit_decisions import cancellation_help, request_address
             from src.llm.live_catalog import check_catalog_reply
             actions = parsed.actions or {}
-            if actions.get("cancel_order"):
+            if actions.get("cancel_order") and not gives_up_second((state or {}).get("collected_params") or {}, actions):
                 instructions = await cancellation_help(pg_pool, job.chat_id)
                 if instructions:
                     raise ValueError(instructions)
+                order = await postgres.get_rendered_order_draft(pg_pool, job.chat_id)
+                if order and order["order_status"] != "new":
+                    number = order["rendered_order_id"].split("-")[0]
+                    actions = parsed.actions = {"ask_master": f"Просит отменить заказ {number}. Он уже у вас, поэтому сам я его не отменил."}
+                    parsed.reply_text = "Этот заказ уже у мастера, отменить его может только он. Я передал вашу просьбу, он вам напишет."
             change = actions.get("update_measurement") or {}
             if change.get("address"):
                 mid = change.get("measurement_id") or ((state or {}).get("collected_params") or {}).get("_measurement_id")

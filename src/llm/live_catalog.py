@@ -100,7 +100,7 @@ async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict 
     for key in (*unavailable, "_rendered_order_id", "_visit_consent"):
         params.pop(key, None)
     if rid:
-        params["_outdated_order_id"] = rid  # The new calculation belongs to the same order.
+        params["_last_order_id"] = rid  # The new calculation belongs to the same order.
     step = "materials" if unavailable else "confirm"
     state = await postgres.upsert_conversation_state(pool, chat_id, "collecting", step, params)
     return state, context + "\n\n" + "\n".join(notes)

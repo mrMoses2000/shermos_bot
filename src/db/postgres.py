@@ -613,10 +613,11 @@ async def get_active_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
     return _row_to_dict(row, object_fields=("collected_params",))
 
 
-# The order this conversation is about: the one it names, or one drawn after the conversation was saved for the last time.
+# The order this conversation is about is the one it names, see mark_active_order_draft_rendered.
+# _last_order_id: it can still be changed or cancelled, but a visit needs a new calculation first.
 # Without this rule, a client who gave up his last order would have an older one, never mentioned, changed or cancelled.
-_OF_THIS_CONVERSATION = """(s.chat_id IS NULL OR d.updated_at > s.updated_at OR d.rendered_order_id = COALESCE(
-    s.collected_params->>'_rendered_order_id', s.collected_params->>'_outdated_order_id'))"""
+_OF_THIS_CONVERSATION = """d.rendered_order_id = COALESCE(
+    s.collected_params->>'_rendered_order_id', s.collected_params->>'_last_order_id')"""
 
 
 async def get_rendered_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
@@ -630,7 +631,7 @@ async def get_rendered_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
             o.price
         FROM order_drafts d
         JOIN orders o ON o.request_id = d.rendered_order_id
-        LEFT JOIN conversation_state s ON s.chat_id = d.chat_id
+        JOIN conversation_state s ON s.chat_id = d.chat_id
         WHERE d.chat_id=$1
           AND {_OF_THIS_CONVERSATION}
           AND d.status='rendered'
@@ -691,8 +692,10 @@ async def upsert_order_draft(
     return _row_to_dict(row, object_fields=("collected_params",)) or {}
 
 
-async def abandon_current_order_draft(pool, chat_id: int, cancel_order: bool = True) -> dict[str, Any] | None:
-    """The client gives up what he is talking about now. While he describes one more partition, the drawn one stays."""
+async def abandon_current_order_draft(
+    pool, chat_id: int, cancel_order: bool = True, keep_drawn: bool = False
+) -> dict[str, Any] | None:
+    """The client gives up what he is talking about now. ``keep_drawn``: only the partition that is not drawn yet."""
     rows = await pool.fetch(
         f"""
         UPDATE order_drafts u
@@ -703,10 +706,11 @@ async def abandon_current_order_draft(pool, chat_id: int, cancel_order: bool = T
         WHERE u.request_id = d.request_id
           AND d.chat_id=$1
           AND (d.status IN ('collecting', 'confirming', 'rendering')
-               OR d.status='rendered' AND {_OF_THIS_CONVERSATION} AND s.collected_params->>'_another' IS NULL)
+               OR NOT $2 AND d.status='rendered' AND {_OF_THIS_CONVERSATION})
         RETURNING d.request_id, d.rendered_order_id
         """,
         chat_id,
+        keep_drawn,
     )
     if not rows:
         return None
@@ -766,6 +770,7 @@ async def abandon_stale_order_drafts(
 
 
 async def mark_active_order_draft_rendered(pool, chat_id: int, order_request_id: str) -> None:
+    """The calculation is ready. The conversation names its order at once: what follows may fail."""
     await pool.execute(
         """
         UPDATE order_drafts
@@ -779,6 +784,16 @@ async def mark_active_order_draft_rendered(pool, chat_id: int, order_request_id:
             ORDER BY updated_at DESC
             LIMIT 1
         )
+        """,
+        chat_id,
+        order_request_id,
+    )
+    await pool.execute(
+        """
+        INSERT INTO conversation_state (chat_id, collected_params)
+        VALUES ($1, jsonb_build_object('_rendered_order_id', $2::text))
+        ON CONFLICT (chat_id) DO UPDATE SET updated_at=now(),
+            collected_params = (conversation_state.collected_params - '_another' - '_last_order_id') || EXCLUDED.collected_params
         """,
         chat_id,
         order_request_id,
@@ -898,14 +913,16 @@ async def revise_order(
     """Put a changed design into the same order and keep the previous variant. None: the order is closed or in work.
 
     An order that the master has already agreed becomes new again, because it is about something else now.
+    With a visit it stays as it is: the master comes to the same place and finds the new variant there.
     """
     row = await pool.fetchrow(
         """
         UPDATE orders SET
             versions = versions || jsonb_build_object(
                 'at', now(), 'details', details_json, 'price', price, 'change', $5::text),
-            details_json=$2::jsonb, render_paths=$3::jsonb, price=$4::jsonb, status='new', updated_at=now()
-        WHERE request_id=$1 AND status IN ('new', 'confirmed') RETURNING *
+            details_json=$2::jsonb, render_paths=$3::jsonb, price=$4::jsonb, updated_at=now(),
+            status=CASE WHEN status='scheduled' THEN status ELSE 'new' END
+        WHERE request_id=$1 AND status IN ('new', 'scheduled', 'confirmed') RETURNING *
         """,
         request_id, ensure_json_object(details_json), ensure_json_object(render_paths), ensure_json_object(price), change,
     )

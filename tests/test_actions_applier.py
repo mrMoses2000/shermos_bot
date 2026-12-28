@@ -1175,8 +1175,9 @@ async def _saved_state(monkeypatch, collected, actions, **state):
         ActionsJson(reply_text="ok", actions=actions), 10, None,
         {"mode": "idle", "step": "rendering", "collected_params": dict(collected), **state},
         object(), object(), SimpleNamespace())
-    assert len(saved) == 1
-    return saved[0]
+    # One more partition is written down before its calculation too, see apply_actions.
+    assert len(saved) == 1 or len(saved) == 2 and saved[0][2] == saved[1][2] and saved[1][2]["_another"]
+    return saved[-1]
 
 
 @pytest.mark.asyncio

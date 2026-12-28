@@ -251,18 +251,20 @@ async def _close(conn, visit):
     # After a cancelled visit the quote stays in the dialogue, so «Хочу замер» works again.
     # The date goes too, or the next quote offers the cancelled time again.
     forget = ["_measurement_id", "_visit_consent", "measurement_date", "measurement_time"]
-    if visit["status"] == "completed":
-        forget.append("_rendered_order_id")
     await visit_alerts.resolve(conn, visit["id"])
     await conn.execute("""
         UPDATE measurements SET pending_address=NULL, pending_reschedule_at=NULL,
             pending_reschedule_reason=NULL WHERE id=$1
     """, visit["id"])
+    # After the visit, a new one needs a new calculation. The order keeps its name: the master may have found another size.
     await conn.execute("""
         UPDATE conversation_state SET mode='idle', step=NULL,
-            collected_params=collected_params - $3::text[]
+            collected_params = CASE WHEN $4 AND collected_params->>'_rendered_order_id' = COALESCE($5, collected_params->>'_rendered_order_id')
+                THEN (collected_params - $3::text[] - '_rendered_order_id')
+                     || jsonb_build_object('_last_order_id', collected_params->'_rendered_order_id')
+                ELSE collected_params - $3::text[] END
         WHERE chat_id=$1 AND collected_params->>'_measurement_id'=$2
-    """, visit["client_chat_id"], str(visit["id"]), forget)
+    """, visit["client_chat_id"], str(visit["id"]), forget, visit["status"] == "completed", visit["order_request_id"])
 
 
 async def _owned(conn, mid, chat_id):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from src.bot.keyboards import manager_measurement_keyboard
@@ -45,6 +46,8 @@ _MEASUREMENT_FIELD_MAP = {
     "measurement_phone": "телефон",
     "measurement_address": "адрес",
 }
+# What stays known about the drawn order while the client describes one more partition.
+_FIRST = (*_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_last_order_id", "_visit_consent")
 
 
 # «покажите открытой», «с раздвинутыми дверями», «ачык», «ашық», "open".
@@ -57,10 +60,25 @@ def _is_another_place(collected: dict, patch: dict) -> bool:
 
     Before the calculation is ready, a new place only corrects the answer, so the sizes stay.
     """
-    if not (collected.get("_rendered_order_id") or collected.get("_outdated_order_id")) or not patch.get("place"):
+    if not (collected.get("_rendered_order_id") or collected.get("_last_order_id")) or not patch.get("place"):
         return False
     # Orders made before the question about the room existed have no place. All of them were for rooms.
     return patch["place"] != (collected.get("place") or "room")
+
+
+@asynccontextmanager
+async def _together(pool, live: bool):
+    """An order, the task for its picture and its name in the conversation: all or nothing."""
+    if not live:
+        yield pool
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        yield conn
+
+
+def gives_up_second(collected: dict, actions: dict | None) -> bool:
+    """He describes one more partition and gives up only that one. "all" means the drawn one too."""
+    return bool(collected.get("_another")) and (actions or {}).get("cancel_order") not in (None, False, "all")
 
 
 def _names_size(said: str, value) -> bool:
@@ -245,25 +263,27 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent", "_example", "_another"):
+    for key in ("_measurement_id", "_rendered_order_id", "_last_order_id", "_visit_consent", "_example", "_another"):
         patch_collected.pop(key, None)
     another, previous = bool(actions.actions.get("cancel_order")), current_collected
+    only_second = gives_up_second(current_collected, actions.actions)
     if another:
-        # A picture from this very message belongs to the new order. Only the second partition is given up while it is described.
-        first = (*_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent") if (
-            current_collected.get("_another")) else ()
-        current_collected, patch_collected = _start_over(
-            current_collected, patch_collected,
-            keep=(*first, *(("_example",) if (conversation_state or {}).get("new_example") else ())), said=said)
+        # A picture from this very message belongs to the new order.
+        current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
+            *(_FIRST if only_second else ()), *(("_example",) if (conversation_state or {}).get("new_example") else ())), said=said)
+        if only_second:  # The talk is about the first one again.
+            first = current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id")
+            details = (await postgres.get_order(pg_pool, first) or {}).get("details_json") or {}
+            current_collected |= {key: details[key] for key in (*RenderPartitionAction.model_fields, "object_type")
+                                  if details.get(key) is not None}
     elif (_is_another_place(current_collected, patch_collected)
           or actions.actions.get("another_partition") is True
-          and (current_collected.get("_rendered_order_id") or current_collected.get("_outdated_order_id"))
+          and (current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id"))
           and not current_collected.get("_another")):
         another = True
-        current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
-            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent", "_example"), said=said)
+        current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(*_FIRST, "_example"), said=said)
         # The mark stays until the next calculation, which must not touch the first order.
-        if current_collected.get("_rendered_order_id") or current_collected.get("_outdated_order_id"):
+        if current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id"):
             current_collected["_another"] = True
     if design := ensure_json_object(actions.actions.get("render_partition")):
         actions.actions["render_partition"] = design
@@ -286,13 +306,19 @@ async def apply_actions(
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
         if pricing_cache.unavailable_fields(patch_collected):
             raise ValueError("Этого стекла или цвета сейчас нет в наличии. Подобрать похожее?")
+    if another and current_collected.get("_another"):
+        # Before the calculation, which may stop with a question. Without the mark the answer would go into the first order.
+        await postgres.upsert_conversation_state(
+            pg_pool, chat_id, current_mode, (conversation_state or {}).get("step"), merged_collected)
     requested_mode = pending_state_patch.get("mode")
     has_schedule_measurement = bool(actions.actions.get("schedule_measurement"))
     current_step = (conversation_state or {}).get("step")
     if has_schedule_measurement:
         # Block scheduling if it's clearly out of context
         is_scheduling_intent = (requested_mode == "scheduling")
-        is_safe_scheduling_mode = (current_mode == "scheduling")
+        # He agreed to a visit for this very calculation, and talked about something else in between.
+        is_safe_scheduling_mode = current_mode == "scheduling" or live and current_collected.get("_visit_consent") and (
+            current_collected["_visit_consent"] == current_collected.get("_rendered_order_id"))
         
         if not (is_scheduling_intent or is_safe_scheduling_mode):
             logger.warning("schedule_measurement_blocked_wrong_mode", extra={"chat_id": chat_id, "requested_mode": requested_mode, "current_mode": current_mode})
@@ -317,12 +343,14 @@ async def apply_actions(
                 system_collected_patch["_rendered_order_id"] = str(rendered_order_id)
 
     if actions.actions.get("cancel_order"):
-        await postgres.abandon_current_order_draft(pg_pool, chat_id, cancel_order=True)
-        rendered_draft = None
-        system_collected_patch.clear()
-        for key in _MEASUREMENT_FIELD_MAP:
-            patch_collected.pop(key, None)
-            merged_collected.pop(key, None)
+        await postgres.abandon_current_order_draft(
+            pg_pool, chat_id, cancel_order=True, **({"keep_drawn": True} if only_second else {}))
+        if not only_second:
+            rendered_draft = None
+            system_collected_patch.clear()
+            for key in _MEASUREMENT_FIELD_MAP:
+                patch_collected.pop(key, None)
+                merged_collected.pop(key, None)
         result["order_cancelled"] = True
 
     if actions.actions.get("update_client_profile"):
@@ -433,7 +461,7 @@ async def apply_actions(
                     normalized = normalize_render_params(params.model_dump(exclude_none=True))
                     # The same partition with another glass or size is still the same order.
                     revised = existing_order if live and existing_order and not current_collected.get("_another") and (
-                        existing_order["status"] in ("new", "confirmed")) else None
+                        existing_order["status"] in ("new", "scheduled", "confirmed")) else None
                     draft = None if revised else await postgres.get_active_order_draft(pg_pool, chat_id)
                     if revised:
                         request_id = revised["request_id"]
@@ -494,24 +522,25 @@ async def apply_actions(
                             request_id = str(uuid4())
                     if not order:
                         change = ""
-                        order = await postgres.create_order(
-                            pg_pool,
-                            request_id=request_id,
-                            chat_id=chat_id,
-                            details_json=normalized,
-                            render_paths=render_result["render_paths"],
-                            price=price,
-                        )
-                        if live and getattr(settings, "photo_worker_token", ""):
-                            await photo_jobs.add(pg_pool, request_id)
-                        if revised:
-                            await postgres.upsert_order_draft(
-                                pg_pool, chat_id, normalized, status="rendering", request_id=request_id)
-                        await postgres.mark_active_order_draft_rendered(pg_pool, chat_id, request_id)
+                        async with _together(pg_pool, live) as conn:
+                            order = await postgres.create_order(
+                                conn,
+                                request_id=request_id,
+                                chat_id=chat_id,
+                                details_json=normalized,
+                                render_paths=render_result["render_paths"],
+                                price=price,
+                            )
+                            if live and getattr(settings, "photo_worker_token", ""):
+                                await photo_jobs.add(conn, request_id)
+                            if revised:
+                                await postgres.upsert_order_draft(
+                                    conn, chat_id, normalized, status="rendering", request_id=request_id)
+                            await postgres.mark_active_order_draft_rendered(conn, chat_id, request_id)
                     result.update({"render_paths": render_result["render_paths"], "price": price, "order": order})
                     render_created_order = True
                     system_collected_patch["_rendered_order_id"] = request_id
-                    for known in ("_another", "_outdated_order_id"):
+                    for known in ("_another", "_last_order_id"):
                         current_collected.pop(known, None)
                     # In the form of the order, see _forget_end_of_another_wall.
                     for known in (current_collected, patch_collected):
@@ -567,7 +596,8 @@ async def apply_actions(
             if not current_quote(order):
                 raise ValueError("С прошлого раза изменилась цена или наличие. Пересчитать, а потом выбрать время?")
             product_line = f"Что: {describe(order)}\n"
-            wishes = changed_wishes(order, merged_collected, pricing_cache.materials)
+            # What he says about one more partition is no wish for this one.
+            wishes = "" if merged_collected.get("_another") else changed_wishes(order, merged_collected, pricing_cache.materials)
             if wishes:
                 wishes = f"После расчёта клиент выбрал другое: {wishes}. На картинке и в расчёте ещё прежний вариант."
             from src.engine.visit_decisions import wish
