@@ -182,8 +182,11 @@ def _measurement_section(state: dict[str, Any]) -> str:
 def _order_context_section(state: dict[str, Any]) -> str:
     collected = ensure_json_object(state.get("collected_params", {}))
     rendered_order_id = str(collected.get("_rendered_order_id") or "").strip()
+    # The server changes and cancels only the order of this conversation, see _OF_THIS_CONVERSATION.
+    others = (" Другие заказы клиента, посчитанные раньше, ты сам не меняешь и не отменяешь. Если он просит об этом, передай просьбу "
+              "через ask_master и скажи, что передал. Не говори, что уже отменил или поменял.")
     if not rendered_order_id:
-        return "Расчёта в этом разговоре ещё нет."
+        return "Расчёта в этом разговоре ещё нет: cancel_order отменять нечего, новый расчёт будет новым заказом." + others
     return (
         f"Расчёт уже сделан, order_request_id: {rendered_order_id}.\n"
         "Если клиент меняет в этой перегородке что угодно (стекло, цвет, размер, ручку, перемычки, услуги) или возвращается к прежнему "
@@ -193,6 +196,7 @@ def _order_context_section(state: dict[str, Any]) -> str:
         "Если клиент ничего не менял, render_partition не вызывай (кроме просьбы показать её открытой или закрытой, когда такой картинки "
         "ещё нет), просто отвечай и собирай запись на замер. "
         "Если клиент отказывается от заказа целиком или просит начать с нуля, вызови cancel_order: это отменит заказ."
+        + others
     )
 
 
