@@ -441,26 +441,54 @@ async def test_an_open_page_gets_the_whole_answer_only_when_something_is_new(sho
 
 
 @pytest.mark.integration
-async def test_a_client_who_has_not_answered_for_long_carries_the_task(shop, cabinet):
+async def test_a_message_keeps_its_time_when_the_dialogue_notes_it(shop):
+    """The open page counts what is newer than the last words he has seen. In life the dialogue notes everything a moment later."""
+    await shop.came(AZAMAT, "Нужна перегородка", 5)
+    await shop.told(AZAMAT, "Подскажите размеры.", 4)
+    before = await store.timeline(shop.pool, AZAMAT)
+    await shop.talked(AZAMAT, "user", "Нужна перегородка", 4.99)
+    await shop.talked(AZAMAT, "assistant", "Подскажите размеры.", 3.5)
+    after = await store.timeline(shop.pool, AZAMAT)
+    assert [(one["at"], one["text"]) for one in after] == [(one["at"], one["text"]) for one in before] and len(after) == 2
+    # The same words twice: each stays at its own time.
+    await shop.told(AZAMAT, "Подскажите размеры.", 1)
+    await shop.talked(AZAMAT, "assistant", "Подскажите размеры.", 0.9)
+    assert len({one["at"] for one in await store.timeline(shop.pool, AZAMAT)}) == 3
+
+
+@pytest.mark.integration
+async def test_a_client_who_has_not_answered_for_long_carries_the_task(shop, cabinet, monkeypatch):
+    from src.api import routes_chats
+
     await _two_people(shop)
     for chat in (AZAMAT, NURGUL):
         await postgres.upsert_conversation_state(shop.pool, chat, "collecting", None, {})
     await shop.pool.execute("UPDATE business_policy SET followup_hours=1")
-    listed = {one["name"]: one["task"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]}
+    listed = {one["name"]: (one["need"], one["task"]) for one in (await cabinet("/api/chats?undecided=true")).json()["items"]}
     last = await shop.pool.fetchval("SELECT max(id) FROM chat_messages WHERE chat_id=$1", AZAMAT)
-    assert listed == {"Нургуль": None, "Азамат": last}  # She wrote last, so she waits for us.
+    assert listed == {"Нургуль": ("answer", None), "Азамат": ("word", last)}  # She wrote last, so she waits for us.
+    # Those who need something are not pushed out by newer ones, and a client whom the bot is answering right now is no alarm.
+    monkeypatch.setattr(routes_chats, "NEWEST", 2)
+    for number in range(3):
+        await postgres.create_client(shop.pool, 996700000900 + number, f"Новый {number}", "")
+        await shop.talked(996700000900 + number, "user", "Здравствуйте", 1)
+    reply = (await cabinet("/api/chats?undecided=true")).json()
+    assert [one["name"] for one in reply["items"]] == ["Нургуль", "Азамат"] and reply["more"]
+    monkeypatch.setattr(routes_chats, "NEWEST", 300)
+    assert {one["need"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"] if one["name"].startswith("Новый")} == {""}
     # An old agreed order takes him out of the list, a new calculation without an answer brings him back: nobody is lost.
     for number, status in ((1, "confirmed"), (2, "new")):
         await postgres.create_order(shop.pool, f"11111111-2222-4333-8444-{number:012}", AZAMAT, {"shape": "Прямая", "width_a": 3, "height": 2.6}, {}, {"total_price": 10})
         await postgres.update_order_status(shop.pool, f"11111111-2222-4333-8444-{number:012}", status)
-    for number, there in ((2, True), (1, False)):  # The one he is silent about.
-        await postgres.upsert_conversation_state(shop.pool, AZAMAT, "idle", None, {"_rendered_order_id": f"11111111-2222-4333-8444-{number:012}"})
-        assert ("Азамат" in [one["name"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]]) == there
+    # The state names the order he is silent about. While he chooses one more, it still names the agreed one.
+    for number, more, mode_, there in ((2, {}, "idle", True), (1, {}, "idle", False), (1, {"_another": True}, "idle", True), (1, {}, "collecting", True)):
+        await postgres.upsert_conversation_state(shop.pool, AZAMAT, mode_, None, {"_rendered_order_id": f"11111111-2222-4333-8444-{number:012}", **more})
+        assert ("Азамат" in [one["name"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]]) == there, (number, more, mode_)
     # A colleague who tries the bot is no client.
     await postgres.create_client(shop.pool, OWNER, "Владелец", "")
     await shop.talked(OWNER, "assistant", "Подскажите размеры.", 300)
     await postgres.upsert_conversation_state(shop.pool, OWNER, "collecting", None, {})
-    assert not await due_followups(shop.pool)
+    assert OWNER not in [one["chat_id"] for one in await due_followups(shop.pool)]
     assert "task" not in (await cabinet("/api/chats")).json()["items"][0]
 
 

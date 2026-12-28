@@ -43,7 +43,7 @@ export default function PolicyField({ initData, field }: { initData: ApiAuth; fi
       <label htmlFor={field}>{rate ? "Курс · KGS за 1 USD" : "Часы ожидания ответа"}</label>
       <p className="section-subtitle">{rate
         ? "Цены вводите в USD. Курс действует для новых расчётов."
-        : "После паузы в разделе «Замеры» появится задача связаться с клиентом. Введите 0, чтобы отключить, или от 1 до 720 часов."}</p>
+        : "После паузы у клиента появится пометка «Пора написать»: внизу «Обзора» и в «Заказы», вкладка «Без замера». Введите 0, чтобы отключить, или от 1 до 720 часов."}</p>
       {saved === "" && rate && <p className="section-subtitle">Курс пока не задан.</p>}
       {message && <p role="status">{message}</p>}
     </div>

@@ -6,7 +6,7 @@ import Notice from "../components/Notice";
 import { useChat } from "../components/ChatHost";
 import OrderList, { isOpen } from "../components/OrderList";
 import Spinner from "../components/Spinner";
-import Undecided, { need, useUndecided } from "../components/Undecided";
+import Undecided, { useUndecided } from "../components/Undecided";
 import { useOrders } from "../components/useOrders";
 import { useVisits } from "../components/useVisits";
 import { amount, clock, dayInText, dayLabel, plural } from "../format";
@@ -41,8 +41,8 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const next = upcoming[0];
   const calm = upcoming.filter((visit) => !needsDecision(visit)).slice(0, 4);
   const count = waiting.length;
-  const waits = undecided.people.filter((person) => need(person) === "answer").length;
-  const silent = undecided.people.filter((person) => need(person) === "word").length;
+  const waits = undecided.people.filter((person) => person.need === "answer").length;
+  const silent = undecided.people.filter((person) => person.need === "word").length;
   const contacts = undecided.people.slice(0, Math.min(Math.max(waits + silent, 5), 10));
   const todo = [
     waits && `${waits} ${plural(waits, "клиент ждёт", "клиента ждут", "клиентов ждут")} ответа`,
@@ -52,7 +52,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const heading = visits.failed ? "Обзор"
     : count ? `${count} ${plural(count, "дело ждёт", "дела ждут", "дел ждут")} вашего решения`
       : waits ? `${waits} ${plural(waits, "клиент ждёт", "клиента ждут", "клиентов ждут")} ответа`
-        : "Срочных дел нет";
+        : undecided.loaded && !undecided.failed ? "Срочных дел нет" : "Обзор"; // Nothing is claimed that is not known.
 
   return (
     <div className="page-stack is-wide">
@@ -107,7 +107,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
           : !orders.failed && <p className="note">Текущих заказов нет. Новый расчёт из WhatsApp появится здесь.</p>}
       </section>
 
-      {(undecided.failed || undecided.people.length > 0) && (
+      {(undecided.failed || undecided.people.length > 0 || undecided.message) && (
         <section className="block">
           <div className="block-head"><h2>Пока без замера</h2><a href="#orders/undecided">Все контакты</a></div>
           {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты без замера.</p>}

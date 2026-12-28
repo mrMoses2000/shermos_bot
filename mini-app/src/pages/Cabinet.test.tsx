@@ -228,7 +228,7 @@ describe("Dashboard", () => {
       ] },
       "/api/orders": { items: [order] },
       "/api/analytics/dashboard": stats,
-      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: ["А", "Б", "В", "Г", "Д", "Е"].map((name, n) => ({ ...person, chat_id: n + 1, name, waits: false, task: name === "Г" ? 5 : null })) },
+      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: ["Г", "А", "Б", "В", "Д", "Е"].map((name, n) => ({ ...person, chat_id: n + 1, name, waits: false, task: n ? null : 5, need: n ? "" : "word" })) },
     });
     await act(async () => root.render(<ChatHost initData={auth}><Dashboard initData={auth} /></ChatHost>));
     expect(container.querySelector("h1")?.textContent).toBe("2 дела ждут вашего решения"); // Only what stands right under it.
@@ -237,7 +237,7 @@ describe("Dashboard", () => {
     const under = (title: string) => blocks.find((el) => el.querySelector("h2")?.textContent === title)!;
     expect(blocks.map((el) => el.querySelector("h2")?.textContent)).toEqual(
       ["Замеры ждут решения", "Ближайшие замеры", "Текущие заказы", "Пока без замера", "За 30 дней"]);
-    // The silent one comes first, and nobody stands on the page twice.
+    // In the order of the server, and nobody stands on the page twice.
     expect(Array.from(under("Пока без замера").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Г", "А", "Б", "В", "Д"]);
     expect(under("Пока без замера").textContent?.match(/Пора написать/g)).toHaveLength(1);
     expect(container.querySelector('a[href="#orders/undecided"]')).not.toBeNull();
@@ -251,14 +251,13 @@ describe("Dashboard", () => {
     expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
   });
 
-  it("does not hide a client who waits for an answer behind those who are silent", async () => {
-    const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
-    const silent = Array.from({ length: 12 }, (_, n) => ({ ...person, chat_id: n + 10, name: "Молчит " + n, waits: false, task: n + 1, last_at: ago(3000) }));
+  it("says who waits for an answer and how many are not shown", async () => {
+    const silent = Array.from({ length: 12 }, (_, n) => ({ ...person, chat_id: n + 10, name: "Молчит " + n, waits: false, task: n + 1, need: "word" }));
     server({
       "/alerts": { items: [] }, "/api/measurements": { items: [] }, "/api/orders": { items: [] }, "/api/analytics/dashboard": stats,
       "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: [
-        { ...person, chat_id: 1, name: "Только что", task: null, last_at: ago(1) }, // The bot is thinking. No alarm for that.
-        ...silent, { ...person, chat_id: 2, name: "Без ответа", task: null, last_at: ago(120) },
+        { ...person, chat_id: 2, name: "Без ответа", task: null, need: "answer" }, ...silent,
+        { ...person, chat_id: 1, name: "Только что", task: null, need: "" }, // The bot is thinking. No alarm for that.
       ] },
     });
     await act(async () => root.render(<Dashboard initData={auth} />));
@@ -268,6 +267,24 @@ describe("Dashboard", () => {
     expect(names.slice(0, 2)).toEqual(["Без ответа", "Молчит 0"]);
     expect(names).toHaveLength(10);
     expect(text()).toContain("Показаны первые 10, остальные по ссылке");
+  });
+
+  it("does not promise a calm day when it does not know who waits", async () => {
+    server({ "/alerts": { items: [] }, "/api/measurements": { items: [] }, "/api/orders": { items: [] }, "/api/analytics/dashboard": stats });
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    expect(container.querySelector("h1")?.textContent).toBe("Обзор");
+    expect(text()).toContain("Не удалось загрузить контакты");
+  });
+
+  it("tells that the task is closed also when nobody is left in the list", async () => {
+    let items = [{ ...person, stage: "order", stage_words: "заказ в работе", waits: false, task: 5, need: "word" }];
+    server({ "/alerts": { items: [] }, "/api/measurements": { items: [] }, "/api/orders": { items: [] }, "/api/analytics/dashboard": stats,
+      "/api/chats?undecided=true": () => ({ timezone: "Asia/Bishkek", more: false, items }) });
+    await act(async () => root.render(<Dashboard initData={auth} />));
+    items = [];
+    await act(async () => button("Закрыть задачу").click());
+    expect(container.querySelector(".notice")?.textContent).toBe("Задача закрыта.");
+    expect(container.querySelector(".contact")).toBeNull();
   });
 
   it("keeps the page usable when every request fails", async () => {
@@ -344,7 +361,7 @@ describe("Chats", () => {
 
 describe("clients without a visit", () => {
   const master = `x.${btoa(JSON.stringify({ role: "master" }))}.x`;
-  const silent = { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", waits: false, order: "", stage_words: "расчёта ещё нет", task: 77 };
+  const silent = { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", waits: false, order: "", stage_words: "расчёта ещё нет", task: 77, need: "word" };
   const page = <ChatHost initData={auth}><Orders initData={auth} /></ChatHost>;
   const routes = {
     "/api/chats/996700000101": talk, "/api/orders": { items: [order, { ...order, request_id: "c3", preview: undefined }] },
@@ -557,6 +574,21 @@ describe("an open conversation", () => {
     await wait(35000);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(list().textContent).toContain("Новое 1");
+  });
+
+  it("gets new words also when the whole conversation needs 40 seconds", async () => {
+    const answer = send.getMockImplementation()!;
+    send.mockImplementation(async (url: string) => {
+      const reply = await answer(url);
+      if (!("same" in await reply.clone().json())) await new Promise((ready) => setTimeout(ready, 40000));
+      return reply;
+    });
+    messages.push(more(1));
+    await wait(36000);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("не загружаются");
+    await wait(10000);
+    expect(list().textContent).toContain("Новое 1");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("waits for a slow first answer instead of throwing it away", async () => {

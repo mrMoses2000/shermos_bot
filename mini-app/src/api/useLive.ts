@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, type ApiAuth } from "./client";
 
-const FIRST = 60000; // A weak connection may need this long for a whole conversation. Then the page is told «no».
-const LATER = 30000;
+const PATIENCE = 60000; // A weak connection may need this long for a whole conversation.
 const STALE = 20000;
 
 /**
@@ -38,7 +37,12 @@ export function useLive<T extends object>(path: string | null, initData: ApiAuth
       clearTimeout(timer);
       running?.abort();
       const mine = running = new AbortController();
-      timer = setTimeout(() => { mine.abort(); lost(); }, known.good ? LATER : FIRST);
+      const enough = () => { mine.abort(); lost(); };
+      // What he sees may be old by now: he is told so, and the answer is still welcome.
+      timer = known.good ? setTimeout(() => {
+        setTrouble({ path: path!, refused: "" });
+        timer = setTimeout(enough, PATIENCE / 2);
+      }, PATIENCE / 2) : setTimeout(enough, PATIENCE);
       const address = known.mark ? `${path}${path!.includes("?") ? "&" : "?"}seen=${known.mark}` : path!;
       apiGet<(T & { mark?: string }) | { same: true }>(address, initData, mine.signal).then((answer) => {
         if (mine.signal.aborted) return;

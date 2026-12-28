@@ -21,6 +21,7 @@ _DRAWN = re.compile(r"photo_(\d{1,6})(_open)?\.jpg")
 _LINK = "(ссылка на страницу заказа)"
 _NEAR = timedelta(minutes=15)
 _SAME = timedelta(seconds=5)  # A message is noted twice: when it arrives, and with the answer to it.
+_SAVED = timedelta(minutes=2)  # An answer is noted in the dialogue after it has been sent.
 _JOINED = timedelta(hours=12)  # So long a message may be joined to a turn that waited for the limit of the model.
 _FORGET = re.compile(r"\s*/(?:clear|reset)\b", re.I)
 _INNER = re.compile(r"Замер №\d+ перенесён на .+")
@@ -228,17 +229,25 @@ async def timeline(pool, chat_id: int) -> list[dict]:
                 continue
             turn = {"id": -one["id"], "role": "user", "text": one["text"], "at": one["at"]}
             kept.append(turn)
+        # The dialogue notes it a moment later. On the open page a message must not move, or it looks like a new one.
+        turn["at"] = min(turn["at"], one["at"])
         if one["media_path"]:
             media.setdefault(turn["id"], []).append(one)
     # Until 28.12.2026 this line was written for the model only. The client got the notice about the new time.
     kept = [record for record in kept if record["role"] == "user" or not _INNER.fullmatch(record["text"])]
 
-    answers = [(record["at"], _plain(record["text"])) for record in kept if record["role"] != "user"]
+    answers = [(record, _plain(record["text"])) for record in kept if record["role"] != "user"]
     for number, one in enumerate(sent):
         said = _plain(one["text"])
         # The dialogue keeps a quote in its own words and without the link.
-        if not any(abs(at - one["at"]) <= _NEAR and (text == said or one["quote"] and _LINK in text) for at, text in answers):
+        same = [record for record, text in answers
+                if abs(record["at"] - one["at"]) <= _NEAR and (text == said or one["quote"] and _LINK in text)]
+        if not same:
             kept.append({"id": f"n{number}", "role": "assistant", "text": one["text"], "at": one["at"]})
+            continue
+        noted = min(same, key=lambda record: abs(record["at"] - one["at"]))
+        if noted["at"] - one["at"] <= _SAVED:
+            noted["at"] = min(noted["at"], one["at"])  # It was on the page from the moment it was sent.
 
     out, ours = [], []
     for record in sorted(kept, key=lambda record: record["at"]):

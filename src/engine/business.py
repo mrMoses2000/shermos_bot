@@ -282,8 +282,11 @@ async def due_followups(pool, limit: int = 100):
           AND NOT EXISTS (SELECT FROM measurements m WHERE m.client_chat_id=c.chat_id
               AND (m.status IN ('scheduled','confirmed') OR m.updated_at >= msg.created_at))
           AND NOT EXISTS (SELECT FROM inbound_events i WHERE i.chat_id=c.chat_id AND i.created_at > msg.created_at)
+          -- The order he was asked about is settled. While he chooses one more, the state still names the old one.
           AND NOT EXISTS (SELECT FROM orders o WHERE o.request_id=s.collected_params->>'_rendered_order_id'
-              AND o.status IN ('confirmed','in_progress','completed','cancelled'))
+              AND s.collected_params->>'_another' IS DISTINCT FROM 'true'
+              AND (o.status IN ('completed','cancelled')
+                   OR o.status IN ('confirmed','in_progress') AND s.mode NOT IN ('collecting','confirming','scheduling')))
           AND c.chat_id <> ALL ($2::bigint[])
         ORDER BY msg.created_at LIMIT $1
     """, limit, [int(phone) for phone in settings.manager_whatsapp_numbers_list])

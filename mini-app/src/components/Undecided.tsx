@@ -5,21 +5,12 @@ import { digits, moment, ZONE } from "../format";
 import { useChat } from "./ChatHost";
 import type { Person } from "./Conversation";
 
-/** ``task``: he has not answered for long, and it is time to write to him. */
-export type Contact = Person & { task: number | null };
-
-const LATE = 10 * 60000; // The bot needs a minute. When nobody has answered for this long, something is wrong.
-
-/** What a person has to do about him: answer, write first, or nothing. */
-export function need(person: Contact): "answer" | "word" | "" {
-  if (person.waits) return Date.now() - Date.parse(person.last_at) > LATE ? "answer" : "";
-  return person.task != null ? "word" : "";
-}
-const order = { answer: 0, word: 1, "": 2 };
+/** ``need``: what a person has to do about him, answer or write first. ``task``: our message that he has left without an answer. */
+export type Contact = Person & { task: number | null; need: "answer" | "word" | "" };
 
 /** Clients who wrote to the bot, but have no visit and no agreed order. Only the owner may ask for them.
  *  ``changed`` grows after each decision on the page: it may bring a client into the list or take him out.
- *  First those who wait for an answer, then those who have gone silent, then the rest, and the newest first among each. */
+ *  The server puts those first who wait for an answer, then those who have gone silent, then the rest. */
 export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
   const [closed, setClosed] = useState<number[]>([]);
   const { data, failed } = useLive<{ items: Contact[]; more: boolean; timezone: string }>(
@@ -27,14 +18,15 @@ export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
-  async function close(task: number) {
+  async function close({ task, stage }: Contact) {
     if (busy) return;
     setBusy(true);
     setMessage("");
     try {
       await apiPost(`/api/measurements/followups/${task}/dismiss`, initData, {});
-      setClosed((old) => [...old, task]);
-      setMessage("Задача закрыта. Клиент остаётся в разделе «Заказы», вкладка «Без замера».");
+      setClosed((old) => [...old, task!]);
+      // A client with an agreed order was here only because of the task.
+      setMessage("Задача закрыта." + (stage === "open" ? " Клиент остаётся в разделе «Заказы», вкладка «Без замера»." : ""));
     } catch {
       setMessage("Задача не закрылась. Повторите через минуту.");
     } finally {
@@ -43,12 +35,11 @@ export function useUndecided(initData: ApiAuth, changed: number, owner = true) {
   }
 
   const people = (data?.items ?? [])
-    .map((person) => (person.task != null && closed.includes(person.task) ? { ...person, task: null } : person))
-    .sort((a, b) => order[need(a)] - order[need(b)]);
+    .map((person): Contact => (person.task != null && closed.includes(person.task) ? { ...person, task: null, need: "" } : person));
   return { people, loaded: Boolean(data), more: data?.more ?? false, zone: data?.timezone ?? ZONE, failed, busy, message, setMessage, close };
 }
 
-type Props = { people: Contact[]; zone: string; busy: boolean; onClose: (task: number) => void; details?: boolean };
+type Props = { people: Contact[]; zone: string; busy: boolean; onClose: (person: Contact) => void; details?: boolean };
 
 /** ``details`` adds what was calculated for him and the last words. */
 export default function Undecided({ people, zone, busy, onClose, details = false }: Props) {
@@ -73,7 +64,7 @@ export default function Undecided({ people, zone, busy, onClose, details = false
               <a href={"https://wa.me/" + digits(person.phone)} className="btn btn-primary" target="_blank" rel="noreferrer">Открыть WhatsApp</a>
               <button type="button" className="btn btn-secondary" onClick={() => openChat(`/api/chats/${person.chat_id}`)}>Переписка</button>
               {person.task != null && (
-                <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onClose(person.task!)}>Закрыть задачу</button>
+                <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onClose(person)}>Закрыть задачу</button>
               )}
             </div>
           </article>

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
 
@@ -20,6 +21,7 @@ from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 NEWEST = 300
+LATE = timedelta(minutes=10)  # The bot needs a minute. When nobody has answered for this long, something is wrong.
 router = APIRouter(tags=["chats"], dependencies=[Depends(require_auth)])
 
 
@@ -56,12 +58,21 @@ def _new(answer: dict, seen: str) -> dict:
 
 @router.get("/api/chats", dependencies=[Depends(_owner)])
 async def list_chats(q: str = Query("", max_length=80), undecided: bool = False, seen: str = Query("", max_length=40), pool=Depends(get_pool)):
-    """The newest ones. The page asks again and again, so older ones come only when he looks for them with ``q``."""
-    # Those who have not answered for long: ``task`` is the message that waits for an answer.
-    due = {one["chat_id"]: one["last_id"] for one in await due_followups(pool, 5000)} if undecided else {}
-    found = await store.people(pool, NEWEST + 1, q, undecided, due)
+    """The newest ones. The page asks again and again, so older ones come only when he looks for them with ``q``.
+
+    Clients without a visit are a list of things to do. ``need`` is what a person has to do about him: «answer», or «word», which
+    means to write first. ``task`` is our message that he has left without an answer. These clients come first and are never cut off
+    by newer ones."""
     if undecided:
-        found = [{**one, "task": due.get(one["chat_id"])} for one in found]
+        due = {one["chat_id"]: one["last_id"] for one in await due_followups(pool, 5000)}
+        found = await store.people(pool, words=q, undecided=True, also=due)
+        for one in found:
+            one["task"] = due.get(one["chat_id"])
+            late = one["waits"] and datetime.now(UTC) - one["last_at"] > LATE
+            one["need"] = "answer" if late else "word" if one["task"] is not None else ""
+        found.sort(key=lambda one: ("answer", "word", "").index(one["need"]))
+    else:
+        found = await store.people(pool, NEWEST + 1, q)
     return _new({"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}, seen)
 
 
