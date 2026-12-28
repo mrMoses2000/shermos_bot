@@ -3,9 +3,9 @@ import { useChat } from "./ChatHost";
 import type { Decide } from "./MeasurementCalendar";
 import type { Followup } from "./useVisits";
 
-type Props = { tasks: Followup[]; zone: string; busy: boolean; decide: Decide; owner: boolean };
+type Props = { tasks: Followup[]; zone: string; busy: boolean; decide: Decide; owner?: boolean };
 
-export default function Followups({ tasks, zone, busy, decide, owner }: Props) {
+export default function Followups({ tasks, zone, busy, decide, owner = false }: Props) {
   const open = useChat();
   return (
     <div className="sheet">

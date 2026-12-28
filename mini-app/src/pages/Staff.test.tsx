@@ -90,6 +90,12 @@ it("sends the exact pending address and shows the server conflict without claimi
 });
 
 it("closes a task by its last message id, without sending a chat message", async () => {
+  // Only a master has this list here. The owner has it among the clients without a visit.
+  vi.stubGlobal("fetch", async () => Response.json({ timezone: "Asia/Bishkek", items: [] }));
+  await act(async () => root.render(<Measurements initData={auth}/>));
+  expect(container.textContent).not.toContain("Связаться");
+  act(() => root.render(<p/>));
+  vi.stubGlobal("localStorage", { getItem: () => `x.${btoa(JSON.stringify({ role: "master" }))}.x`, setItem() {}, removeItem() {} });
   const send = vi.fn(async (url: string, _init: RequestInit) => Response.json({
     timezone: "Asia/Bishkek",
     items: url.endsWith("/followups") ? [{name:"Тест", chat_id:42, last_id:567, last_at:"2026-12-01T10:00:00Z"}] : [],

@@ -57,7 +57,8 @@ export default function Orders({ initData }: { initData: ApiAuth }) {
         <>
           {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты. Проверьте интернет, список обновится сам.</p>}
           {!undecided.loaded && !undecided.failed && <Spinner />}
-          {people.length > 0 && <Undecided people={people} zone={undecided.zone} />}
+          <Notice text={undecided.message} onClose={() => undecided.setMessage("")} />
+          {people.length > 0 && <Undecided people={people} zone={undecided.zone} busy={undecided.busy} onClose={undecided.close} details />}
           {undecided.more && <p className="section-subtitle">Показаны последние {people.length}. Остальных найдёт поиск в разделе <a href="#chats">Переписки</a>.</p>}
           {undecided.loaded && people.length === 0 && (
             <div className="empty-state"><p>Таких клиентов нет. Со всеми, кто писал, назначен замер или согласован заказ.</p></div>

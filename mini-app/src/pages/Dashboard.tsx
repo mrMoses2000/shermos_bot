@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { apiGet, type ApiAuth } from "../api/client";
-import { isMaster } from "../auth";
 import Followups from "../components/Followups";
 import MeasurementAlerts from "../components/MeasurementAlerts";
 import { isActive, VisitCard, type Measurement } from "../components/MeasurementCalendar";
 import Notice from "../components/Notice";
+import { useChat } from "../components/ChatHost";
 import OrderList, { isOpen } from "../components/OrderList";
 import Spinner from "../components/Spinner";
 import Undecided, { useUndecided } from "../components/Undecided";
@@ -26,6 +26,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const visits = useVisits(initData);
   const orders = useOrders(initData, 50);
   const undecided = useUndecided(initData, visits.changed + orders.changed);
+  const openChat = useChat();
   const [stats, setStats] = useState<Stats | null>(null);
   const [statsFailed, setStatsFailed] = useState(false);
 
@@ -40,8 +41,12 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
   const upcoming = byTime.filter((visit) => Date.parse(visit.scheduled_time) > Date.now());
   const next = upcoming[0];
   const calm = upcoming.filter((visit) => !needsDecision(visit)).slice(0, 4);
-  const tasks = visits.tasks ?? [];
-  const count = waiting.length + tasks.length;
+  const count = waiting.length;
+  // One client stands on the page once. Those who are silent come first among the clients without a visit.
+  const silent = undecided.people.filter((person) => person.task != null);
+  const contacts = [...silent, ...undecided.people.filter((person) => person.task == null)].slice(0, 5);
+  const listed = new Set(undecided.people.map((person) => person.chat_id));
+  const tasks = undecided.loaded || undecided.failed ? (visits.tasks ?? []).filter((task) => !listed.has(task.chat_id)) : [];
   const latest = orders.orders.filter(isOpen).slice(0, 3);
   const heading = visits.failed ? "Обзор"
     : count ? `${count} ${plural(count, "дело ждёт", "дела ждут", "дел ждут")} вашего решения`
@@ -54,6 +59,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
           <h1 className="section-title">{heading}</h1>
           <p className="section-subtitle">
             {next ? `Ближайший замер ${dayInText(next.scheduled_time, zone)}, ${clock(next.scheduled_time, zone)}.` : "Назначенных замеров нет."}
+            {silent.length > 0 && ` Без замера: ${silent.length} ${plural(silent.length, "клиенту", "клиентам", "клиентам")} пора написать, ${silent.length === 1 ? "он" : "они"} внизу.`}
           </p>
         </div>
         <a href="#gallery/add" className="btn btn-secondary">Загрузить фото работы</a>
@@ -74,12 +80,6 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
           </div>
         </section>
       )}
-      {tasks.length > 0 && (
-        <section className="block">
-          <h2>Напишите клиентам</h2>
-          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} owner={!isMaster()} />
-        </section>
-      )}
 
       <section className="block">
         <div className="block-head"><h2>Ближайшие замеры</h2><a href="#measurements">Все замеры</a></div>
@@ -90,6 +90,7 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
                 <strong>{clock(visit.scheduled_time, zone)}</strong>
                 <span>{dayLabel(visit.scheduled_time, zone)}</span>
                 <span>{visit.address || "Адрес не указан"}{visit.client_name && ` · ${visit.client_name}`}</span>
+                <div className="links"><button type="button" onClick={() => openChat(`/api/measurements/${visit.id}/chat`)}>Переписка</button></div>
               </li>
             ))}
           </ol>
@@ -108,7 +109,14 @@ export default function Dashboard({ initData }: { initData: ApiAuth }) {
         <section className="block">
           <div className="block-head"><h2>Пока без замера</h2><a href="#orders/undecided">Все контакты</a></div>
           {undecided.failed && <p role="alert" className="error-banner">Не удалось загрузить контакты без замера.</p>}
-          {undecided.people.length > 0 && <Undecided people={undecided.people.slice(0, 3)} zone={undecided.zone} />}
+          <Notice text={undecided.message} onClose={() => undecided.setMessage("")} />
+          {contacts.length > 0 && <Undecided people={contacts} zone={undecided.zone} busy={undecided.busy} onClose={undecided.close} />}
+        </section>
+      )}
+      {tasks.length > 0 && (
+        <section className="block">
+          <h2>Напишите клиентам</h2>
+          <Followups tasks={tasks} zone={zone} busy={busy} decide={decide} owner />
         </section>
       )}
 

@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiGet, type ApiAuth } from "../api/client";
+import { useLive } from "../api/useLive";
 import Conversation, { type Person } from "../components/Conversation";
 import Spinner from "../components/Spinner";
-import { TalkLines } from "../components/Undecided";
-import { digits, ZONE } from "../format";
+import { digits, moment } from "../format";
 
-const REFRESH = 30000;
 type Found = { items: Person[]; more: boolean; timezone: string };
 const filters: Array<[string, (person: Person) => boolean]> = [
   ["Все", () => true],
@@ -16,24 +15,16 @@ const filters: Array<[string, (person: Person) => boolean]> = [
 const opened = () => location.hash.match(/^#chats\/(\d{5,20})$/)?.[1] ?? "";
 
 export default function Chats({ initData }: { initData: ApiAuth }) {
-  const [people, setPeople] = useState<Person[] | null>(null);
-  const [zone, setZone] = useState(ZONE);
-  const [failed, setFailed] = useState(false);
-  const [more, setMore] = useState(false);
+  const { data, failed } = useLive<Found>("/api/chats", initData, 10000);
   const [older, setOlder] = useState<Person[]>([]);
+  const [lost, setLost] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(0);
   const [chat, setChat] = useState(opened);
   const shown = useRef(chat);
   const fromList = useRef(false);
 
-  const load = useCallback(() => apiGet<Found>("/api/chats", initData)
-    .then((data) => { setPeople(data.items); setMore(data.more); setZone(data.timezone); setFailed(false); })
-    .catch(() => { setFailed(true); setPeople((old) => old ?? []); }), [initData]);
-
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => { if (!document.hidden) void load(); }, REFRESH);
     const follow = () => {
       if (opened() === shown.current) return;
       fromList.current = !shown.current;
@@ -41,22 +32,20 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
       setChat(shown.current);
     };
     window.addEventListener("hashchange", follow);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("hashchange", follow);
-    };
-  }, [load]);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
 
   // The list holds the newest. When there are older ones, the server looks for them.
-  const wanted = more ? query.trim() : "";
+  const wanted = data?.more ? query.trim() : "";
   useEffect(() => {
     setOlder([]);
+    setLost(false);
     if (wanted.length < 2) return;
     let ignore = false;
     const timer = setTimeout(() => {
       apiGet<Found>("/api/chats?q=" + encodeURIComponent(wanted), initData)
-        .then((data) => { if (!ignore) setOlder(data.items); })
-        .catch(() => { if (!ignore) setFailed(true); });
+        .then((found) => { if (!ignore) setOlder(found.items); })
+        .catch(() => { if (!ignore) setLost(true); });
     }, 300);
     return () => { ignore = true; clearTimeout(timer); };
   }, [wanted, initData]);
@@ -70,7 +59,8 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
     else history.replaceState(null, "", "#chats");
   }
 
-  if (!people) return <Spinner />;
+  if (!data && !failed) return <Spinner />;
+  const people = data?.items ?? [];
   const words = query.toLowerCase().trim();
   const number = digits(words);
   const known = new Set(people.map((person) => person.chat_id));
@@ -85,7 +75,7 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
         <h1 className="section-title">Переписки</h1>
         <p className="section-subtitle">Все, кто писал боту в WhatsApp, и с замером, и без. Новые сверху.</p>
       </div>
-      {failed && <p role="alert" className="error-banner">Не удалось загрузить переписки. Проверьте интернет, список обновится сам.</p>}
+      {(failed || lost) && <p role="alert" className="error-banner">Не удалось загрузить переписки. Проверьте интернет, список обновится сам.</p>}
       {people.length > 0 && (
         <>
           <input className="form-input" type="search" aria-label="Поиск переписки" placeholder="Имя, телефон, адрес или изделие"
@@ -103,13 +93,17 @@ export default function Chats({ initData }: { initData: ApiAuth }) {
         <div className="sheet">
           {visible.map((person) => (
             <a className="talk" key={person.chat_id} href={"#chats/" + person.chat_id}>
-              <TalkLines person={person} zone={zone} />
+              <h2>{person.name || person.phone}</h2>
+              <time dateTime={person.last_at}>{moment(person.last_at, data?.timezone)}</time>
+              <p>{[person.name && person.phone, person.colleague && "сотрудник", person.stage_words].filter(Boolean).join(", ")}
+                {person.waits && <span className="talk-waits">, ждёт ответа</span>}</p>
+              {person.last_words && <p className="talk-last">{person.last_words}</p>}
             </a>
           ))}
         </div>
       )}
-      {more && !words && <p className="section-subtitle">Показаны последние {people.length}. Более старые найдёт поиск по имени, номеру или адресу.</p>}
-      {!failed && visible.length === 0 && (
+      {data?.more && !words && <p className="section-subtitle">Показаны последние {people.length}. Более старые найдёт поиск по имени, номеру или адресу.</p>}
+      {!failed && !lost && visible.length === 0 && (
         <div className="empty-state"><p>{people.length ? "Таких переписок нет. Проверьте имя, номер или фильтр." : "Переписок пока нет. Первая появится, когда клиент напишет боту."}</p></div>
       )}
       {chat && <Conversation key={chat} base={"/api/chats/" + chat} initData={initData} onClose={close} />}

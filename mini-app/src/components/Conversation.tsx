@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
-import { apiBlob, apiGet, type ApiAuth } from "../api/client";
-import { clock, dateKey, dayLabel, digits } from "../format";
+import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
+import { apiBlob, type ApiAuth } from "../api/client";
+import { useLive } from "../api/useLive";
+import { clock, dateKey, dayLabel, digits, plural } from "../format";
 import Spinner from "./Spinner";
 import "./Conversation.css";
 
@@ -33,7 +34,7 @@ type Message = {
 
 type Talk = { person: Person; messages: Message[]; timezone: string };
 
-const REFRESH = 20000;
+const REFRESH = 4000; // As in a messenger: he sees new words almost at once.
 
 /** The file as an address for <img> and <audio>. It is given only to signed-in staff, so a plain address would not work. */
 function useFile(path: string | null, initData: ApiAuth) {
@@ -124,14 +125,11 @@ export default function Conversation({ base, initData, onClose }: { base: string
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const outside = useRef(false);
-  const [talk, setTalk] = useState<Talk | null>(null);
-  const [failed, setFailed] = useState(false);
+  const had = useRef<number | null>(null);
+  const { data: talk, failed } = useLive<Talk>(base, initData, REFRESH);
+  const [unread, setUnread] = useState(0);
   const [big, setBig] = useState("");
   const [file, setFile] = useState<"" | "making" | "failed">("");
-
-  const load = useCallback(() => apiGet<Talk>(base, initData)
-    .then((data) => { setTalk(data); setFailed(false); })
-    .catch(() => setFailed(true)), [base, initData]);
 
   // Closed while it is still on the page: then the browser returns the focus to the line or button that opened it.
   useLayoutEffect(() => {
@@ -139,16 +137,15 @@ export default function Conversation({ base, initData, onClose }: { base: string
     if (element && !element.open) element.showModal();
     return () => element?.close();
   }, []);
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => { if (!document.hidden) void load(); }, REFRESH);
-    return () => clearInterval(timer);
-  }, [load]);
-  // The newest words are what people look for. New ones do not pull him away from what he is reading above.
-  const count = talk?.messages.length;
+  // The newest words are what people look for. New ones do not pull him away from what he is reading above, a button tells of them.
+  const toEnd = () => { if (list.current) list.current.scrollTop = list.current.scrollHeight; };
   useLayoutEffect(() => {
-    if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [count]);
+    if (!talk) return;
+    const more = talk.messages.length - (had.current ?? talk.messages.length);
+    had.current = talk.messages.length;
+    if (atEnd.current) toEnd();
+    else if (more > 0) setUnread((n) => n + more);
+  }, [talk]);
 
   function cancel(event: SyntheticEvent) {
     event.preventDefault();
@@ -204,10 +201,13 @@ export default function Conversation({ base, initData, onClose }: { base: string
             {file === "failed" && <span role="alert">Файл не получился. Попробуйте ещё раз.</span>}
           </div>
         )}
+        {failed && <p role="alert" className="error-banner chat-failed">{talk ? "Новые сообщения не загружаются. Проверьте интернет." : "Не удалось загрузить переписку. Проверьте интернет, она откроется сама."}</p>}
         <div className="chat-list" ref={list} tabIndex={0} aria-label="Сообщения"
-          onScroll={({ currentTarget: at }) => { atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 80; }}>
+          onScroll={({ currentTarget: at }) => {
+            atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 80;
+            if (atEnd.current) setUnread(0);
+          }}>
           {!talk && !failed && <Spinner />}
-          {failed && <p role="alert" className="error-banner">{talk ? "Новые сообщения не загрузились. Проверьте интернет." : "Не удалось загрузить переписку. Проверьте интернет и откройте её снова."}</p>}
           {talk?.messages.length === 0 && <div className="empty-state"><p>Сообщений пока нет.</p></div>}
           {[...days].map(([day, messages]) => (
             <section key={day}>
@@ -219,6 +219,9 @@ export default function Conversation({ base, initData, onClose }: { base: string
               </ol>
             </section>
           ))}
+        </div>
+        <div className="chat-news" role="status">
+          {unread > 0 && <button type="button" className="btn btn-primary" onClick={toEnd}>{unread} {plural(unread, "новое сообщение", "новых сообщения", "новых сообщений")}</button>}
         </div>
       </div>
       {big && <Enlarged path={big} initData={initData} onClose={() => setBig("")} />}

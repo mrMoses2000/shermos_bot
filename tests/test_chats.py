@@ -411,6 +411,39 @@ async def test_undecided_are_clients_without_a_visit_and_without_an_agreed_order
 
 
 @pytest.mark.integration
+async def test_an_open_page_gets_the_whole_answer_only_when_something_is_new(shop, cabinet):
+    await _two_people(shop)
+    base = f"/api/chats/{AZAMAT}"
+    for path in (base, "/api/chats", "/api/chats?undecided=true"):
+        ask_with = path + ("&" if "?" in path else "?") + "seen="
+        first = (await cabinet(path)).json()
+        assert (await cabinet(ask_with + first["mark"])).json() == {"same": True}, path
+        assert (await cabinet(ask_with + "0" * 24)).json() == first, path
+    talk = (await cabinet(base)).json()
+    news = [(lambda: shop.came(AZAMAT, "а рифлёное?", 0), "а рифлёное?"), (lambda: shop.told(AZAMAT, "Мастер приедет завтра в 10:00.", 0), "Мастер приедет завтра")]
+    for happens, words in news:  # A message is there before the bot has answered it, and so is a notice from the queue.
+        await happens()
+        fresh = (await cabinet(base + "?seen=" + talk["mark"])).json()
+        assert words in fresh["messages"][-1]["text"] and [one["id"] for one in fresh["messages"][:2]] == [one["id"] for one in talk["messages"][:2]]
+        talk = fresh
+    await shop.pool.execute("""INSERT INTO measurements(client_chat_id, scheduled_time, address, status)
+                               VALUES ($1, now() + interval '2 days', 'А', 'confirmed')""", AZAMAT)
+    assert (await cabinet(base + "?seen=" + talk["mark"])).json()["person"]["stage"] == "visit"  # Not only words are followed.
+
+
+@pytest.mark.integration
+async def test_a_client_who_has_not_answered_for_long_carries_the_task(shop, cabinet):
+    await _two_people(shop)
+    for chat in (AZAMAT, NURGUL):
+        await postgres.upsert_conversation_state(shop.pool, chat, "collecting", None, {})
+    await shop.pool.execute("UPDATE business_policy SET followup_hours=1")
+    listed = {one["name"]: one["task"] for one in (await cabinet("/api/chats?undecided=true")).json()["items"]}
+    last = await shop.pool.fetchval("SELECT max(id) FROM chat_messages WHERE chat_id=$1", AZAMAT)
+    assert listed == {"Нургуль": None, "Азамат": last}  # She wrote last, so she waits for us.
+    assert "task" not in (await cabinet("/api/chats")).json()["items"][0]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("orders, visits, stage", [
     # Orders and visits in the order of time. A visit belongs to the order with this number.
     (["confirmed", "new"], [], "order"), (["in_progress", "new"], [("cancelled", 1)], "order"),

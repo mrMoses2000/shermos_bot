@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from typing import Literal
 from urllib.parse import quote
 
@@ -13,6 +15,7 @@ from src.api.deps import get_pool
 from src.api.portal import PRIVATE, picture
 from src.chats import files, store
 from src.config import settings
+from src.engine.business import due_followups
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -45,22 +48,32 @@ async def _person(pool, chat_id: int) -> dict:
     return person
 
 
+def _new(answer: dict, seen: str) -> dict:
+    """The page asks every few seconds. It gets the whole answer only when something in it is not what it has ``seen``."""
+    mark = hashlib.blake2b(json.dumps(answer, default=str, ensure_ascii=False).encode(), digest_size=12).hexdigest()
+    return {"same": True} if seen == mark else {**answer, "mark": mark}
+
+
 @router.get("/api/chats", dependencies=[Depends(_owner)])
-async def list_chats(q: str = Query("", max_length=80), undecided: bool = False, pool=Depends(get_pool)):
-    """The newest ones. The page asks again every half minute, so older ones come only when he looks for them with ``q``."""
+async def list_chats(q: str = Query("", max_length=80), undecided: bool = False, seen: str = Query("", max_length=40), pool=Depends(get_pool)):
+    """The newest ones. The page asks again and again, so older ones come only when he looks for them with ``q``."""
     found = await store.people(pool, NEWEST + 1, q, undecided)
-    return {"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}
+    if undecided:  # Those who have not answered for long: ``task`` is the message that waits for an answer.
+        due = {one["chat_id"]: one["last_id"] for one in await due_followups(pool)}
+        found = [{**one, "task": due.get(one["chat_id"])} for one in found]
+    return _new({"items": found[:NEWEST], "more": len(found) > NEWEST, "timezone": settings.timezone}, seen)
 
 
 def _add(path: str, whose) -> None:
     """The same three addresses for a client and for a visit."""
 
     @router.get(path)
-    async def conversation(request: Request, chat_id: int = Depends(whose), pool=Depends(get_pool)):
+    async def conversation(request: Request, seen: str = Query("", max_length=40), chat_id: int = Depends(whose), pool=Depends(get_pool)):
         person = await _person(pool, chat_id)
-        user = getattr(request.state, "user", None) or {}
-        logger.info("conversation_opened", extra={"by_end": str(user.get("phone") or "admin")[-4:], "client_end": str(chat_id)[-4:]})
-        return {"person": person, "messages": await store.timeline(pool, chat_id), "timezone": settings.timezone}
+        if not seen:
+            user = getattr(request.state, "user", None) or {}
+            logger.info("conversation_opened", extra={"by_end": str(user.get("phone") or "admin")[-4:], "client_end": str(chat_id)[-4:]})
+        return _new({"person": person, "messages": await store.timeline(pool, chat_id), "timezone": settings.timezone}, seen)
 
     @router.get(path + "/file")
     async def document(chat_id: int = Depends(whose), pool=Depends(get_pool)):

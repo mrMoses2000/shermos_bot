@@ -6,6 +6,7 @@ import MeasurementCalendar, { type Measurement } from "../components/Measurement
 import OrderTape from "../components/OrderTape";
 import { amount, dateKey, dayLabel, plural, span } from "../format";
 import ChatHost from "../components/ChatHost";
+import Conversation from "../components/Conversation";
 import Chats from "./Chats";
 import Dashboard from "./Dashboard";
 import Orders from "./Orders";
@@ -217,8 +218,9 @@ describe("Dashboard", () => {
   it("puts decisions first and counts them", async () => {
     const at = (h: number) => new Date(Date.now() + h * hour).toISOString();
     server({
+      "/api/measurements/2/chat": talk,
       "/alerts": { items: [] },
-      "/followups": { items: [{ chat_id: 42, name: "Тест", last_id: 5, last_at: at(-30) }] },
+      "/followups": { items: [{ chat_id: 4, name: "Г", last_id: 5, last_at: at(-30) }, { chat_id: 42, name: "Согласован", last_id: 6, last_at: at(-40) }] },
       "/api/measurements": { timezone: "Asia/Bishkek", items: [
         { id: 1, scheduled_time: at(50), status: "scheduled", address: "Ждёт ответа" },
         { id: 2, scheduled_time: at(3), status: "confirmed", address: "Уже решён" },
@@ -227,11 +229,19 @@ describe("Dashboard", () => {
       ] },
       "/api/orders": { items: [order] },
       "/api/analytics/dashboard": stats,
-      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: ["А", "Б", "В", "Г"].map((name, n) => ({ ...person, chat_id: n + 1, name })) },
+      "/api/chats?undecided=true": { timezone: "Asia/Bishkek", more: false, items: ["А", "Б", "В", "Г", "Д", "Е"].map((name, n) => ({ ...person, chat_id: n + 1, name, waits: false, task: name === "Г" ? 5 : null })) },
     });
-    await act(async () => root.render(<Dashboard initData={auth} />));
-    expect(container.querySelector("h1")?.textContent).toBe("3 дела ждут вашего решения");
-    expect(Array.from(container.querySelectorAll(".talk h3")).map((el) => el.textContent)).toEqual(["А", "Б", "В"]);
+    await act(async () => root.render(<ChatHost initData={auth}><Dashboard initData={auth} /></ChatHost>));
+    expect(container.querySelector("h1")?.textContent).toBe("2 дела ждут вашего решения"); // Only what stands right under it.
+    expect(text()).toContain("Без замера: 1 клиенту пора написать, он внизу.");
+    const blocks = Array.from(container.querySelectorAll(".block"));
+    const under = (title: string) => blocks.find((el) => el.querySelector("h2")?.textContent === title)!;
+    expect(blocks.map((el) => el.querySelector("h2")?.textContent)).toEqual(
+      ["Замеры ждут решения", "Ближайшие замеры", "Текущие заказы", "Пока без замера", "Напишите клиентам", "За 30 дней"]);
+    // The silent one comes first, and nobody stands on the page twice.
+    expect(Array.from(under("Пока без замера").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Г", "А", "Б", "В", "Д"]);
+    expect(under("Пока без замера").textContent?.match(/пора написать/g)).toHaveLength(1);
+    expect(Array.from(under("Напишите клиентам").querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Согласован"]);
     expect(container.querySelector('a[href="#orders/undecided"]')).not.toBeNull();
     const cards = Array.from(container.querySelectorAll(".visit h3")).map((el) => el.textContent);
     expect(cards).toEqual(["Прошёл", "Ждёт ответа"]);
@@ -239,6 +249,8 @@ describe("Dashboard", () => {
     expect(text()).not.toContain("Архивный");
     expect(text()).toMatch(/12\s450 USD/);
     expect(container.querySelector('a[href="#gallery/add"]')?.textContent).toContain("Загрузить фото");
+    await act(async () => container.querySelector<HTMLButtonElement>(".agenda button")!.click());
+    expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
   });
 
   it("keeps the page usable when every request fails", async () => {
@@ -315,7 +327,7 @@ describe("Chats", () => {
 
 describe("clients without a visit", () => {
   const master = `x.${btoa(JSON.stringify({ role: "master" }))}.x`;
-  const silent = { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", waits: false, order: "", stage_words: "расчёта ещё нет" };
+  const silent = { ...person, chat_id: 996555111222, name: "", phone: "+996 555 111 222", waits: false, order: "", stage_words: "расчёта ещё нет", task: 77 };
   const page = <ChatHost initData={auth}><Orders initData={auth} /></ChatHost>;
   const routes = {
     "/api/chats/996700000101": talk, "/api/orders": { items: [order, { ...order, request_id: "c3", preview: undefined }] },
@@ -341,12 +353,28 @@ describe("clients without a visit", () => {
     expect(button("Без замера").textContent).toBe("Без замера 2");
     act(() => button("Без замера").click());
     expect(location.hash).toBe("#orders/undecided"); // It stays after a reload.
-    const rows = [...container.querySelectorAll(".talk")];
+    const rows = [...container.querySelectorAll(".contact")];
     expect(rows.map((row) => row.querySelector("h3")?.textContent)).toEqual(["Айгерим", "+996 555 111 222"]);
     for (const part of ["+996 700 000 101", "есть расчёт, замера нет", "ждёт ответа", "1 170 $", "а когда приедете?"]) expect(rows[0].textContent).toContain(part);
     expect([...rows[1].querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["tel:+996555111222", "https://wa.me/996555111222"]);
+    expect(rows.map((row) => [...row.querySelectorAll(".acts > *")].map((el) => el.textContent))).toEqual(
+      [["Открыть WhatsApp", "Переписка"], ["Открыть WhatsApp", "Переписка", "Закрыть задачу"]]);
     await act(async () => rows[0].querySelector("button")!.click());
     expect(container.querySelector("dialog")?.textContent).toContain("Сколько стоит?");
+  });
+
+  it("lose the reminder, but not the client, when the task is closed", async () => {
+    let task: number | null = 77;
+    const send = server({ ...routes, "/api/chats?undecided=true": () => ({ items: [{ ...silent, task }], more: false, timezone: "Asia/Bishkek" }) });
+    location.hash = "#orders/undecided";
+    await act(async () => root.render(page));
+    expect(text()).toContain("пора написать");
+    task = null;
+    await act(async () => button("Закрыть задачу").click());
+    expect(send).toHaveBeenCalledWith("/api/measurements/followups/77/dismiss", expect.objectContaining({ method: "POST" }));
+    expect(text()).toContain("Задача закрыта");
+    expect(text()).not.toContain("пора написать");
+    expect(container.querySelectorAll(".contact")).toHaveLength(1);
   });
 
   it("open from a link, and the menu leads back to the orders", async () => {
@@ -387,7 +415,7 @@ describe("clients without a visit", () => {
     status = "cancelled";
     await act(async () => button("Отменить и сообщить").click());
     expect(text()).toContain("Пока без замера");
-    expect(container.querySelector(".talk h3")?.textContent).toBe("Айгерим");
+    expect(container.querySelector(".contact h3")?.textContent).toBe("Айгерим");
   });
 
   it("do not hide the orders when they fail to load", async () => {
@@ -410,6 +438,100 @@ describe("clients without a visit", () => {
     expect(text()).not.toContain("Переписка");
     expect(text()).not.toContain("Без замера");
     expect(send.mock.calls.every(([url]) => !url.includes("/api/chats"))).toBe(true);
+  });
+});
+
+describe("an open conversation", () => {
+  let hidden = false;
+  const more = (n: number) => ({ ...said, id: `9.${n}`, at: "2026-12-24T09:40:00Z", side: "client", text: `Новое ${n}` });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const list = () => container.querySelector<HTMLElement>(".chat-list")!;
+  let messages: unknown[];
+  let down: boolean;
+  let send: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    hidden = false;
+    down = false;
+    messages = [...talk.messages];
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    send = vi.fn(async (url: string) => {
+      if (down) throw new TypeError("Failed to fetch");
+      const mark = "m" + messages.length;
+      return Response.json(new URL(url, "http://x").searchParams.get("seen") === mark ? { same: true } : { ...talk, messages, mark });
+    });
+    vi.stubGlobal("fetch", send);
+    await act(async () => root.render(<Conversation base="/api/chats/996700000101" initData={auth} onClose={() => {}} />));
+  });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it("goes on by itself, and asks for the whole only when something is new", async () => {
+    const bubble = container.querySelector(".chat-bubble");
+    await wait(4000);
+    expect(send.mock.calls.map(([url]) => url)).toEqual(["/api/chats/996700000101", "/api/chats/996700000101?seen=m3"]);
+    expect(container.querySelectorAll(".chat-bubble")).toHaveLength(3);
+    messages.push(more(1));
+    await wait(4000);
+    expect(list().textContent).toContain("Новое 1");
+    expect(container.querySelector(".chat-bubble")).toBe(bubble); // What he reads is not drawn anew.
+    expect(container.querySelector(".chat-news button")).toBeNull(); // He is at the end and sees it.
+    await wait(4000);
+    expect(send.mock.lastCall?.[0]).toBe("/api/chats/996700000101?seen=m4");
+  });
+
+  it("does not pull him away from old words, a button leads to the new ones", async () => {
+    Object.defineProperties(list(), { scrollHeight: { value: 2000 }, clientHeight: { value: 500 } });
+    act(() => { list().scrollTop = 300; list().dispatchEvent(new Event("scroll", { bubbles: true })); });
+    messages.push(more(1));
+    await wait(4000);
+    messages.push(more(2));
+    await wait(4000);
+    expect(list().scrollTop).toBe(300);
+    expect(container.querySelector(".chat-news")?.textContent).toBe("2 новых сообщения");
+    act(() => { container.querySelector<HTMLButtonElement>(".chat-news button")!.click(); list().dispatchEvent(new Event("scroll", { bubbles: true })); });
+    expect(list().scrollTop).toBe(2000);
+    expect(container.querySelector(".chat-news")?.textContent).toBe("");
+  });
+
+  it("rests while the page is out of sight and is up to date the moment he is back", async () => {
+    hidden = true;
+    await wait(60000);
+    expect(send).toHaveBeenCalledTimes(1);
+    messages.push(more(1));
+    hidden = false;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(0); });
+    expect(list().textContent).toContain("Новое 1");
+    await wait(4000);
+    expect(send).toHaveBeenCalledTimes(3); // Returning did not start a second row of questions.
+  });
+
+  it("says nothing of one lost answer, but tells when the connection is gone, and recovers", async () => {
+    down = true;
+    await wait(8000);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await wait(16000);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Новые сообщения не загружаются");
+    expect(list().textContent).toContain("Сколько стоит?");
+    down = false;
+    messages.push(more(1));
+    await wait(4000);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(list().textContent).toContain("Новое 1");
+  });
+
+  it("does not stop for ever when one request hangs", async () => {
+    send.mockImplementationOnce(() => new Promise(() => {}));
+    await wait(4000);
+    messages.push(more(1));
+    await wait(19000);
+    expect(list().textContent).toContain("Новое 1");
+  });
+
+  it("stops asking when it is closed", async () => {
+    act(() => root.render(<p />));
+    await wait(60000);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
 
