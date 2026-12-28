@@ -536,26 +536,40 @@ def window(x0, x1, y, z0, z1, power=60):
     lamp("AREA", ((x0 + x1) / 2, y - 0.08, (z0 + z1) / 2), power * (x1 - x0), (0.90, 0.95, 1.0), (x1 - x0, z1 - z0), (0, -1, -0.08))
 
 
-def sofa(x, back):
+def sofa(x, back, table=True):
     box((2.0, 0.86, 0.24), (x, back - 0.50, 0.30), FABRIC, 0.05)
     for s in (-0.47, 0.47):
         box((0.92, 0.72, 0.16), (x + s, back - 0.55, 0.49), FABRIC, 0.06)
         box((0.92, 0.20, 0.46), (x + s, back - 0.18, 0.70), FABRIC, 0.08)
     for s in (-1.06, 1.06):
         box((0.18, 0.86, 0.50), (x + s, back - 0.50, 0.35), FABRIC, 0.06)
+    if not table:
+        return
     rod((x, back - 1.55, 0.36), (x, back - 1.55, 0.39), 0.36, WOOD, 72)
     rod((x, back - 1.55, 0.0), (x, back - 1.55, 0.36), 0.03, BLACK)
 
 
-def bed(x, back):
+def bed(x, back, wide):
+    """The glass stands at 0, the wall at `back`. A double bed is 2.1 m long, in a small room it went through the glass."""
     linen = material("linen", (0.80, 0.78, 0.74), 0.95)
+    if back < 2.5 or wide < 2.0:
+        if back < 1.4 or wide < 2.2:
+            return chair(x, back - 0.45, 180)
+        # A single bed along the wall.
+        box((2.06, 0.94, 0.26), (x, back - 0.49, 0.20), FABRIC, 0.03)
+        box((2.00, 0.90, 0.20), (x, back - 0.49, 0.42), linen, 0.07)
+        box((1.30, 0.96, 0.08), (x + 0.32, back - 0.49, 0.50), material("plaid", (0.24, 0.29, 0.29), 0.95), 0.038)
+        box((0.40, 0.62, 0.15), (x - 0.76, back - 0.47, 0.58), linen, 0.07)
+        for s in (-0.22, 0.30, 0.78):
+            box((0.44, 0.15, 0.40), (x + s, back - 0.12, 0.72), FABRIC, 0.06)
+        return
     box((1.75, 0.10, 1.05), (x, back - 0.06, 0.55), FABRIC, 0.04)
     box((1.68, 2.0, 0.26), (x, back - 1.1, 0.20), FABRIC, 0.03)
     box((1.62, 1.95, 0.22), (x, back - 1.1, 0.43), linen, 0.08)
     box((1.72, 1.25, 0.10), (x, back - 1.45, 0.52), material("plaid", (0.24, 0.29, 0.29), 0.95), 0.045)
     for s in (-0.41, 0.41):
         box((0.66, 0.42, 0.17), (x + s, back - 0.38, 0.61), linen, 0.08)
-    for s in (-1.15, 1.15):
+    for s in (-1.15, 1.15) if wide > 2.9 else ():
         box((0.42, 0.38, 0.42), (x + s, back - 0.22, 0.25), WOOD, 0.008)
         rod((x + s, back - 0.22, 0.46), (x + s, back - 0.22, 0.62), 0.012, BLACK)
         rod((x + s, back - 0.22, 0.62), (x + s, back - 0.22, 0.80), 0.10, glow("lampshade", (1.0, 0.78, 0.5), 2.4), 40)
@@ -573,6 +587,8 @@ def kitchen(x0, x1, back):
     span(x0, x1, back - 0.62, back, 0.88, 0.918, MARBLE["z"], 0.003)
     span(x0, x1, back - 0.012, back, 0.918, 1.50, MARBLE["y"])
     lamp("AREA", ((x0 + x1) / 2, back - 0.20, 1.48), 14, (1, 0.84, 0.62), (x1 - x0, 0.05), (0, 0, -1))
+    if back < 2.5 or x1 - x0 < 2.0:  # No room for a table in front of the glass.
+        return
     x = (x0 + x1) / 2
     rod((x, back - 1.75, 0.72), (x, back - 1.75, 0.75), 0.50, WOOD, 72)
     rod((x, back - 1.75, 0), (x, back - 1.75, 0.72), 0.04, BLACK)
@@ -593,7 +609,7 @@ def chair(x, y, yaw=0):
             rod(at(u, v, 0), at(u, v, 0.45), 0.011, BLACK)
 
 
-def meeting(x, y, length):
+def meeting(x, y, length, both=True):
     span(x - length / 2, x + length / 2, y - 0.45, y + 0.45, 0.72, 0.75, WOOD, 0.006)
     for s in (-1, 1):
         span(x + s * (length / 2 - 0.35) - 0.03, x + s * (length / 2 - 0.35) + 0.03, y - 0.32, y + 0.32, 0, 0.72, BLACK, 0.004)
@@ -601,7 +617,8 @@ def meeting(x, y, length):
     for k in range(count):
         u = x - length / 2 + length * (k + 0.5) / count
         chair(u, y - 0.72, 0)
-        chair(u, y + 0.72, 180)
+        if both:
+            chair(u, y + 0.72, 180)
     for s in (-0.3, 0.45):
         box((0.33, 0.23, 0.012), (x + s, y, 0.757), CHROME, 0.004)
         box((0.33, 0.008, 0.22), (x + s, y + 0.13, 0.86), BLACK, 0.003)
@@ -738,17 +755,22 @@ def room():
     if P["room"] == "closet":
         closet(beyond)
     elif P["room"] == "kitchen":
-        kitchen(*sorted((mx(0.02), mx(W - 0.06))), beyond) if not straight else kitchen(x0, x1, beyond)
+        kitchen(*(sorted((mx(0.02), mx(W - 0.06))) if not straight else (x0, x1)), beyond)
     elif P["room"] == "bedroom":
         window(middle - 0.75, middle + 0.75, beyond, 1.15, min(2.35, ceiling - 0.2))
-        bed(middle, beyond)
+        bed(middle, beyond, wide)
     elif office:
         if wide > 1.8:
             window(middle - wide * 0.36, middle + wide * 0.36, beyond, 0.9, ceiling - 0.28, 22)
-        meeting(middle, beyond * 0.52, max(1.2, min(2.6, wide - 1.5)))
+        length = max(1.2, min(2.6, wide - 1.5))
+        if beyond >= 2.1:
+            meeting(middle, beyond * 0.52, length)
+        elif beyond >= 1.6 and wide > 1.4:  # A table at the wall, chairs on one side.
+            meeting(middle, beyond - 0.47, length, False)
     else:
         window(middle - 0.95, middle + 0.95, beyond, 0.95, min(2.4, ceiling - 0.2))
-        sofa(middle, beyond) if beyond > 1.8 and wide > 2.4 else None  # In a small corner room its arms went through the glass.
+        # In a small corner room its arms and the table went through the glass.
+        sofa(middle, beyond, beyond > 2.2) if beyond > 1.4 and wide > 2.5 else None
     if office:
         panel = glow("panel", (1, 0.98, 0.95), 5)
         for x in (middle - wide * 0.25, middle + wide * 0.25):
