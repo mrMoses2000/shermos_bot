@@ -48,7 +48,8 @@ async def test_new_profile_colour_is_sold_at_once(cabinet, shop):  # noqa: F811
     assert order["details_json"]["frame_color"] == code
     assert order["price"]["details"]["frame_surcharge"] > 0
     # The picture worker paints the profile with the colour that is kept in the order.
-    assert order["price"]["materials"][made["id"]] == {"name": "Мокрый асфальт", "color": [0.2, 0.2, 0.22, 1]}
+    assert order["price"]["materials"][made["id"]] == {
+        "name": "Мокрый асфальт", "color": [0.2, 0.2, 0.22, 1], "look": "matte"}
 
 
 async def test_colour_is_changed_taken_off_and_returned(cabinet, shop):  # noqa: F811

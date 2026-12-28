@@ -2,6 +2,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from src.config import settings
+from src.engine.kinds import OPENINGS
 from src.render.photo.layout import door_leaves, is_another_wall, on_wall, pane_beside_door, product
 from src.utils.query_parser import normalize_render_params
 
@@ -19,14 +20,26 @@ async def convert_price(pool, price):
         price.update(usd_kgs=rate, total_kgs=float(total.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)))
 
 
-_NAMES = {"fixed": "Стационарная", "swing": "Перегородка с распашной дверью", "sliding_2": "Раздвижная, 2 створки",
-          "sliding_3": "Раздвижная, 3 створки", "sliding_4": "Раздвижная, 4 створки"}
+_NAMES = {"fixed": "Перегородка без двери", "swing": "Перегородка с распашной дверью",
+          **{key: name for key, name in OPENINGS.items() if key.startswith("sliding_")}}
 
 
 def product_name(details: dict) -> str:
-    """What the client and the master call this product."""
-    name = _name(details)
-    return name.replace("распашной", "двустворчатой распашной") if door_leaves(details) == 2 else name
+    """What the client and the master call this product. The owner's own name of a kind comes first.
+
+    It does not say how many leaves there are or where the entrance is, so the usual name follows it.
+    """
+    name, own = _name(details), str(details.get("kind_name") or "")
+    if door_leaves(details) == 2:
+        name = name.replace("распашной", "двустворчатой распашной")
+    if own and details.get("partition_type") and own.casefold() != name.casefold():
+        return f"{own} ({name[:1].lower()}{name[1:]})"
+    return own or name
+
+
+def service_name(line: dict) -> str:
+    """«Демонтаж старой (3 шт.)»"""
+    return f"{line['name']} ({line['count']} шт.)" if (line.get("count") or 1) > 1 else str(line["name"])
 
 
 def _name(details: dict) -> str:
@@ -51,10 +64,14 @@ MATTING_STYLES = {"band": "Широкая матовая полоса", "lines":
                   "fade": "Матовая полоса с переходом"}
 
 
-def _matting(details: dict) -> str:
+def matting_name(details: dict) -> str:
     kind = details.get("matting") or "none"
     style = MATTING_STYLES.get(details.get("matting_style")) if kind == "matting_stripes" else None
-    return (style or MATTING.get(kind, "Матировка")).lower()
+    return style or MATTING.get(kind, "Матировка")
+
+
+def _matting(details: dict) -> str:
+    return matting_name(details).lower()
 
 
 _WALLS = {"front": "на передней стене", "main": "на передней стене", "side": "на боковой стене",
@@ -118,15 +135,35 @@ def describe(order: dict) -> str:
         parts.append(extras)
     if details.get("pane_width"):
         parts.append(f"створки по {_number(details['pane_width'])} м")
-    parts += [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
+    return ", ".join(parts + _finish(details, price))
+
+
+def _finish(details: dict, price: dict) -> list[str]:
+    parts = [str(item["name"]).lower() for item in (price.get("materials") or {}).values() if item.get("name")]
     if details.get("matting") not in (None, "", "none"):
         parts.append(_matting(details))
-    return ", ".join(parts)
+    if details.get("complex_pattern"):
+        parts.append("сложный рисунок перемычек")
+    return parts + [service_name(line).lower() for line in (price.get("details") or {}).get("services") or []]
 
 
-def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
+def about(order: dict) -> str:
+    """«Дверь на передней стене · прозрачное · чёрный матовый · с ручкой»: all but the name and the size, for the card of an order."""
+    details, price = order.get("details_json") or {}, order.get("price") or {}
+    place = door_place(details)
+    parts = [f"дверь {place}" if place else "", *_finish(details, price),
+             "с ручкой" if details.get("add_handle") and product(details)[1] == "framed" else ""]
+    text = " · ".join(filter(None, parts))
+    return text[:1].upper() + text[1:]
+
+
+def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | None = None) -> str:
     """What the client chose after the drawing. The order still shows the old choice, so the master has to be told."""
-    details, found = order["details_json"], []
+    details, found, prices = order["details_json"], [], prices or {}
+    sold = (((order.get("price") or {}).get("details") or {}).get("product") or {}).get("id") or details.get("kind")
+    named = prices.get(wanted.get("kind"))
+    if named and wanted["kind"] != sold and (sold or named["category"] == "product"):
+        found.append(f"«{named['name']}»")
     for key, prefix, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
         name = (materials.get(f"{prefix}_{wanted.get(key)}") or {}).get("name")
         if name and str(wanted[key]) != str(details.get(key)):
@@ -136,7 +173,15 @@ def changed_wishes(order: dict, wanted: dict, materials: dict) -> str:
         found.append(_matting(wanted))
     door = {**details, **{key: wanted[key] for key in ("partition_type", "door_leaves") if wanted.get(key)}}
     if (door.get("partition_type"), door_leaves(door)) != (details.get("partition_type"), door_leaves(details)):
+        door.pop("kind_name", None)
         found.append(product_name(door).lower())
+    if wanted.get("complex_pattern") is not None and bool(wanted["complex_pattern"]) != bool(details.get("complex_pattern")):
+        found.append("сложный рисунок перемычек" if wanted["complex_pattern"] else "без сложного рисунка")
+    if isinstance(wanted.get("services"), dict):
+        had = details.get("services") or {}
+        found += [f"услуга «{service_name({'name': prices[key]['name'], 'count': count})}»"
+                  for key, count in wanted["services"].items() if key in prices and count != had.get(key)]
+        found += [f"без услуги «{prices[key]['name']}»" for key in had if key in prices and key not in wanted["services"]]
     for key, label in (("width_a", "ширина"), ("width_b", "боковая стена"), ("width_c", "вторая боковая стена"),
                        ("height", "высота")):
         try:
@@ -203,9 +248,13 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
         found.append("ручка в другом месте")
     if before == after and any((old.get(key) or None) != (new.get(key) or None) for key in _BARS):
         found.append("другие перемычки")
-    services = [{line["name"]: line["amount"] for line in (price.get("details") or {}).get("services") or []}
+    if bool(old.get("complex_pattern")) != bool(new.get("complex_pattern")):
+        found.append("добавили сложный рисунок" if new.get("complex_pattern") else "убрали сложный рисунок")
+    services = [{line["name"]: line for line in (price.get("details") or {}).get("services") or []}
                 for price in (old_price, new_price)]
-    found += [f"добавили «{name}»" for name in services[1] if name not in services[0]]
+    found += [f"добавили «{service_name(line)}»" for name, line in services[1].items() if name not in services[0]]
+    found += [f"«{service_name(services[0][name])}» → «{service_name(line)}»" for name, line in services[1].items()
+              if name in services[0] and "count" in services[0][name] and services[0][name]["count"] != line.get("count")]
     found += [f"убрали «{name}»" for name in services[0] if name not in services[1]]
     return ", ".join(found) or "пересчитали по нынешним ценам"
 
@@ -215,8 +264,27 @@ def price_label(price):
         return "мастер назовёт после замера"
     result = f"{price.get('total_price', '—')} {price.get('currency', 'USD')}"
     if price.get("total_kgs") is not None and price.get("usd_kgs"):
-        result += f" · {price['total_kgs']:,.2f} KGS (1 USD = {price['usd_kgs']} KGS)".replace(",", " ")
+        result += f" · {som(price)} сом (1 USD = {_number(price['usd_kgs'])} сом)"
     return result
+
+
+def som(price: dict) -> str:
+    """The sum in som, rounded in the same way everywhere."""
+    return _number(int(Decimal(str(price["total_kgs"])).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
+
+
+def price_lines(price: dict) -> list[tuple[str, float]]:
+    """What the sum consists of: the same lines in the chat, on the page of the client and in the cabinet. They add up to the total."""
+    details = price.get("details") or {}
+    rate = details.get("base_rate_per_sqm")
+    base = f"{_number(details['area_sq_m'])} м² по {_number(rate)} $" if rate and details.get("area_sq_m") else "изделие"
+    lines = [(base, details.get("base_price")), ("цвет и фактура стекла", details.get("glass_price")),
+             ({"matting_stripes": "матовые полосы", "matting_logo": "матовый рисунок"}.get(details.get("matting"), "матовое стекло"),
+              details.get("matting_price")),
+             ("сложный рисунок", details.get("complex_pattern_price")), ("цвет профиля", details.get("frame_surcharge")),
+             ("ручка", details.get("handle_price")), ("скидка за объём", -(details.get("volume_discount") or 0)),
+             *((f"{line['name'][:1].lower()}{service_name(line)[1:]}", line.get("amount")) for line in details.get("services") or [])]
+    return [(name, float(amount)) for name, amount in lines if amount]
 
 
 def _number(value) -> str:
@@ -235,25 +303,18 @@ def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, p
                changed: bool = False, works: bool = True) -> str:
     """The message with a finished calculation: link, sum, what it consists of and one question."""
     details = price.get("details") or {}
-    name = name.replace("Стационарная", "Перегородка без двери")
     size = f"{name}, {_number(details['area_sq_m'])} м²." if details.get("area_sq_m") else f"{name}."
     if price.get("on_request") or price.get("total_price") is None:
         total = "Точную цену мастер назовёт после замера."
+        if extra := price_lines(price):  # Only services have a sum here.
+            total += f" К ней прибавятся: {', '.join(f'{name} {_number(amount)} $' for name, amount in extra)}."
     else:
         total = f"Предварительно выходит {_number(price['total_price'])} $"
         if price.get("total_kgs") is not None:
-            total += f", это {_number(round(float(price['total_kgs'])))} сом"
-        parts = [f"{_number(details['area_sq_m'])} м² по {_number(details['base_rate_per_sqm'])} $"
-                 ] if details.get("area_sq_m") and details.get("base_rate_per_sqm") else []
-        matting = {"matting_stripes": "матовые полосы", "matting_logo": "матовый рисунок"}.get(
-            details.get("matting"), "матовое стекло")
-        for key, label in (("glass_price", "цвет и фактура стекла"), ("matting_price", matting),
-                           ("complex_pattern_price", "сложный рисунок"), ("frame_surcharge", "цвет профиля"),
-                           ("handle_price", "ручка")):
-            if details.get(key):
-                parts.append(f"{label} {_number(details[key])} $")
-        parts += [f"{line['name'][:1].lower()}{line['name'][1:]} {_number(line['amount'])} $"
-                  for line in details.get("services") or [] if line.get("amount")]
+            total += f", это {som(price)} сом"
+        parts = [f"{name} {_number(amount)} $" for name, amount in price_lines(price) if amount > 0]
+        if details.get("base_rate_per_sqm") and parts:  # «7,5 м² по 150 $» says enough.
+            parts[0] = price_lines(price)[0][0]
         total += "."
         if len(parts) > 1:
             total += f" Сюда входит: {', '.join(parts)}."

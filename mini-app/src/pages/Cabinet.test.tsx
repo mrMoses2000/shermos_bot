@@ -103,6 +103,14 @@ describe("Orders", () => {
     expect(asked[0][0]).toContain("/api/orders/a41f7c20-demo/example");
   });
 
+  it("shows the glass, the profile and the rest in an opened order", async () => {
+    server({ "/api/orders": () => ({ items: [{ ...order, about: "Матовое · чёрный матовый · с ручкой" }] }) });
+    await act(async () => root.render(<Orders initData={auth} />));
+    expect(text()).not.toContain("с ручкой");
+    act(() => container.querySelector<HTMLButtonElement>(".order-top")!.click());
+    expect(container.querySelector(".order-more")!.textContent).toContain("Матовое · чёрный матовый · с ручкой");
+  });
+
   it("shows the final picture in every opened order, and a door closed and open", async () => {
     const both = { ...order, request_id: "b2", render_paths: { ...order.render_paths, photo_open: "c.jpg" } };
     server({ "/api/orders": () => ({ items: [order, both] }) });

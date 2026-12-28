@@ -1200,6 +1200,7 @@ async def set_material_active(
                 """
                 UPDATE materials
                    SET is_active = $2,
+                       pending_codegen = pending_codegen AND NOT $2,
                        deactivated_at = CASE WHEN $2 THEN NULL ELSE now() END,
                        updated_at = now()
                  WHERE id = $1
@@ -1222,6 +1223,10 @@ async def set_material_active(
     return _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
 
 
+class OnSale(ValueError):
+    """There is such a material on sale already."""
+
+
 async def create_material_with_codegen(
     pool,
     *,
@@ -1237,9 +1242,8 @@ async def create_material_with_codegen(
     """Insert a new material from the master CMS together with its price rows.
 
     Behavior:
-      - If canonical_key collides with an existing row, we restore that row
-        (is_active=true) instead of inserting a duplicate. Returns it with
-        a `_restored` marker so the API can tell the master.
+      - A row of the same name that is off sale comes back with what the owner has typed now, marked `_restored`.
+        One that is on sale raises OnSale.
       - Otherwise INSERT with pending_codegen=true and queue a codegen_task.
     """
     from src.config import settings
@@ -1254,29 +1258,17 @@ async def create_material_with_codegen(
                 canonical_key,
             )
             if existing is not None:
-                row = await conn.fetchrow(
-                    """
-                    UPDATE materials
-                       SET is_active = true,
-                           deactivated_at = NULL,
-                           updated_at = now()
-                     WHERE id = $1
-                 RETURNING *
-                    """,
-                    existing["id"],
-                )
-                await conn.execute(
-                    """
-                    INSERT INTO material_history (material_id, action, actor_phone, payload)
-                    VALUES ($1, 'restored', $2, '{}'::jsonb)
-                    """,
-                    existing["id"],
-                    actor_phone,
-                )
-                result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
-                result["_restored"] = True
-                await _add_prices(conn, material_prices(result, percent=None), actor_phone)
-                return result
+                if existing["is_active"] and not existing["pending_codegen"]:
+                    raise OnSale(f"«{existing['name']}» уже есть в списке. Измените его или введите другое название.")
+                await conn.execute("""UPDATE materials SET is_active = true, pending_codegen = false, deactivated_at = NULL
+                                      WHERE id = $1""", existing["id"])
+                result = await update_material(
+                    conn, existing["id"], name=name, color=color, roughness=roughness,
+                    look=(metadata or {}).get("look"), actor_phone=actor_phone, action="restored")
+                rows = material_prices(result, **(prices or {}))
+                await _add_prices(conn, rows, actor_phone)
+                await _set_prices(conn, rows, prices or {}, actor_phone)
+                return {**result, "_restored": True}
 
             new_id = f"{kind}_{uuid4().hex[:8]}"
             row = await conn.fetchrow(
@@ -1357,6 +1349,27 @@ async def _add_prices(conn, rows: list[dict[str, Any]], actor_phone: str | None)
             )
 
 
+async def _set_prices(conn, rows: list[dict[str, Any]], typed: dict[str, float | None], actor_phone: str | None) -> None:
+    """New amounts of a material that comes back. An empty field keeps the old price."""
+    for item in rows:
+        if typed.get(item["metadata"].get("scope", "percent")) is None:
+            continue
+        old = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 FOR UPDATE", item["id"])
+        unset = bool(ensure_json_object(old["metadata"]).get("unset"))
+        row = await conn.fetchrow(
+            """UPDATE prices SET amount=$2::text::numeric, metadata = metadata - 'unset', updated_at=clock_timestamp()
+               WHERE id=$1 RETURNING *""", item["id"], str(item["amount"]))
+        if unset or row["amount"] != old["amount"]:
+            await conn.execute(
+                """
+                INSERT INTO price_history (price_id, name, old_amount, new_amount, currency, actor, price_version)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """,
+                row["id"], row["name"], None if unset else old["amount"], row["amount"], row["currency"], actor_phone,
+                row["updated_at"],
+            )
+
+
 async def list_codegen_tasks(
     pool, *, status: str | None = None, limit: int = 50
 ) -> list[dict[str, Any]]:
@@ -1398,38 +1411,38 @@ async def mark_codegen_task(
     return _row_to_dict(row, object_fields=("spec",))
 
 
-async def update_material(pool, material_id: str, **fields: Any) -> dict[str, Any]:
+async def update_material(
+    pool, material_id: str, *, look: str | None = None, actor_phone: str | None = None, action: str = "edited", **fields: Any,
+) -> dict[str, Any]:
     allowed = {"kind", "name", "color", "roughness", "metadata", "price_modifier"}
     updates = {key: value for key, value in fields.items() if key in allowed and value is not None}
-    if updates.get("name"):
-        kind = updates.get("kind") or material_id.split("_", 1)[0]
-        updates["canonical_key"] = canonicalize_material_key(kind, updates["name"])
-    values: list[Any] = []
-    fragments: list[str] = []
-    for key, value in updates.items():
-        if key == "metadata":
-            values.append(ensure_json_object(value))
-        elif key == "color":
-            values.append(ensure_json_array(value))
-        else:
-            values.append(value)
-        cast = "::jsonb" if key in {"color", "metadata"} else ""
-        fragments.append(f"{key}=${len(values) + 1}{cast}")
-    if not fragments:
-        row = await pool.fetchrow("SELECT * FROM materials WHERE id=$1", material_id)
-    else:
-        row = await pool.fetchrow(
-            f"UPDATE materials SET {', '.join(fragments)}, updated_at=now() WHERE id=$1 RETURNING *",
-            material_id,
-            *values,
-        )
-    if row is None:
+    old = _row_to_dict(await pool.fetchrow("SELECT * FROM materials WHERE id=$1", material_id),
+                       object_fields=("metadata",), array_fields=("color",))
+    if not old:
         raise ValueError(f"Material not found: {material_id}")
-    result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
+    if look:
+        updates["metadata"] = {**(updates.get("metadata") or old["metadata"]), "look": look}
     if updates.get("name"):
+        updates["canonical_key"] = canonicalize_material_key(updates.get("kind") or old["kind"], updates["name"])
+    updates = {key: value for key, value in updates.items() if value != old.get(key)}
+    if not updates and action == "edited":
+        return old
+    values = [ensure_json_object(value) if key == "metadata" else ensure_json_array(value) if key == "color" else value
+              for key, value in updates.items()]
+    fragments = [f"{key}=${number}{'::jsonb' if key in ('color', 'metadata') else ''}" for number, key in enumerate(updates, 2)]
+    row = await pool.fetchrow(
+        f"UPDATE materials SET {', '.join([*fragments, 'updated_at=now()'])} WHERE id=$1 RETURNING *", material_id, *values)
+    result = _row_to_dict(row, object_fields=("metadata",), array_fields=("color",)) or {}
+    await pool.execute(
+        "INSERT INTO material_history (material_id, action, actor_phone, payload) VALUES ($1, $2, $3, $4::jsonb)",
+        material_id, action, actor_phone,
+        _json({key: {"old": old.get(key), "new": value} for key, value in updates.items() if key != "canonical_key"}))
+    if "name" in updates:
         from src.engine.pricing_cache import material_prices
-        for item in material_prices({"kind": kind, **result, "id": material_id, "name": updates["name"]}):
+        for item in material_prices(result):
             await pool.execute("UPDATE prices SET name=$2 WHERE id=$1", item["id"], item["name"])
+        if result["kind"] == "glass":  # The works in the gallery keep the glass by its name.
+            await pool.execute("UPDATE gallery_works SET glass_type=$2 WHERE lower(glass_type)=lower($1)", old["name"], result["name"])
     return result
 
 

@@ -87,6 +87,6 @@ async def test_send_render_result_includes_detailed_price_caption():
     assert "Тип:" in caption
     assert "Раздвижная, 2 створки" in caption
     assert "Площадь:" in caption
-    assert "Базовая ставка:" in caption
-    assert "Сплошная матировка: +42 $" in caption
+    assert "6 м² по 170 $: +1020.00 $" in caption
+    assert "Матовое стекло: +42.00 $" in caption
     assert "Итого:" in caption

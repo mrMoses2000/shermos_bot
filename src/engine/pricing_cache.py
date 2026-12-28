@@ -1,25 +1,25 @@
-"""In-memory cache for pricing config from database."""
+"""The price list as the owner keeps it in the database. Whoever counts or talks calls `reload` first: nobody works with an older one."""
 
 from __future__ import annotations
 
 import json
-import time
 from copy import deepcopy
 from typing import Any
 
 from src.db import postgres
-from src.render.photo.layout import product
+from src.engine import kinds
+from src.render.photo.layout import look_of, product
 from src.utils.logger import setup_logger
+from src.utils.query_parser import GLASS_ALIASES, split_matting
 
 logger = setup_logger(__name__)
 
-_CACHE_TTL = 300
 SERVICE_UNITS = {"piece": "/шт.", "sqm": "/м²", "order": " за заказ"}
 
 DEFAULT_PRICES: dict[str, dict[str, Any]] = {
     "base_fixed_standard": {
         "id": "base_fixed_standard",
-        "name": "Стационарная",
+        "name": "Без двери",
         "category": "base",
         "amount": 130,
         "currency": "USD",
@@ -27,7 +27,7 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
     },
     "base_sliding2_standard": {
         "id": "base_sliding2_standard",
-        "name": "Раздвижная 2 створки",
+        "name": "Раздвижная, 2 створки",
         "category": "base",
         "amount": 150,
         "currency": "USD",
@@ -35,7 +35,7 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
     },
     "base_sliding3_standard": {
         "id": "base_sliding3_standard",
-        "name": "Раздвижная 3 створки",
+        "name": "Раздвижная, 3 створки",
         "category": "base",
         "amount": 160,
         "currency": "USD",
@@ -43,7 +43,7 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
     },
     "base_sliding4_standard": {
         "id": "base_sliding4_standard",
-        "name": "Раздвижная 4 створки",
+        "name": "Раздвижная, 4 створки",
         "category": "base",
         "amount": 160,
         "currency": "USD",
@@ -118,10 +118,11 @@ DEFAULT_PRICES: dict[str, dict[str, Any]] = {
 # Products that the printed price list does not cover. Zero means that the owner has not set a rate:
 # the client then hears that the master names the price after the visit.
 _EXTRA_RATES = {
+    "framed_swing": "Распашная дверь",
+    "glass_sliding": "Цельное стекло, раздвижное", "glass_swing": "Цельное стекло с распашной дверью",
+    "glass_fixed": "Цельное стекло без двери",
     "shower_sliding": "Душевая раздвижная", "shower_swing": "Душевая с распашной дверью",
     "shower_fixed": "Неподвижное стекло для душа или ванны",
-    "glass_sliding": "Цельное стекло, раздвижное", "glass_swing": "Цельное стекло с распашной дверью",
-    "glass_fixed": "Цельное стекло без двери", "framed_swing": "В профиле с распашной дверью",
 }
 DEFAULT_PRICES.update({
     f"rate_{family}": {"id": f"rate_{family}", "name": name, "category": "base", "amount": 0, "currency": "USD",
@@ -134,6 +135,11 @@ DEFAULT_PRICES.update({
     key: {"id": key, "name": name, "category": "project", "amount": amount, "currency": "USD", "metadata": {"unit": "sqm"}}
     for key, name, amount in (("project_swing", "Проекты: распашная дверь", 150), ("project_sliding_6", "Проекты: раздвижная, 5–6 створок", 160))
 })
+
+
+MATTINGS = ("matting_solid", "matting_stripes", "matting_band", "matting_lines", "matting_logo")
+_PROFILE_ALIASES = {"алюминий": "3", "хром": "3", "серебро": "3", "серебристый": "3", "блестящий": "3", "черный": "1", "белый": "2",
+                    "бронза": "4", "бронзовый": "4", "золото": "5", "золотой": "5"}
 
 
 def matting_addon(matting: str, style: str | None = None) -> str:
@@ -264,20 +270,10 @@ def _default_materials() -> dict[str, dict[str, Any]]:
 
 
 class PricingCache:
-    def __init__(self, ttl: int = _CACHE_TTL):
-        self._ttl = ttl
+    def __init__(self):
         self._prices: dict[str, dict[str, Any]] = _default_prices()
         self._published = set(self._prices)
         self._materials: dict[str, dict[str, Any]] = _default_materials()
-        self._loaded_at: float = 0.0
-
-    def is_stale(self) -> bool:
-        return time.monotonic() - self._loaded_at > self._ttl
-
-    async def ensure_loaded(self, pool) -> None:
-        if self._prices and self._materials and not self.is_stale():
-            return
-        await self.reload(pool)
 
     async def reload(self, pool) -> None:
         prices_rows = await postgres.get_prices(pool)
@@ -291,7 +287,6 @@ class PricingCache:
             if row.get("is_active", True) and not row.get("pending_codegen")
             and row["id"].startswith(f"{row['kind']}_")
         }
-        self._loaded_at = time.monotonic()
         logger.info(
             "pricing_cache_reloaded",
             extra={"prices": len(self._prices), "materials": len(self._materials)},
@@ -306,52 +301,187 @@ class PricingCache:
         return [
             field for field, kind in (("glass_type", "glass"), ("frame_color", "frame"))
             if params.get(field) not in (None, "") and f"{kind}_{params[field]}" not in self._materials
-        ]
+        ] + ["kind"] * self.is_gone(params.get("kind"))
+
+    def is_gone(self, kind) -> bool:
+        """The owner has taken this kind off sale."""
+        return kind in self._prices and kind not in self._published and kinds.look_of(self._prices[kind]) is not None
+
+    def not_on_sale(self, fields: list[str], params: dict) -> str:
+        """The question to a client who has chosen something that is gone."""
+        if "kind" in fields:
+            return f"{self.price_name(params['kind'])} мы сейчас не делаем. Подобрать похожее?"
+        return "Этого стекла или цвета сейчас нет в наличии. Подобрать похожее?"
+
+    def price_name(self, key: str) -> str:
+        return f"«{self._prices[key]['name']}»" if key in self._prices else key
+
+    def lost_services(self, params: dict) -> list[str]:
+        """Services that the client asked for and that are no longer offered."""
+        asked = params.get("services")
+        return [key for key in asked if key not in {row["id"] for row in self.services()}] if isinstance(asked, dict) else []
+
+    def named_row(self, value, params: dict) -> str | None:
+        """Id of a kind or a service by its id or its name. The model also repeats our own notes: «id («name»)»."""
+        rows = {key: row for key, row in self._prices.items() if row["category"] == "service" or kinds.look_of(row)}
+        for text in (str(value).strip(), str(value).partition(" (")[0].strip()):
+            if text in rows:
+                return text
+            name = text.strip("«»\"").casefold().replace("ё", "е")
+            same = [key for key, row in rows.items() if row["name"].casefold().replace("ё", "е") == name]
+            if len(same) > 1:  # «Без двери» may be both a partition and a shower.
+                same = [key for key in same if (kinds.look_of(rows[key]) or {}).get("group") == kinds.group_of(params)]
+            if len(same) == 1:
+                return same[0]
+        return None
+
+    def resolve(self, kind: str, value) -> str | None:
+        """Code of a material on sale by its code, id or name. The model also repeats our own notes: «2 (Серое)»."""
+        return self._resolve(kind, value) or self._resolve(kind, str(value or "").partition(" (")[0])
+
+    def _resolve(self, kind: str, value) -> str | None:
+        """The names of the owner come before the words of the first catalogue."""
+        text = " ".join(str(value or "").casefold().replace("ё", "е").replace("стекло", "").replace("профиль", "").split())
+        code = text.removeprefix(f"{kind}_")
+        if f"{kind}_{code}" in self._materials:
+            return code
+        codes = [key.split("_", 1)[1] for key, row in self._materials.items() if row["kind"] == kind]
+        names = {known: self._name(kind, known) for known in codes}
+        exact = [known for known, name in names.items() if name == text]
+        alike = [known for known, name in names.items() if len(text) > 3 and text in name]
+        if exact or len(alike) == 1:
+            return (exact or alike)[0]
+        # A word of the first catalogue counts while its material is still the same by name: grey renamed to blue is no «графит».
+        words = GLASS_ALIASES if kind == "glass" else _PROFILE_ALIASES
+        old = words.get(text)
+        return old if any(word in names.get(old, "") for word, known in words.items() if known == old) else None
+
+    def client_words(self) -> str:
+        """What clients call the materials on sale when the names of the owner do not say it."""
+        hints = []
+        for kind, field, words in (("glass", "glass_type", ("графит", "тонированное", "чёрное", "тёмное", "коричневое")),
+                                   ("frame", "frame_color", ("хром", "серебристый", "блестящий"))):
+            found: dict[str, list[str]] = {}
+            for word in words:
+                if (code := self.resolve(kind, word)) and word.replace("ё", "е") not in self._name(kind, code):
+                    found.setdefault(code, []).append(f"«{word}»")
+            hints += [f"{', '.join(said)} — это {field}={code} {json.dumps(self._materials[f'{kind}_{code}']['name'], ensure_ascii=False)}"
+                      for code, said in found.items()]
+        return "Клиент может сказать иначе: " + "; ".join(hints) if hints else ""
+
+    def _name(self, kind: str, code: str) -> str:
+        return self._materials[f"{kind}_{code}"]["name"].casefold().replace("ё", "е")
+
+    def _products(self, on_sale: bool = True) -> list[tuple[dict[str, Any], dict[str, str]]]:
+        rows = ((row, kinds.look_of(row)) for key, row in self._prices.items() if (key in self._published) == on_sale)
+        return [(row, look) for row, look in rows if look]
+
+    @staticmethod
+    def has_price(row: dict) -> bool:
+        return row["currency"] == "USD" and float(row["amount"] or 0) > 0 and not (row.get("metadata") or {}).get("unset")
+
+    def product_rows(self, params: dict) -> list[dict[str, Any]]:
+        """Price rows of this partition: the kind that the client has named, otherwise the closest description. Two rows: he has to choose."""
+        fitting = [(kinds.closeness(look, params), row) for row, look in self._products()]
+        fitting = [(close, row) for close, row in fitting if close is not None]
+        named = [row for _, row in fitting if row["id"] == params.get("kind")]
+        if named or not fitting:
+            return named
+        best = max(close for close, _ in fitting)
+        rows = [row for close, row in fitting if close == best]
+        # A general row that nobody has filled in does not compete with a kind of the owner.
+        return [row for row in rows if row["category"] == "product" or self.has_price(row)] or rows
+
+    def product_row(self, params: dict) -> dict[str, Any] | None:
+        return next(iter(self.product_rows(params)), None)
+
+    def sold_row(self, details: dict, price: dict) -> str | None:
+        """Id of the row that has counted this order. What the owner adds later is no reason to count it again."""
+        known = ((price.get("details") or {}).get("product") or {}).get("id") or details.get("kind")
+        if known:
+            return known
+        # An order from before the kinds has no mark. The standard rows counted all of them.
+        fitting = [(close, row["id"]) for on_sale in (True, False) for row, look in self._products(on_sale)
+                   if row["category"] != "product" and (close := kinds.closeness(look, details)) is not None]
+        return max(fitting)[1] if fitting else None
+
+    def kind_look(self, kind) -> dict[str, str] | None:
+        """Look of a kind that the client has named. None: there is no such kind on sale."""
+        return next((look for row, look in self._products() if row["id"] == kind), None)
+
+    def settle(self, params: dict) -> dict:
+        """The named kind brings its opening and form along, and a glass that is matte itself is not frosted once more."""
+        look = self.kind_look(params.get("kind"))
+        params = kinds.adapt(params, look) if look else params
+        if params.get("matting") == "matting_solid" and self.look("glass", params.get("glass_type") or "1") == "matte":
+            params = {**params, "matting": "none"}
+        if params.get("complex_pattern") and not self.framed(params):
+            params = {**params, "complex_pattern": False}  # Bars are only in a metal profile.
+        return params
 
     def require_quotable(self, params: dict) -> None:
         """Do not use compatibility defaults for a missing row in a live quote."""
+        if gone := self.unavailable_fields(params):
+            raise ValueError(self.not_on_sale(gone, params))
         self.require_available(params.get("glass_type"), params.get("frame_color"))
-        construction = params.get("partition_type")
+        own = next((row for row, look in self._products() if row["id"] == params.get("kind") and look["opening"] == "other"), None)
+        if own:
+            raise ValueError(f"«{own['name']}» считает сам мастер. Передать ему ваши размеры?")
         matting = params.get("matting")
-        if (construction not in ("fixed", "swing", "sliding_2", "sliding_3", "sliding_4")
-                or matting not in ("none", "matting_solid", "matting_stripes", "matting_logo")):
-            raise ValueError("Давайте уточним: как открывается и стекло прозрачное или матовое?")
+        if params.get("partition_type") not in kinds.DRAWN:
+            raise ValueError("Давайте уточним, как открывается дверь: раздвижная, распашная или без двери?")
+        if matting not in ("none", "matting_solid", "matting_stripes", "matting_logo"):
+            raise ValueError("Давайте уточним стекло: прозрачное или матовое?")
+        rows = self.product_rows(params)
+        if len(rows) > 1:
+            raise ValueError("Какой вариант берём: " + " или ".join(f"«{row['name']}»" for row in rows) + "?")
+        if not rows and any(kinds.closeness(look, params) for _, look in self._products(on_sale=False)):
+            raise ValueError("Такой вариант мы сейчас не делаем. Подобрать похожий?")
+        if matting != "none" and f"addon_{matting_addon(matting, params.get('matting_style'))}" not in self._published:
+            raise ValueError("Такую матировку мы сейчас не делаем. Подобрать другую?")
+        if params.get("complex_pattern") and "addon_complex_pattern" not in self._published:
+            raise ValueError("Сложный рисунок мы сейчас не делаем. Посчитать с ровной сеткой?")
         if self.is_on_request(params):
             return
-        required = {self.rate_id(params), "mod_volume_discount"}
-        if matting != "none":
-            required.add(f"addon_{matting_addon(matting, params.get('matting_style'))}")
-        if params.get("add_handle") and not self.family(params):
-            required.add("addon_handle")
-        if params.get("complex_pattern"):
-            required.add("addon_complex_pattern")
+        required = {"mod_volume_discount"} | ({"addon_handle"} if self.pays_handle(params) else set())
         if self.frame_percent(params["frame_color"]) is None or any(
                 key not in self._published or self._prices[key]["currency"] != DEFAULT_PRICES[key]["currency"]
                 for key in required):
             raise ValueError("На этот вариант у меня сейчас нет цены, её нужно уточнить у мастера. Посчитать пока похожий?")
 
     @property
+    def prices(self) -> dict[str, dict[str, Any]]:
+        return self._prices
+
+    @property
     def materials(self) -> dict[str, dict[str, Any]]:
         return self._materials
 
+    def look(self, kind: str, code) -> str:
+        """Surface that the owner has chosen for a glass or a profile colour."""
+        row = self._materials.get(f"{kind}_{code}") or {}
+        return (row.get("metadata") or {}).get("look") or look_of({}, kind, code)
+
+    def snapshot(self, ids) -> dict[str, dict[str, Any]]:
+        """What a picture needs to know about these materials."""
+        result = {}
+        for key in ids:
+            if key not in self._materials:
+                continue
+            kind, code = key.split("_", 1)
+            result[key] = {"name": self._materials[key]["name"], "look": self.look(kind, code),
+                           **({"color": self.get_glass_color(code), "roughness": self.get_glass_roughness(code)}
+                              if kind == "glass" else {"color": self.get_frame_color(code)})}
+        return result
+
     def material_snapshot(self, params: dict) -> dict:
-        glass, frame = params["glass_type"], params["frame_color"]
-        return {
-            f"glass_{glass}": {
-                "name": self._materials[f"glass_{glass}"]["name"],
-                "color": self.get_glass_color(glass),
-                "roughness": self.get_glass_roughness(glass),
-            },
-            f"frame_{frame}": {
-                "name": self._materials[f"frame_{frame}"]["name"],
-                "color": self.get_frame_color(frame),
-            },
-        }
+        return self.snapshot((f"glass_{params['glass_type']}", f"frame_{params['frame_color']}"))
 
     def catalog_text(self) -> str:
         """Only public, available options. Do not expose notes or arbitrary CMS metadata."""
         lines = []
-        for kind, label in (("glass", "Типы стекла"), ("frame", "Цвета профиля")):
+        surface = {"fluted": "рифлёное", "matte": "матовое целиком"}
+        for kind, label in (("glass", "Типы стекла (glass_type)"), ("frame", "Цвета профиля и фурнитуры (frame_color)")):
             choices = []
             for key, item in self._materials.items():
                 if item["kind"] != kind:
@@ -363,28 +493,44 @@ class PricingCache:
                 elif code == "1":
                     note = "входит в цену"
                 else:
-                    note = "; ".join(f"{where}: " + (
+                    note = "; ".join(filter(None, (surface.get(self.look("glass", code)), *(f"{where}: " + (
                         "цену мастер называет после замера" if extra is None else
                         f"доплата {extra:g} USD/м²" if extra else "без доплаты") for where, extra in (
                             ("в профиле", self.glass_surcharge(code, framed=True)),
-                            ("душевые, цельное стекло и распашные двери", self.glass_surcharge(code, framed=False))))
+                            ("душевые и цельное стекло", self.glass_surcharge(code, framed=False)))))))
                 choices.append(f"{code} — {json.dumps(item['name'], ensure_ascii=False)} ({note})")
             lines.append(f"{label}: " + (", ".join(choices) or "нет в наличии"))
-        lines.append("Действующие ставки:")
+        lines += filter(None, [self.client_words()])
+        lines.append("Изделия и ставки с фурнитурой. Считает самая точная строка, форма важнее числа створок:")
+        looks = [look for _, look in self._products()]
+        for group, title in kinds.GROUPS.items():
+            for row, look in self._products():
+                if look["group"] != group:
+                    continue
+                unit = " за изделие" if (row.get("metadata") or {}).get("unit") == "piece" else "/м²"
+                price = f"{float(row['amount']):g} USD{unit}" if self.has_price(row) else "цену мастер называет после замера"
+                # A standard row has a code only when another row has the same look and the client has to choose.
+                code = f"kind={row['id']} " if row["category"] == "product" or looks.count(look) > 1 else ""
+                by_master = ". Не считай и не рисуй сам, передай мастеру через ask_master" if look["opening"] == "other" else (
+                    "" if row["name"].casefold() == kinds.words(look) else f" ({kinds.words(look)})")
+                lines.append(f"{title}: {code}{json.dumps(row['name'], ensure_ascii=False)}{by_master} — {price}")
+        gone = [f"{kinds.GROUPS[look['group']].lower()}: {row['name']}" for row, look in self._products(on_sale=False)]
+        if gone:
+            lines.append("Сейчас не делаем, не предлагай: " + "; ".join(gone))
+        lines.append("Доплаты:")
         for key, row in self._prices.items():
-            if key not in self._published or row["category"] in ("glass", "frame", "service", "project", "shower"):
+            if key not in self._published or row["category"] not in ("addon", "discount"):
                 continue
             meta = row.get("metadata") or {}
-            if meta.get("family"):
-                price = f"{row['amount']} {row['currency']}/м² с фурнитурой" if float(row["amount"]) else (
-                    "цену мастер называет после замера")
-                lines.append(f"{row['name']} — {price}")
-                continue
-            unit = {"piece": "/шт.", "sqm": "/м²"}.get(meta.get("unit"), "")
-            note = f" (только при площади > {self.get_volume_discount()[1]:g} м²)" if key == "mod_volume_discount" else ""
-            name = json.dumps(row["name"], ensure_ascii=False)
-            lines.append(f"{key} {name} — " + ("входит в цену" if key == "addon_handle" and not float(row["amount"]) else
-                                               f"{row['amount']} {row['currency']}{unit}{note}"))
+            name, amount = json.dumps(row["name"], ensure_ascii=False), float(row["amount"])
+            if key == "mod_volume_discount":
+                lines.append(f"{name} — {amount:g}% при площади больше {self.get_volume_discount()[1]:g} м²")
+            elif key == "addon_handle":
+                lines.append(f"{name} — " + (f"{amount:g} USD/шт. у раздвижных в профиле, у остальных входит в цену" if amount else "входит в цену"))
+            else:
+                addon = meta.get("addon_type")
+                field = ", ".join(f"{k}={v}" for k, v in split_matting(addon).items()) if addon in MATTINGS else f"{addon}=true"
+                lines.append(f"{field} {name} — " + (f"{amount:g} USD/м²" if amount else "без доплаты"))
         services = self.services()
         if services:
             lines.append("Услуги:")
@@ -400,29 +546,27 @@ class PricingCache:
         return [row for key, row in self._prices.items() if row["category"] == "service" and key in self._published]
 
     @staticmethod
-    def family(params: dict) -> str | None:
-        """Rate family outside the printed price list. None: a framed partition from the list."""
-        place, system = product(params)
-        kind = str(params.get("partition_type") or "sliding_2")
-        if system == "framed" and kind != "swing":
-            return None
-        opening = "sliding" if kind.startswith("sliding") else kind
-        return ("shower_" if place == "bathroom" else "framed_" if system == "framed" else "glass_") + opening
+    def framed(params: dict) -> bool:
+        return product(params)[1] == "framed"
 
-    def rate_id(self, params: dict) -> str:
-        family = self.family(params)
-        return f"rate_{family}" if family else self._base_id(params.get("partition_type"))
+    def pays_handle(self, params: dict) -> bool:
+        """The printed list prices the handle of sliding partitions apart. All other rates include it."""
+        return (bool(params.get("add_handle")) and self.framed(params) and str(params.get("partition_type")).startswith("sliding"))
+
+    def missing_price(self, params: dict) -> str | None:
+        """Which price the owner has not named yet. None: there is a sum."""
+        row = self.product_row(params)
+        if not row or not self.has_price(row):
+            return f"Не указана цена: «{row['name']}»." if row else "В прайсе нет такого изделия."
+        framed = self.framed(params)
+        if self.glass_surcharge(params.get("glass_type"), framed) is None:
+            glass = (self._materials.get(f"glass_{params.get('glass_type')}") or {}).get("name", "")
+            return f"Не указана доплата за стекло «{glass}» {'в перегородках с профилем' if framed else 'в душевых и цельном стекле'}."
+        return None
 
     def is_on_request(self, params: dict) -> bool:
         """The owner has not set the rate of the product or of its glass yet."""
-        family = self.family(params)
-        if self.glass_surcharge(params.get("glass_type"), framed=not family) is None:
-            return True
-        if not family:
-            return False
-        row = self._prices.get(self.rate_id(params)) or {}
-        return (self.rate_id(params) not in self._published or row.get("currency") != "USD"
-                or not float(row.get("amount") or 0))
+        return self.missing_price(params) is not None
 
     def _of_material(self, material_id: str, scope: str | None = None) -> dict[str, Any] | None:
         return next((row for key, row in self._prices.items() if key in self._published
@@ -444,31 +588,16 @@ class PricingCache:
         row = self._of_material(f"frame_{frame_color or '1'}")
         return float(row["amount"]) if row and row["currency"] == "%" else None
 
-    @staticmethod
-    def _base_id(partition_type: str) -> str:
-        return f"base_{(partition_type or 'sliding_2').replace('_', '')}_standard"
-
-    def get_base_rate(self, partition_type: str) -> float:
-        """USD per square metre of a framed partition with clear glass."""
-        return float((self._prices.get(self._base_id(partition_type)) or self._prices["base_sliding2_standard"])["amount"])
-
     def project_rate(self, opening: str) -> float:
         """USD per square metre in an estimate of a design project: there the owner prices showers like loft partitions."""
-        own = {"swing": "project_swing", "sliding_5": "project_sliding_6", "sliding_6": "project_sliding_6"}.get(opening)
-        if own:
-            return float(self._prices[own]["amount"])
-        return self.get_base_rate(opening) if opening in ("fixed", "sliding_2", "sliding_3", "sliding_4") else 0.0  # Nobody named it.
-
-    def get_family_rate(self, family: str) -> float:
-        return float(self._prices[f"rate_{family}"]["amount"])
+        key = {"swing": "project_swing", "sliding_5": "project_sliding_6", "sliding_6": "project_sliding_6"}.get(
+            opening, f"base_{opening.replace('_', '')}_standard")
+        return float(self._prices[key]["amount"]) if key in self._published else 0.0  # Nobody named it.
 
     def get_addon_price(self, addon_type: str) -> float:
         """Get addon price by addon_type metadata."""
-        for row in self._prices.values():
-            meta = row.get("metadata") or {}
-            if meta.get("addon_type") == addon_type:
-                return float(row["amount"])
-        return 0.0
+        return next((float(row["amount"]) for key, row in self._prices.items()
+                     if key in self._published and (row.get("metadata") or {}).get("addon_type") == addon_type), 0.0)
 
     def get_volume_discount(self) -> tuple[float, float]:
         """Returns (rate_decimal, threshold_sqm)."""

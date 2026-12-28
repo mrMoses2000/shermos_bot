@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getAuthHeaders } from "../auth";
 
-export type PartitionType = "fixed" | "swing" | "sliding_2" | "sliding_3" | "sliding_4";
+export type PartitionType = "fixed" | "swing" | "sliding_2" | "sliding_3" | "sliding_4" | "sliding_5" | "sliding_6";
 export type ShapeType = "Прямая" | "Г-образная" | "П-образная" | "Пятиугольная";
 export type Place = "room" | "office" | "bathroom";
 
@@ -9,8 +9,10 @@ export const PARTITION_LABELS: Record<PartitionType, string> = {
   sliding_2: "Раздвижная 2 створки",
   sliding_3: "Раздвижная 3 створки",
   sliding_4: "Раздвижная 4 створки",
+  sliding_5: "Раздвижная 5 створок",
+  sliding_6: "Раздвижная 6 створок",
   swing: "С распашной дверью",
-  fixed: "Стационарная",
+  fixed: "Без двери",
 };
 
 export const PLACES: [Place, string][] = [["bathroom", "Ванная"], ["room", "Комната"], ["office", "Офис"]];

@@ -6,25 +6,28 @@ import re
 from collections import Counter
 
 from src.projects import ask
-from src.projects.estimate import opening_name, price_item
-from src.projects.pdf import FRAME, GLASS, facts, usd
-from src.projects.spec import Item, Leaf
+from src.projects.estimate import OffSale, opening_name, price_item
+from src.projects.materials import off_sale
+from src.projects.pdf import facts, usd
+from src.projects.spec import Item
 
 MAX_LOOK = 4   # Pages at once.
 MAX_PICTURES = 50  # The program with the model takes 60 files.
 LOOKS = 3      # A master may ask about several places in one message.
 
 
-def _prompt(project: dict, rules: list[dict], messages: list[dict], task: dict, status: str, files: bool, wrong: str, looked: int) -> str:
+def _prompt(project: dict, rules: list[dict], messages: list[dict], task: dict, status: str, files: bool, wrong: str, looked: int, prices) -> str:
     talk = "\n".join(f"{'Мастер' if one['role'] == 'master' else 'Ты'}: {one['text']}" for one in messages)
     known = "\n".join(f"{rule['id']}. {rule['text']}" for rule in rules) or "пока нет"
+    gone = "".join(f"\nУ №{entry['number']} нет цены: {why}. Код оставь как есть, пока мастер не выберет другой." for entry in project["items"]
+                   if (why := off_sale(Item.model_validate(entry["item"]), prices)))
     return f"""Ты помощник компании «Мир Стекла», с тобой пишет наш мастер. Он проверяет проект: перегородки, их размеры, вид и смету. Отвечай по-русски, коротко и просто, как коллега.
 {ask.OURS}
 Если мастер сам просит спорное изделие, такое, которое мы обычно не делаем, или место из сомнений, делай: решает он.
 Спорные изделия в смете — те, у кого заполнен guess. «Убери спорные» — убрать их все. Если мастер сказал, что такое изделие делаем, верни его с пустым guess.
 
-items.json — изделия проекта, number это номер в смете. Там же сомнения, которые ещё не решены.
-{ask.FORMAT}
+items.json — изделия проекта, number это номер в смете. Там же сомнения, которые ещё не решены.{gone}
+{ask.form(prices)}
 
 Пожелания мастера на все проекты:
 {known}
@@ -54,19 +57,10 @@ items.json — изделия проекта, number это номер в сме
 Ответь только JSON: {{"reply":"…","items":[{{"number":3,"item":{{…}}}}],"remove":[],"resolved":[],"show":[3,"new"],"document":false,"rules":[],"forget":[],"look":[]}}"""
 
 
-def _leaves(item: Item) -> list[Leaf]:
-    return [leaf for wall in item.walls for tier in wall.tiers for leaf in tier.leaves]
-
-
 def _only(item: Item, field: str, empty: str, places: bool) -> list[str]:
     """Handles or ways of opening. When leaves came or went, their places do not count, and those without any say nothing."""
-    values = [getattr(leaf, field) for leaf in _leaves(item)]
+    values = [getattr(leaf, field) for leaf in item.leaves]
     return values if places else sorted({value for value in values if value != empty})
-
-
-def _cells(item: Item) -> list[str]:
-    return [leaf.panes.get(f"{row}-{column}", item.glass) for leaf in _leaves(item)
-            for row in range(1, len(leaf.rows) // 2 + 1) for column in range(1, len(leaf.cols) // 2 + 1)]
 
 
 def difference(before: Item, after: Item) -> list[str]:
@@ -75,9 +69,9 @@ def difference(before: Item, after: Item) -> list[str]:
     out = [f"{name.lower()} {old.get(name, '—')} → {new.get(name, '—')}" for name in {**old, **new}
            if old.get(name) != new.get(name) and name != "Листы проекта"]
     if not any(line.startswith("размер") for line in out) and (
-            [(leaf.width, leaf.cols, leaf.rows) for leaf in _leaves(before)] != [(leaf.width, leaf.cols, leaf.rows) for leaf in _leaves(after)]):
+            [(leaf.width, leaf.cols, leaf.rows) for leaf in before.leaves] != [(leaf.width, leaf.cols, leaf.rows) for leaf in after.leaves]):
         out.append("переставлены створки или перемычки")
-    few, many = len(_leaves(before)), len(_leaves(after))
+    few, many = len(before.leaves), len(after.leaves)
     if few != many and before.opening == after.opening:
         out.append(f"створок и глухих частей {few} → {many}")
     if [wall.side for wall in before.walls] != [wall.side for wall in after.walls] and len(before.walls) == len(after.walls):
@@ -86,7 +80,7 @@ def difference(before: Item, after: Item) -> list[str]:
         out.append("поменялась сторона открывания")
     if _only(before, "handle", "none", few == many) != _only(after, "handle", "none", few == many):
         out.append("поменялась ручка")
-    if _cells(before) != _cells(after) and few == many and not any(line.startswith(("размер", "стекло", "переставлены")) for line in out):
+    if before.cells() != after.cells() and few == many and not any(line.startswith(("размер", "стекло", "переставлены")) for line in out):
         out.append("поменялось стекло в ячейках")
     if before.view != after.view:
         out.append("на картинке закрыто" if after.view == "closed" else "на картинке видно, как открывается")
@@ -105,6 +99,8 @@ _NO_RATE = "цену назовёт мастер"
 def money(item: Item, prices) -> str:
     try:
         return usd(price_item(item, prices)["total"])
+    except OffSale as gone:
+        return f"без цены: {gone}"
     except ValueError:
         return _NO_RATE
 
@@ -112,7 +108,7 @@ def money(item: Item, prices) -> str:
 def price(item: Item, prices) -> str:
     """For the master: he has to see at once which price is not final."""
     words = money(item, prices)
-    return words + (" (спорная, цена предварительная)" if item.guess and words != _NO_RATE else " (спорная)" if item.guess else "")
+    return words + (" (спорная, цена предварительная)" if item.guess and words.endswith("$") else " (спорная)" if item.guess else "")
 
 
 def apply(project: dict, answer: dict, prices) -> dict:
@@ -121,13 +117,14 @@ def apply(project: dict, answer: dict, prices) -> dict:
     places = {entry["number"]: index for index, entry in enumerate(entries)}
     next_number, lines, fresh, wrong = project["next_number"], [], [], []
     for one in answer.get("items") or []:
-        good, bad = ask.checked([one.get("item") if isinstance(one, dict) else None])
+        number = one.get("number") if isinstance(one, dict) else None
+        before = Item.model_validate(entries[places[number]]["item"]) if number in places else None
+        good, bad = ask.checked([one.get("item") if isinstance(one, dict) else None], prices, before)
         if bad:
             wrong += bad
             continue
-        item, number = good[0], one.get("number")
-        if number in places:
-            before = Item.model_validate(entries[places[number]]["item"])
+        item = good[0]
+        if before:
             if "guess" not in one["item"]:  # An empty one means: he said that we do make it.
                 item.guess = before.guess
             if "view" not in one["item"]:
@@ -136,7 +133,8 @@ def apply(project: dict, answer: dict, prices) -> dict:
             entries[places[number]]["item"] = item.model_dump()
             changed = difference(before, item)
             old, new = money(before, prices), money(item, prices)
-            changed += [f"цена {old} → {new}"] if old != new else []
+            if old != new:
+                changed.append(f"цена {old} → {new}" if old.endswith("$") else f"цена теперь {new}" if new.endswith("$") else new)
             if changed:
                 lines.append(f"{label(number, item)}: " + "; ".join(changed))
         elif number is None:
@@ -190,7 +188,7 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     looked, wrong, tries, drafts, told = 0 if book else LOOKS, "", 0, [], False
     while tries < 3:
         seen = [name for name in files if re.fullmatch(r"[a-z]\d{3}\.jpg", name)]
-        answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked), files, "high", 420, anyway, talking=True)
+        answer = await ask.ask(_prompt(project, rules, messages, task, status, bool(seen), wrong, looked, prices), files, "high", 420, anyway, talking=True)
         names = [name for name in book.names(answer.get("look")) if f"{name}.jpg" not in seen][:MAX_LOOK] if book else []
         written = bool(answer.get("items") or answer.get("remove"))
         if names and looked < LOOKS:
@@ -217,4 +215,4 @@ async def turn(project: dict, rules: list[dict], messages: list[dict], task: dic
     return answer
 
 
-__all__ = ["FRAME", "GLASS", "apply", "difference", "label", "money", "price", "turn"]
+__all__ = ["apply", "difference", "label", "money", "price", "turn"]

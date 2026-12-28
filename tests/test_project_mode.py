@@ -403,7 +403,7 @@ async def test_partition_in_words_is_drawn_priced_and_corrected(master, monkeypa
     await master.write("сделай бронзовый профиль, и в дальнейшем тоже")
     await master.work(2)
     text = master.said()[-1]
-    assert "профиль Чёрный → Бронза" in text and "цена 360,00 $ → 374,40 $" in text and "Запомнил на все проекты: Двери рисуй" in text
+    assert "матовый → Бронза" in text and "цена 360,00 $ → 374,40 $" in text and "Запомнил на все проекты: Двери рисуй" in text
     assert [rule["text"] for rule in await store.rules(master.pool)] == ["Двери рисуй с бронзовым профилем"]
     assert "дверь 1000 на 2400" in fake.await_args.args[0]
 

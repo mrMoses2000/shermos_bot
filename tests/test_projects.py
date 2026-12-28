@@ -169,7 +169,7 @@ def test_special_glass_costs_only_its_own_part():
     mixed = price_item(item({**half, "panes": {"1-2": "4"}}, height=2000), pc)
     whole = price_item(item(half, height=2000, glass="4"), pc)
     assert (plain["rate"], mixed["rate"], whole["rate"]) == (130, 140, 150)
-    assert mixed["rates"][1] == ("Рифлёное стекло, 50 % стекла", Decimal("10.00")) and whole["rates"][1][0] == "Рифлёное стекло"
+    assert mixed["rates"][1] == ("Стекло «Рифлёное», 50 % стекла", Decimal("10.00")) and whole["rates"][1][0] == "Стекло «Рифлёное»"
     frosted = price_item(item({**half, "panes": {"1-1": "matte"}}, height=2000), pc)
     assert frosted["rate"] == Decimal("133.50")
     assert price_item(item({**half, "panes": {"1-1": "panel"}}, height=2000), pc)["rate"] == 130

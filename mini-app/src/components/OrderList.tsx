@@ -12,6 +12,8 @@ export type Order = {
   chat_id: number;
   status: string;
   title?: string;
+  /** Glass, profile, matting, handle and services in words. */
+  about?: string;
   client_name?: string | null;
   progress?: number | null;
   visit_status?: string | null;
@@ -118,6 +120,7 @@ function OrderRow({ order, busy, zone, onStatus }: RowProps) {
       {open && (
         <div className="order-more" id={"order-" + number}>
           <Pictures order={order} />
+          {order.about && <p>{order.about}</p>}
           <OrderTape position={order.progress} />
           <p className="note">
             Заказ {number}{order.created_at && `, создан ${dayInText(order.created_at, zone)}`}.

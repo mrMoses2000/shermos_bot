@@ -127,7 +127,7 @@ def test_services_of_the_owner_are_in_the_sum():
     assert [line["amount"] for line in price["details"]["services"]] == [50, 20, 12]
     assert price["total_price"] == 682
     text = quote_text("Раздвижная", price, "link")
-    assert "монтаж 50 $, доставка 20 $, защитная плёнка 12 $" in text
+    assert "монтаж 50 $, доставка (2 шт.) 20 $, защитная плёнка 12 $" in text
     assert "Старая" not in cache.catalog_text()
 
 

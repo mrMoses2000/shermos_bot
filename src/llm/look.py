@@ -33,14 +33,14 @@ subject: partition (видна или начерчена стеклянная п
 drawing: true, если это чертёж, план, эскиз от руки или если на фото подписаны размеры. Иначе false
 place: bathroom, room, office или unknown
 shape: straight, corner (две стены), three_walls, pentagon (угловая душевая со скошенным углом) или unknown
-opening: fixed, swing, sliding_2, sliding_3, sliding_4 или unknown. Число — сколько стёкол стоит в ряд на раздвижной стене
+opening: fixed, swing, sliding_2, sliding_3, sliding_4, sliding_5, sliding_6 или unknown. Число — сколько стёкол стоит в ряд на раздвижной стене
 corner_entry: true, если две раздвижные двери сходятся на углу
 on_bath: true, если стекло стоит на борту ванны
 frame: frameless (стекло без рамы), framed (в металлическом профиле с делениями) или unknown
-glass: clear, gray, bronze, fluted или unknown
+glass: clear, gray, bronze, fluted, blue, green, mirror, other или unknown — цвет и фактура стекла
 matting: none, solid (всё стекло матовое), band (ровная широкая матовая полоса), fade (матовая полоса, которая переходит в \
 тонкие линии сверху и снизу), lines (матовое стекло с несколькими прозрачными полосами), pattern (рисунок) или unknown
-metal: black, white, chrome, bronze, gold или unknown — цвет фурнитуры или профиля
+metal: black, white, chrome, gray (тёмно-серый), bronze, gold, wood (под дерево), other или unknown — цвет фурнитуры или профиля
 leaves: сколько створок или частей стоит в ряд на главной стене. Их разделяет толстый профиль или стык. Число или unknown
 bars_vertical: сколько тонких вертикальных перемычек внутри ОДНОЙ створки, без её рамы. 0, если их нет
 bars_horizontal: сколько горизонтальных перемычек внутри ОДНОЙ створки, без верхнего и нижнего профиля. Посчитай линии \
@@ -191,13 +191,13 @@ class Seen(BaseModel):
     sizes: Sizes | None = None
     place: Literal["bathroom", "room", "office"] | None = None
     shape: Literal["straight", "corner", "three_walls", "pentagon"] | None = None
-    opening: Literal["fixed", "swing", "sliding_2", "sliding_3", "sliding_4"] | None = None
+    opening: str | None = None  # Checked below against the words of the question, like glass and metal.
     corner_entry: bool = False
     on_bath: bool = False
     frame: Literal["frameless", "framed"] | None = None
-    glass: Literal["clear", "gray", "bronze", "fluted"] | None = None
+    glass: str | None = None
     matting: Literal["none", "solid", "band", "fade", "lines", "pattern"] | None = None
-    metal: Literal["black", "white", "chrome", "bronze", "gold"] | None = None
+    metal: str | None = None
     leaves: int | None = Field(default=None, ge=1, le=12)
     bars_vertical: int | None = Field(default=None, ge=0, le=12)
     bars_horizontal: int | None = Field(default=None, ge=0, le=12)
@@ -215,6 +215,9 @@ class Seen(BaseModel):
     def _unknown(cls, value, info):
         if value in ("unknown", "", None):
             return False if info.field_name in ("corner_entry", "on_bath", "drawing") else None
+        # One word that is not in the list must not cost the whole picture.
+        if value not in {"glass": _GLASS, "metal": _METAL, "opening": _OPENINGS}.get(info.field_name, (value,)):
+            return None
         if info.field_name == "handle" and isinstance(value, bool):
             return "yes" if value else "no"
         return value
@@ -222,7 +225,10 @@ class Seen(BaseModel):
 
 _PLACES = {"bathroom": "ванная", "room": "комната", "office": "офис"}
 _SHAPES = {"straight": "Прямая", "corner": "Г-образная", "three_walls": "П-образная", "pentagon": "Пятиугольная"}
-_GLASS = {"clear": ("прозрачное", "1"), "gray": ("серое (графит)", "2"), "bronze": ("бронза", "3"), "fluted": ("рифлёное", "4")}
+_OPENINGS = ("fixed", "swing", *(f"sliding_{count}" for count in range(2, 7)))
+# Only words: the codes change with the price list, and the dialogue has it at hand.
+_GLASS = {"clear": "прозрачное", "gray": "серое (графит)", "bronze": "бронза", "fluted": "рифлёное", "blue": "синее или голубое",
+          "green": "зелёное", "mirror": "зеркальное", "other": "необычного цвета"}
 _MATTING = {
     "none": ("", "matting=none"),
     "solid": ("сплошная", "matting=matting_solid"),
@@ -232,7 +238,8 @@ _MATTING = {
     "pattern": ("матовый рисунок", "matting=matting_logo"),
 }
 _EDGES = {"left": ("у левого края", "Лево"), "right": ("у правого края", "Право"), "center": ("посередине", "Центр")}
-_METAL = {"black": "чёрный", "white": "белый", "chrome": "хром", "bronze": "бронза", "gold": "золото"}
+_METAL = {"black": "чёрный", "white": "белый", "chrome": "хром", "gray": "тёмно-серый", "bronze": "бронза", "gold": "золото",
+          "wood": "под дерево", "other": "необычный"}
 
 
 def _bars_and_handle(seen: Seen) -> tuple[list[str], list[str]]:
@@ -375,8 +382,7 @@ def _facts(seen: Seen) -> tuple[list[str], list[str]]:
         words.append("стекло без рамы" if seen.frame == "frameless" else "в металлическом профиле")
         codes.append(f"system={seen.frame}")
     if seen.glass:
-        words.append(f"стекло — {_GLASS[seen.glass][0]}")
-        codes.append(f"glass_type={_GLASS[seen.glass][1]}")
+        words.append(f"стекло — {_GLASS[seen.glass]}")
     if seen.matting:
         if seen.matting != "none":
             words.append(f"матировка — {_MATTING[seen.matting][0]}")

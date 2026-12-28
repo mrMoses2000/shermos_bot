@@ -23,7 +23,8 @@ from src.engine.render_requirements import merge_render_params, missing_render_p
 from src.engine import example, photo_jobs
 from src.engine.render_engine import render_partition
 from src.engine.visit_decisions import last_said
-from src.llm.live_catalog import current_quote, price_args
+from src.engine import kinds
+from src.llm.live_catalog import current_quote, price_args, same_materials
 from src.render.photo.layout import is_another_wall, product
 from src.models import (
     ActionsJson,
@@ -181,7 +182,7 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
 # The client's own words that there is no door.
 _NOT = r"не\s+(нуж|над[оа]|нада|треба|буд|хо[чт]|став|дела)\w*"
 _NO_DOOR = re.compile(
-    rf"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|сплошн\w*\s+стекл|просто\s+стекл\w*(?!\s*(сер|бронз|риф|мат|тем|тём|проз))"
+    rf"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|сплошн\w*\s+стекл|просто\s+стекл\w*\b(?!\s*,?\s*(сер|бронз|риф|мат|тем|тём|проз|\w+(ое|ее|ым|им)\b))"
     rf"|двер\w*\s+(\w+\s+)?{_NOT}|{_NOT}\s+(\w+\s+)?двер|(убер|убра|убир)\w*\s+(\w+\s+)?двер|двер\w*\s+(\w+\s+)?(убер|убра|убир)"
     r"|проход\w*\s+(есть|рядом|сбоку|останет)|есть\s+проход"
     r"|эшиксиз|есіксіз|(эши[кг]|есі[кг])\w*\s+(\w+\s+)?(жок|жоқ|кере\w+\s+(жок|жоқ|эмес|емес))"
@@ -192,6 +193,7 @@ _DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь
 _NO = r"(нет|не\s+(нуж\w*|надо|нада|треба)|жок|жоқ|керек\s+(эмес|емес)|кереги\s+жок|no|nope)"
 _REFUSAL = re.compile(rf"{_NO}([\s,.!]+({_NO}|спасибо|рахмат))*[\s.!]*", re.I)
 _AGREES = re.compile(r"(да|ага|ок|окей|хорошо|давай\w*|ооба|макул|иә|жарайды|(по|рас)?счита\w+|(на)?рису\w+|покаж\w+)\b", re.I)
+_PLAIN_GLASS = re.compile(r"просто\s+стекл", re.I)  # As an answer to the question about the door, whatever the glass is.
 _WAY_IN = re.compile(r"открыт[оаы]\b|обход|обойт|проход", re.I)
 _SAME = re.compile(r"(так|тако|таку|таки)\w*\s+же|ушундай|дәл\s+сондай", re.I)
 
@@ -222,7 +224,7 @@ def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked
     kept = collected.get("no_door") and not turned
     answers = _DOOR_QUESTION.search(asked)
     word = says_no_door(said) or answers and _REFUSAL.fullmatch(said.strip()) or claimed and (
-        answers and _WAY_IN.search(said) or not turned and _agrees_to_no_door(said, asked)
+        answers and (_WAY_IN.search(said) or _PLAIN_GLASS.search(said)) or not turned and _agrees_to_no_door(said, asked)
         or (turned or collected.get("partition_type") not in (None, "fixed")) and after["shape"] in known_shapes)
     if kind in (None, "fixed") and (word or kept):
         if kind is None and not claimed:
@@ -234,6 +236,57 @@ def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked
     for known in (collected, patch, action):
         known.pop("no_door", None)
     return False
+
+
+def _own_name(params: dict) -> str | None:
+    """Name of the kind when the owner has added it himself."""
+    row = pricing_cache.product_row(params)
+    return row["name"] if row and row["category"] == "product" else None
+
+
+def _name_choices(known: dict, told: dict) -> None:
+    """The model may write a name instead of a code. The names of the live price list count."""
+    if known.get("kind") and (row := pricing_cache.named_row(known["kind"], told)):
+        known["kind"] = row
+    if asked := known.get("services"):
+        asked = asked if isinstance(asked, dict) else dict.fromkeys(asked if isinstance(asked, list) else [asked], 1)
+        known["services"] = {pricing_cache.named_row(key, told) or key: count for key, count in asked.items()}
+    for field, kind in (("glass_type", "glass"), ("frame_color", "frame")):
+        if known.get(field) not in (None, "") and (code := pricing_cache.resolve(kind, known[field])):
+            known[field] = code
+
+
+def _place_of_kind(collected: dict, patch: dict, action: dict) -> None:
+    """A shower from the price list named in a talk about a room is another place, even when the model does not say so."""
+    kind = patch.get("kind") or action.get("kind")
+    look = pricing_cache.kind_look(kind)
+    if look and kind != collected.get("kind") and not patch.get("place") and (
+            (look["group"] == "shower") != (collected.get("place") == "bathroom")):
+        patch["place"] = action.get("place") or ("bathroom" if look["group"] == "shower" else "room")
+
+
+def _settle_kind(collected: dict, patch: dict, action: dict) -> None:
+    """A kind from the price list that the client names brings its opening and form along. When he changes those later, it is forgotten."""
+    told = {**collected, **patch, **action}
+    if not (kind := told.get("kind")):
+        return
+    if pricing_cache.is_gone(kind):
+        return  # The client hears it, see `not_on_sale`. Another product at another price is no answer.
+    look, plain = pricing_cache.kind_look(kind), normalize_render_params(told)
+    if look and kind != collected.get("kind"):
+        brought = {key: value for key, value in kinds.adapt(plain, look).items() if plain.get(key) != value}
+        for known in (patch, action):
+            if known:
+                known.update(brought, kind=kind)
+        return
+    if look and look["opening"] == "other":  # Only the master counts it, until the client chooses something else.
+        before = normalize_render_params(collected)
+        fits = all(before.get(key) == plain.get(key) for key in ("partition_type", "place", "system"))
+    else:
+        fits = look and kinds.closeness(look, plain) is not None
+    if not fits:
+        for known in (collected, patch, action):
+            known.pop("kind", None)
 
 
 async def _shapes_without_door(pg_pool, order_id: str | None) -> set[str]:
@@ -265,6 +318,13 @@ async def apply_actions(
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
     for key in ("_measurement_id", "_rendered_order_id", "_last_order_id", "_visit_consent", "_example", "_another"):
         patch_collected.pop(key, None)
+    live = bool(getattr(settings, "waha_url", ""))
+    if design := ensure_json_object(actions.actions.get("render_partition")):
+        actions.actions["render_partition"] = design
+    if live:
+        for known in (patch_collected, design):
+            _name_choices(known, {**current_collected, **patch_collected, **design})
+        _place_of_kind(current_collected, patch_collected, design)
     another, previous = bool(actions.actions.get("cancel_order")), current_collected
     only_second = gives_up_second(current_collected, actions.actions)
     if another:
@@ -285,8 +345,6 @@ async def apply_actions(
         # The mark stays until the next calculation, which must not touch the first order.
         if current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id"):
             current_collected["_another"] = True
-    if design := ensure_json_object(actions.actions.get("render_partition")):
-        actions.actions["render_partition"] = design
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
     if said and any(known.get("no_door") or known.get("partition_type") == "fixed"
@@ -297,15 +355,19 @@ async def apply_actions(
             shapes = await _shapes_without_door(pg_pool, current_collected.get("_rendered_order_id"))
         if _settle_no_door(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id), another, shapes):
             system_collected_patch["no_door"] = True
+    if live:
+        _settle_kind(current_collected, patch_collected, design)
+        _forget_other_doors(current_collected, patch_collected, design, said)  # The kind may have brought another door.
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
             known.pop("object_type", None)
     merged_collected = {**current_collected, **patch_collected}
-    live = bool(getattr(settings, "waha_url", ""))
     if live and not (actions.actions.get("update_measurement") or actions.actions.get("cancel_order")):
-        if pricing_cache.unavailable_fields(patch_collected):
-            raise ValueError("Этого стекла или цвета сейчас нет в наличии. Подобрать похожее?")
+        # The model repeats the whole choice. What was chosen while it was on sale must not stop a talk about the visit.
+        chosen = {key: value for key, value in patch_collected.items() if str(value) != str(current_collected.get(key))}
+        if gone := pricing_cache.unavailable_fields(chosen):
+            raise ValueError(pricing_cache.not_on_sale(gone, chosen))
     if another and current_collected.get("_another"):
         # Before the calculation, which may stop with a question. Without the mark the answer would go into the first order.
         await postgres.upsert_conversation_state(
@@ -381,6 +443,10 @@ async def apply_actions(
                 if not raw.get("glass_type") or not raw.get("frame_color"):
                     raise ValueError("Какое взять стекло и какого цвета профиль?")
                 await pricing_cache.reload(pg_pool)
+                if lost := pricing_cache.lost_services(normalized):
+                    normalized["services"] = {key: count for key, count in normalized["services"].items() if key not in lost}
+                    result["services_left_out"] = True
+                normalized = pricing_cache.settle(normalized)
                 pricing_cache.require_quotable(normalized)
                 materials = pricing_cache.material_snapshot(normalized)
 
@@ -396,6 +462,9 @@ async def apply_actions(
                         # Fields added later are absent from older orders.
                         curr_val, old_val = (field.default if value is None else value for value in (
                             normalized_current.get(key), old_details.get(key)))
+                        if key == "kind" and (curr_val or old_val):  # The same row, whether the client has named it or the form has told it.
+                            curr_val = (pricing_cache.product_row(normalized_current) or {}).get("id")
+                            old_val = pricing_cache.sold_row(old_details, existing_order.get("price") or {})
                         if curr_val != old_val and str(curr_val) != str(old_val):
                             is_reusable = False
                             changed_keys.append(key)
@@ -494,7 +563,7 @@ async def apply_actions(
                         # The owner may change availability or rates while the renderer is busy.
                         await pricing_cache.reload(pg_pool)
                         pricing_cache.require_quotable(normalized)
-                        if materials != pricing_cache.material_snapshot(normalized):
+                        if not same_materials(materials, pricing_cache.material_snapshot(normalized)):
                             raise ValueError("Пока я рисовал, у нас изменился выбранный оттенок. Посчитать с новым?")
                     price = calculate_price(**price_args(normalized))
                     if live:
@@ -502,6 +571,8 @@ async def apply_actions(
                         await convert_price(pg_pool, price)
                     if normalized["partition_type"].startswith("sliding") and product(normalized)[0] == "bathroom":
                         normalized["doors_inside"] = True
+                    if live and (own_name := _own_name(normalized)):
+                        normalized["kind_name"] = own_name
                     if merged_collected.get("object_type"):
                         normalized["object_type"] = str(merged_collected["object_type"])[:80]
                     # The picture belongs to this order only. Another partition later does not look like it.
@@ -597,7 +668,11 @@ async def apply_actions(
                 raise ValueError("С прошлого раза изменилась цена или наличие. Пересчитать, а потом выбрать время?")
             product_line = f"Что: {describe(order)}\n"
             # What he says about one more partition is no wish for this one.
-            wishes = "" if merged_collected.get("_another") else changed_wishes(order, merged_collected, pricing_cache.materials)
+            # A glass that is matte itself is not frosted once more, so the order does not say what the state says.
+            settled = pricing_cache.settle({**order["details_json"], **merged_collected})
+            wanted = {**merged_collected, **{key: settled[key] for key in ("matting", "complex_pattern") if merged_collected.get(key)}}
+            wishes = "" if merged_collected.get("_another") else changed_wishes(
+                order, wanted, pricing_cache.materials, pricing_cache.prices)
             if wishes:
                 wishes = f"После расчёта клиент выбрал другое: {wishes}. На картинке и в расчёте ещё прежний вариант."
             from src.engine.visit_decisions import wish

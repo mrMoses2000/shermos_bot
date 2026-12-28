@@ -1,15 +1,14 @@
-import time
 from copy import deepcopy
 
 import pytest
-from fastapi.testclient import TestClient
 
-from src.api import routes_pricing
-from src.api.app import create_app
-from src.api.deps import get_pool
 from src.engine.pricing_cache import DEFAULT_MATERIALS, DEFAULT_PRICES, PricingCache
 from src.engine.pricing_engine import calculate_price
-from src.api.auth import create_access_token
+
+
+def rate(cache, opening):
+    row = cache.product_row({"place": "room", "system": "framed", "shape": "Прямая", "partition_type": opening})
+    return row and row["amount"]
 
 
 def _rows(data):
@@ -30,35 +29,14 @@ async def test_cache_loads_from_db(monkeypatch):
     cache = PricingCache()
     await cache.reload(object())
 
-    assert cache.get_base_rate("sliding_2") == 150
+    assert rate(cache, "sliding_2") == 150
     assert cache.get_frame_color("1") == DEFAULT_MATERIALS["frame_1"]["color"]
-
-
-@pytest.mark.asyncio
-async def test_cache_ttl_expired_reloads(monkeypatch):
-    calls = 0
-    cache = PricingCache(ttl=1)
-    cache._loaded_at = time.monotonic() - 10
-
-    async def fake_reload(_pool):
-        nonlocal calls
-        calls += 1
-        cache._loaded_at = time.monotonic()
-
-    monkeypatch.setattr(cache, "reload", fake_reload)
-
-    await cache.ensure_loaded(object())
-
-    assert calls == 1
 
 
 def test_get_base_rate_matrix():
     cache = PricingCache()
 
-    assert cache.get_base_rate("sliding_2") == 150
-    assert cache.get_base_rate("fixed") == 130
-    assert cache.get_base_rate("sliding_3") == 160
-    assert cache.get_base_rate("sliding_4") == 160
+    assert [rate(cache, opening) for opening in ("sliding_2", "fixed", "sliding_3", "sliding_4")] == [150, 130, 160, 160]
 
 
 def test_default_price_catalog_matches_price_pdf():
@@ -94,10 +72,8 @@ def test_default_material_modifiers_match_price_pdf():
         assert DEFAULT_MATERIALS[material_id]["price_modifier"] == 1.04
 
 
-def test_get_base_rate_fallback():
-    cache = PricingCache()
-
-    assert cache.get_base_rate("unknown") == 150
+def test_unknown_opening_gets_no_rate_of_another_one():
+    assert rate(PricingCache(), "unknown") is None
 
 
 def test_addon_price():
@@ -105,9 +81,9 @@ def test_addon_price():
 
     assert cache.get_addon_price("matting_solid") == 7
     # The owner, 24 December: a handle for 80 USD is a relic. It is a part of the price until the owner names a sum.
-    assert cache.get_addon_price("handle") == 0 and "addon_handle \"Дверная ручка\" — входит в цену" in cache.catalog_text()
+    assert cache.get_addon_price("handle") == 0 and "\"Дверная ручка\" — входит в цену" in cache.catalog_text()
     cache._prices["addon_handle"]["amount"] = 15
-    assert cache.get_addon_price("handle") == 15 and "addon_handle \"Дверная ручка\" — 15 USD/шт." in cache.catalog_text()
+    assert cache.get_addon_price("handle") == 15 and "\"Дверная ручка\" — 15 USD/шт. у раздвижных в профиле" in cache.catalog_text()
 
 
 def test_frame_modifier():
@@ -156,25 +132,3 @@ def test_calculate_price_sliding2_textured_with_matting():
     assert price["details"]["frame_surcharge"] == 43.2
     assert price["details"]["handle_price"] == 0
     assert price["total_price"] == 1123.2
-
-
-def test_api_invalidates_cache(monkeypatch):
-    async def fake_update_price(_pool, price_id, **fields):
-        return {"id": price_id, **fields}
-
-    monkeypatch.setattr(routes_pricing.postgres, "update_price", fake_update_price)
-    routes_pricing.pricing_cache._loaded_at = 12345
-
-    app = create_app()
-    app.state.pg_pool = object()
-    app.dependency_overrides[get_pool] = lambda: object()
-    client = TestClient(app)
-
-    response = client.patch(
-        "/api/pricing/prices/base_fixed_standard",
-        headers={"Authorization": f"Bearer {create_access_token({'sub': 'test-manager'})}"},
-        json={"amount": 131},
-    )
-
-    assert response.status_code == 200
-    assert routes_pricing.pricing_cache._loaded_at == 0

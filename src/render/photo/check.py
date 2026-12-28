@@ -408,7 +408,7 @@ def judge(scene, frame, answer):
     long = [np.array(some) for some in edges.values() if len(some) >= (3 if places[some[0]]["metal"] else 5)]
     flat = good & (mm < 15)  # A wall seen from its end says nothing about millimetres.
     ours, theirs = paint(places, frame), paint(places, straight)
-    fluted = [part for part in scene["parts"] if part["m"] == "glass:4" and ribs(scene, part, sharp) > RIBS]
+    fluted = [part for part in scene["parts"] if part["m"] == "glass:fluted" and ribs(scene, part, sharp) > RIBS]
     fine = place(answer, width, height, move) if fluted else None
     verdict = {
         "places": len(places), "found": round(float(good.mean()), 3),
@@ -471,13 +471,18 @@ def prepare(job, frame, wide, *more):
         _write(closed[1], widen(_read(closed[0])))
     sys.argv = [sys.argv[0], "--", job, str(Path(edges).with_suffix(".tiny.png")), "40", "1"]
     made = runpy.run_path(str(Path(__file__).resolve().parent / "scene.py"))
-    eye = made["SCENE"].camera
+    eye, details = made["SCENE"].camera, made["JOB"]["details"]
+
+    def surface(name):
+        kind, _, code = name.partition(":")
+        return "glass:" + made["look_of"](details, "glass", code or made["P"]["glass"]) if kind == "glass" else name
+
     made["bpy"].context.view_layer.update()
     Path(edges).write_text(json.dumps({
         "w": picture.shape[1], "h": picture.shape[0], "camera": [list(row) for row in eye.matrix_world], "lens": eye.data.lens,
         "sensor": eye.data.sensor_width, "shift_y": eye.data.shift_y,
         "rods": [[list(p["a"]), list(p["b"]), p["r"]] for p in made["P"]["parts"] if p["k"] == "rod" and p["m"] == "metal"],
-        "parts": [{"m": f"glass:{made['P']['glass']}" if p["m"] == "glass" else p["m"], "c": list(p["c"]), "s": list(p["s"]), "yaw": p["yaw"]}
+        "parts": [{"m": surface(p["m"]), "c": list(p["c"]), "s": list(p["s"]), "yaw": p["yaw"]}
                   for p in made["P"]["parts"] if p["k"] == "box"],
     }), encoding="utf-8")
 

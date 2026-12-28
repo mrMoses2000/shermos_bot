@@ -17,7 +17,7 @@ import "./GalleryEditor.css";
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
-const PARTITION_ORDER: PartitionType[] = ["sliding_2", "sliding_3", "sliding_4", "swing", "fixed"];
+const PARTITION_ORDER: PartitionType[] = ["sliding_2", "sliding_3", "sliding_4", "sliding_5", "sliding_6", "swing", "fixed"];
 const OBJECT_SUGGESTIONS = ["Ванная", "Кухня-гостиная", "Гардеробная", "Спальня", "Офис", "Магазин"];
 
 type LocalPhoto = {
@@ -134,6 +134,17 @@ function PartitionSchematic({ type }: { type: PartitionType }) {
         <rect x="40" y="8" width="19" height="27" rx="1" strokeOpacity="0.48" />
         <path d="M11 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.2" />
         <path d="M29 21.5h8m0 0-2.5-2.5m2.5 2.5-2.5 2.5" strokeWidth="1.2" strokeOpacity="0.8" />
+      </svg>
+    );
+  }
+  if (type === "sliding_5" || type === "sliding_6") {
+    const leaves = type === "sliding_5" ? 5 : 6;
+    return (
+      <svg className="ge-type-svg" viewBox="0 0 64 40" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <line x1="3" y1="5" x2="61" y2="5" strokeWidth="1.7" />
+        {Array.from({ length: leaves }, (_, i) => (
+          <rect key={i} x={4 + (i * 56) / leaves} y="8" width={56 / leaves} height="27" rx="1" />
+        ))}
       </svg>
     );
   }

@@ -14,7 +14,7 @@ import bpy
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from layout import build, shade  # noqa: E402
+from layout import build, look_of, shade, tuned  # noqa: E402
 
 args = sys.argv[sys.argv.index("--") + 1:]
 JOB, OUT = json.loads(Path(args[0]).read_text(encoding="utf-8")), args[1]
@@ -73,15 +73,21 @@ def pass_light(m, tint):
     return m
 
 
-def catalog(kind):
-    return (JOB.get("materials") or {}).get(f"{kind}_{P['glass' if kind == 'glass' else 'metal']}") or {}
+def listed(kind, code):
+    """Colour by the price list of the day of the order. None: the job does not name it."""
+    return ((JOB.get("materials") or {}).get(f"{kind}_{code}") or {}).get("color")
 
 
-def glass(code=None):
-    own, code = code in (None, P["glass"]), code or P["glass"]
-    tint = shade("glass", code, catalog("glass").get("color") if own else None)
+def seen(kind, code):
+    return shade(kind, code, listed(kind, code))
+
+
+def glass(code):
+    tint, look = seen("glass", code), look_of(JOB["details"], "glass", code)
+    if look == "matte":  # Light goes through the pane to the frost behind it and back, so a full tint would be nearly black.
+        tint = tuple(clear * (part / clear) ** 0.5 for part, clear in zip(tint, shade("glass", "1", None)))
     m = material("glass", tint, 0.0, Transmission_Weight=1.0, IOR=1.45)
-    if code == "4":  # Vertical flutes, about 18 mm each.
+    if look == "fluted":  # Vertical flutes, about 18 mm each.
         n, l, p, _ = nodes(m)
         co, sep, mul, wave, bump = (n.new(x) for x in (
             "ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeMath", "ShaderNodeMath", "ShaderNodeBump"))
@@ -103,13 +109,17 @@ def matte():
 
 
 def metal(code=None):
-    if (code or P["metal"]) == "4" and P["kind"] == "plan":  # Brushed dark bronze, as designers draw it.
-        return material("metal", (0.20, 0.145, 0.10), 0.34, 1.0)
+    if (code or P["metal"]) == "4" and P["kind"] == "plan" and look_of(JOB["details"], "frame", "4") == "metal":
+        share = tuned("frame", "4", listed("frame", "4"))  # Brushed dark bronze, as designers draw it, while it is still a bronze.
+        return material("metal", tuple(share * dark + (1 - share) * now for dark, now in zip((0.20, 0.145, 0.10), seen("frame", "4"))), 0.34, 1.0)
     if code:
         return material("metal", shade("frame", code, None), 0.28, 1.0)
-    bathroom = P["place"] == "bathroom"
-    finish = {"1": (0.36, 0.2), "2": (0.22, 0.0), "3": (0.10 if bathroom else 0.32, 1.0), "4": (0.30, 1.0), "5": (0.20, 1.0)}
-    return material("metal", shade("frame", P["metal"], catalog("frame").get("color")), *finish.get(P["metal"], (0.35, 0.3)))
+    code, look = P["metal"], look_of(JOB["details"], "frame", P["metal"])
+    finish = {"matte": (0.42, 0.0), "gloss": (0.16, 0.0), "metal": (0.26, 1.0)}[look]
+    if look == look_of({}, "frame", code):  # The first colours are tuned by eye.
+        first = {"1": (0.36, 0.2), "2": (0.22, 0.0), "3": (0.10 if P["place"] == "bathroom" else 0.32, 1.0), "4": (0.30, 1.0), "5": (0.20, 1.0)}
+        finish = first.get(code, finish)
+    return material("metal", seen("frame", code), *finish)
 
 
 def tiles(name, base, vein, size, axis, rough=0.16, grout=(0.55, 0.54, 0.52), veins=0.6, plank=False):
@@ -281,7 +291,7 @@ def lamp(kind, place, energy, color=(1, 1, 1), size=None, aim=None, seen=False, 
 
 # ---------------------------------------------------------------- shared materials
 
-GLASS, MATTE, METAL = glass(), matte(), metal()
+GLASS, MATTE, METAL = glass(P["glass"]), matte(), metal()
 WHITE = material("ceiling", (0.83, 0.83, 0.82), 0.7)
 PAINT = material("paint", (0.76, 0.74, 0.70), 0.88)
 CERAMIC = material("ceramic", (0.88, 0.88, 0.87), 0.07)
@@ -675,7 +685,7 @@ def corridor():
 
 def closet(back):
     """A lit wardrobe behind glass fronts: clothes, shelves and drawers."""
-    wood, light = WOOD, glow("led", (1.0, 0.68, 0.40), 16 if P["glass"] in ("1", "4") else 34)
+    wood, light = WOOD, glow("led", (1.0, 0.68, 0.40), 16 if min(seen("glass", P["glass"])) > 0.8 else 34)
     cloth = [material(f"cloth{i}", color, 0.95) for i, color in enumerate((
         (0.62, 0.58, 0.51), (0.30, 0.23, 0.17), (0.74, 0.72, 0.68), (0.10, 0.10, 0.12), (0.45, 0.36, 0.27), (0.17, 0.20, 0.25)))]
     if BASE > 0.004:

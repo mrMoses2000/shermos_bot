@@ -19,6 +19,7 @@ MAX_ATTEMPTS = 3
 CAPTION = "Так это может выглядеть у вас. Размеры и стекло из вашего заказа, обстановка условная."
 CLOSED = "Так это может выглядеть у вас, в закрытом виде. Размеры и стекло из вашего заказа, обстановка условная."
 OPEN = "И то же самое в открытом виде."
+NO_PATTERN = " Рисунок на картинке не показан, в заказе он учтён."
 
 # After this time the client learns that the picture is late.
 LATE_MINUTES = 15
@@ -57,13 +58,16 @@ def job_payload(order: dict) -> dict:
     """Only geometry and colours leave the server. No names, phones or addresses."""
     details = order["details_json"]
     fields = {key: details[key] for key in RenderPartitionAction.model_fields
-              if key != "services" and details.get(key) is not None}
+              if key not in ("services", "kind", "kind_name") and details.get(key) is not None}
     fields.update({key: value for key, value in details.items()
                    if key.startswith(("rows_", "cols_")) and isinstance(value, int)})
     room = str(details.get("object_type") or "").lower()
     # The client's own words stay here. The scene needs the kind of room only.
     fields["object_type"] = "Кухня" if "кух" in room else "Спальня" if "спал" in room else ""
-    return {"details": fields, "materials": (order.get("price") or {}).get("materials") or {}}
+    materials = (order.get("price") or {}).get("materials") or {}
+    if looks := {key: item["look"] for key, item in materials.items() if item.get("look")}:
+        fields["looks"] = looks
+    return {"details": fields, "materials": materials}
 
 
 async def claim(pool) -> dict | None:
@@ -112,11 +116,14 @@ async def fail(pool, request_id: str, attempt: int, error: str) -> None:
     """, request_id, attempt, error[:500])
 
 
-def _pictures(paths: dict) -> list[tuple[str, str, str]]:
+def _pictures(paths: dict, details: dict) -> list[tuple[str, str, str]]:
     """File, caption and what the model that talks reads about it. A door with one picture only may stand in it either way."""
+    first = CLOSED if "photo_open" in paths else CAPTION
+    if details.get("matting") == "matting_logo" or details.get("complex_pattern"):  # Nobody draws them.
+        first = first.replace("Размеры и стекло", "Размеры") + NO_PATTERN
     if "photo_open" in paths:
-        return [(paths["photo"], CLOSED, "вид в интерьере, закрыто"), (paths["photo_open"], OPEN, "вид в интерьере, открыто")]
-    return [(paths["photo"], CAPTION, "вид в интерьере")] if "photo" in paths else []
+        return [(paths["photo"], first, "вид в интерьере, закрыто"), (paths["photo_open"], OPEN, "вид в интерьере, открыто")]
+    return [(paths["photo"], first, "вид в интерьере")] if "photo" in paths else []
 
 
 async def send_next(pool, sender) -> bool:
@@ -130,9 +137,9 @@ async def send_next(pool, sender) -> bool:
     if not row:
         return False
     order = await pool.fetchrow("""
-        SELECT chat_id, render_paths, status IN ('new', 'confirmed', 'in_progress') AS current FROM orders WHERE request_id=$1
+        SELECT chat_id, render_paths, details_json, status IN ('new', 'confirmed', 'in_progress') AS current FROM orders WHERE request_id=$1
     """, row["request_id"])
-    status, error, sent, pictures = "skipped", None, row["sent_pictures"], _pictures(order["render_paths"])
+    status, error, sent, pictures = "skipped", None, row["sent_pictures"], _pictures(order["render_paths"], order["details_json"])
     if settings.waha_send_images and order["current"] and pictures:
         try:
             for path, caption, about in pictures[sent:]:

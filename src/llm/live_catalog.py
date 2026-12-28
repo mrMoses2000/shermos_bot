@@ -33,20 +33,37 @@ def price_args(details: dict) -> dict:
         "door_leaves": door_leaves(details),
         "matting_style": details.get("matting_style"),
         "services": details.get("services"),
+        "kind": details.get("kind"),
+        "on_bath": bool(details.get("on_bath")),
+        "corner_entry": bool(details.get("corner_entry")),
+        "slide_on_wall": details.get("slide_on_wall") is True,
     }
 
 
+def same_materials(before: dict, now: dict) -> bool:
+    """Whether a picture still shows the materials of the price list. A new name or the rounding of a colour code changes nothing."""
+    def close(a, b):
+        return len(a or []) == len(b or []) and all(abs(x - y) < 0.004 for x, y in zip(a or [], b or []))
+    return before.keys() == now.keys() and all(
+        close(before[key].get("color"), item["color"]) and before[key].get("look", item["look"]) == item["look"]
+        for key, item in now.items())
+
+
 def current_quote(order: dict) -> bool:
+    """Whether the sum and the materials still hold. A price that the master has agreed on stays as it is."""
+    if order.get("status") == "confirmed":
+        return True
     details = ensure_json_object(order.get("details_json"))
     old = ensure_json_object(order.get("price"))
+    details = {**details, "kind": pricing_cache.sold_row(details, old)}
     try:
         pricing_cache.require_quotable(details)
-        if "materials" in old and old["materials"] != pricing_cache.material_snapshot(details):
+        if "materials" in old and not same_materials(old["materials"], pricing_cache.material_snapshot(details)):
             return False
         updated = calculate_price(**price_args(details))
         if old.get("on_request") or updated["total_price"] is None:
             return bool(old.get("on_request")) and updated["total_price"] is None
-        return old["currency"] == "USD" and float(old["total_price"]) == updated["total_price"]
+        return old["currency"] == "USD" and abs(float(old["total_price"]) - updated["total_price"]) < 0.05  # Cents of rounding.
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -61,16 +78,11 @@ async def _catalog_text(pool) -> str:
     return f"Город Бишкек. Время местное. {currency}\n{catalog}"
 
 
-async def check_catalog_reply(pool, context: str, actions: dict | None) -> None:
-    """Avoid giving price advice based on a catalogue changed during a long model call."""
-    actions = actions or {}
-    if actions.get("update_measurement") or actions.get("cancel_order"):
-        return
+async def is_current(pool, context: str) -> bool:
+    """Whether the price list is still the one that the model has read. Its answer may name old prices otherwise."""
     # The first paragraph is the public catalogue. A second paragraph, if any,
     # describes the customer's existing selection and is not part of the comparison.
-    original = context.partition("\n\n")[0]
-    if original != await _catalog_text(pool):
-        raise ValueError("Пока мы переписывались, у нас обновились цены. Продолжим по новым?")
+    return context.partition("\n\n")[0] == await _catalog_text(pool)
 
 
 async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict | None, str]:
@@ -82,21 +94,31 @@ async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict 
     unavailable = pricing_cache.unavailable_fields(params)
     rid = params.get("_rendered_order_id")
     notes = []
+    if lost := pricing_cache.lost_services(params):
+        params["services"] = {key: count for key, count in params["services"].items() if key not in lost}
+        state = await postgres.upsert_conversation_state(pool, chat_id, state.get("mode") or "collecting", state.get("step"), params)
+        names = [pricing_cache.price_name(key) for key in lost]
+        notes.append("Услуги " + ", ".join(names) + " больше нет в прайсе. Скажи клиенту, что в сумму она не входит.")
     if rid:
         order = await postgres.get_order(pool, rid)
         if order and order["chat_id"] == chat_id and order["status"] in ("new", "confirmed"):
-            if not unavailable and current_quote(order):
+            if current_quote(order) and (not unavailable or order["status"] == "confirmed"):
                 total = price_label(order["price"])
-                return state, context + f"\n\nСумма ранее выданного расчёта по курсу на дату выдачи — {total}."
+                return state, "\n\n".join((context, "\n".join(
+                    (f"Сумма ранее выданного расчёта по курсу на дату выдачи — {total}.", *notes))))
             notes.append("Предыдущий расчёт устарел. Объясни это и попроси согласие на новый расчёт.")
         else:
-            return state, context
+            return state, "\n\n".join((context, *notes))
     elif not unavailable:
-        return state, context
+        return state, "\n\n".join((context, *notes))
 
     if unavailable:
-        notes.append("Сняты с продажи выбранные варианты " + ", ".join(unavailable)
-                     + ". Сначала предложи замену из списка. Сохрани выбор за клиентом.")
+        names = {row["id"]: row["name"] for row in await postgres.get_materials(pool, include_inactive=True)}
+        gone = [f"{label} «{names.get(f'{kind}_{params[field]}', params[field])}»" for field, kind, label in (
+            ("glass_type", "glass", "стекло"), ("frame_color", "frame", "цвет профиля")) if field in unavailable]
+        if "kind" in unavailable:
+            gone.append(f"изделие {pricing_cache.price_name(params['kind'])}")
+        notes.append("Сняты с продажи: " + ", ".join(gone) + ". Сначала предложи замену из списка. Сохрани выбор за клиентом.")
     for key in (*unavailable, "_rendered_order_id", "_visit_consent"):
         params.pop(key, None)
     if rid:

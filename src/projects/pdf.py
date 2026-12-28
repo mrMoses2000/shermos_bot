@@ -15,15 +15,14 @@ from reportlab.lib.colors import HexColor
 
 from src.projects.drawing import INK, INK2, LINE, draw
 from src.projects.estimate import opening_name
-from src.projects.spec import KINDS, Item
+from src.projects.materials import card, small
+from src.projects.spec import KINDS, SPECIAL, Item
 
 TAPE, SOFT = HexColor("#ffcf1a"), HexColor("#f3f5f6")
 W, H = A4
 M = 16 * mm
 FONTS = ((Path("/usr/share/fonts/truetype/paratype"), "PTS55F.ttf", "PTS75F.ttf"),)
 MAC_FONTS = Path("/System/Library/Fonts/Supplemental/PTSans.ttc")
-GLASS = {"1": "прозрачное", "2": "серое", "3": "бронза", "4": "рифлёное", "matte": "матовое", "panel": "глухая вставка"}
-FRAME = {"1": "чёрный", "2": "белый", "3": "алюминий", "4": "бронза", "5": "золото"}
 
 
 def _fonts():
@@ -134,11 +133,9 @@ class Document:
 
 
 def facts(item: Item) -> list[tuple[str, str]]:
-    kinds = {kind for wall in item.walls for tier in wall.tiers for leaf in tier.leaves
-             for kind in ([item.glass] if len(leaf.panes) < (len(leaf.rows) // 2) * (len(leaf.cols) // 2) else []) + list(leaf.panes.values())}
-    glass = ", ".join(GLASS[kind] for kind in ("3", "2", "1", "4", "matte", "panel") if kind in kinds)
+    first, *more = (card("glass", kind)["name"] for kind in sorted(set(item.cells()), key=lambda kind: (kind in SPECIAL, kind)))
     out = [("Размер", item.size_text()), ("Открывание", opening_name(item)),
-           ("Стекло", glass[:1].upper() + glass[1:]), ("Профиль", FRAME[item.frame][:1].upper() + FRAME[item.frame][1:])]
+           ("Стекло", ", ".join([first, *map(small, more)])), ("Профиль", card("frame", item.frame)["name"])]
     if item.above is not None:
         out.append(("До потолка", f"{item.above} мм" if item.above else "Вплотную"))
     if item.base:
@@ -174,7 +171,7 @@ def item_page(doc: Document, number_: int, item: Item, line: dict, picture):
     rows = [(name, f"{number(rate)} $/м²") for name, rate in line["rates"]]
     rows.append(("Площадь", f"{number(line['area'])} м²"))
     if line["frame_percent"]:
-        rows.append((f"Профиль «{FRAME[item.frame]}», +{number(line['frame_percent'])} %", "+" + usd(line["frame_sum"])))
+        rows.append((f"Профиль «{card('frame', item.frame)['name']}», +{number(line['frame_percent'])} %", "+" + usd(line["frame_sum"])))
     if line["discount"]:
         rows.append((f"Скидка за объём, {number(line['discount_percent'])} %", "−" + usd(line["discount"])))
     for name, value in rows:
@@ -267,7 +264,7 @@ def build(target, title: str, place: str, date: str, items: list[Item], result: 
     top = doc.y
     groups: dict[str, list] = {}
     for item, line in zip(items, result["lines"]):
-        groups.setdefault(KINDS[item.kind] if item.kind != "door" or item.glass != "matte" else "Матовая дверь", []).append((item, line))
+        groups.setdefault(KINDS[item.kind] if item.kind != "door" or card("glass", item.glass)["look"] != "matte" else "Матовая дверь", []).append((item, line))
     for name, rows in groups.items():
         y = doc.y
         doc.text(name, size=11, x=M, y=y)

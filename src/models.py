@@ -53,6 +53,7 @@ class RenderPartitionAction(BaseModel):
     slide_on_wall: Optional[Union[bool, str]] = False
     ceiling_gap_mm: Optional[Union[int, float, str]] = None
     complex_pattern: bool = False
+    kind: Optional[str] = None  # Price row of a kind that the client has named.
     rows: int = 1
     cols: int = 2
     frame_thickness: float = 0.04

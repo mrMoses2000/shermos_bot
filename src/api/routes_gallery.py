@@ -24,7 +24,7 @@ router = APIRouter(
     dependencies=[Depends(require_auth)],
 )
 
-PartitionType = Literal["fixed", "swing", "sliding_2", "sliding_3", "sliding_4"]
+PartitionType = Literal["fixed", "swing", "sliding_2", "sliding_3", "sliding_4", "sliding_5", "sliding_6"]
 ShapeType = Literal["Прямая", "Г-образная", "П-образная", "Пятиугольная"]
 Place = Literal["room", "office", "bathroom"]
 

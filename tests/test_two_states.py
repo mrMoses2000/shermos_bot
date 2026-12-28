@@ -15,9 +15,10 @@ THREE = {"shape": "П-образная", "partition_type": "swing", "width_a": 3
 
 SLIDING = {
     **{f"{name} {count}": {**base, "partition_type": f"sliding_{count}"}
-       for name, base in (("room", ROOM), ("office", OFFICE), ("shower", SHOWER)) for count in (2, 3, 4)},
+       for name, base in (("room", ROOM), ("office", OFFICE), ("shower", SHOWER)) for count in range(2, 7)},
     "room, handle on the first leaf": {**ROOM, "partition_type": "sliding_2", "handle_sections": [1]},
     "room, handle on the third leaf": {**ROOM, "partition_type": "sliding_3", "handle_sections": [3]},
+    "room, handle on the second of five leaves": {**ROOM, "partition_type": "sliding_5", "handle_sections": [2]},
     "room without handles": {**ROOM, "partition_type": "sliding_4", "add_handle": False},
     "shower, door on the left": {**SHOWER, "partition_type": "sliding_2", "door_at": "left"},
     "corner shower": {**CORNER, "partition_type": "sliding_2"},
@@ -34,7 +35,7 @@ ENTRY = {
 ON_WALL = {
     f"{base['place']} {count}{' under the ceiling' if gap == 0 else ''}":
         {**base, "partition_type": f"sliding_{count}", "slide_on_wall": True, **({} if gap is None else {"ceiling_gap_mm": gap})}
-    for base in (ROOM, OFFICE) for count in (2, 3, 4) for gap in (None, 0)
+    for base in (ROOM, OFFICE) for count in range(2, 7) for gap in (None, 0)
 }
 HINGED = {
     **{f"{base['place']}, {leaves} leaves": {**base, "partition_type": "swing", "door_leaves": leaves}
@@ -156,8 +157,8 @@ def test_open_sliding_doors_leave_the_passage_free(order):
     length = order["width_a"]
     assert free(glass(closed), length) < 0.04
     leaves = len(glass(closed))
-    # One leaf of two or three stands over its neighbour, of four both middle ones do. The strips with the handles stay.
-    door = {2: 0.5, 3: 0.32, 4: 0.49}[leaves] * length
+    # One leaf of two, three or five stands over its neighbour, of four or six both middle ones do. The strips with the handles stay.
+    door = {2: 0.5, 3: 0.32, 4: 0.49, 5: 0.22, 6: 0.345}[leaves] * length
     assert door - 0.24 < free(glass(opened), length) < door + 0.04
     assert all(-0.001 <= x <= length + 0.001 for pane in glass(opened) for x, _ in edge(pane))
 
@@ -169,7 +170,7 @@ def test_handle_and_wheels_move_with_the_sliding_door(order):
              for one, other in zip(closed["parts"], opened["parts"]) if one != other]
     far = [hypot(x, y) for x, y, _ in moved]
     assert max(far) - min(far) < 0.003 and not any(up for _, _, up in moved)
-    assert len({x > 0 for x, _, _ in moved}) == (2 if order["partition_type"] == "sliding_4" else 1)
+    assert len({x > 0 for x, _, _ in moved}) == (2 if order["partition_type"] in ("sliding_4", "sliding_6") else 1)
     rods = [one != other for one, other in zip(closed["parts"], opened["parts"]) if one["k"] == "rod"]
     assert any(rods) or not order["add_handle"]
 
@@ -200,10 +201,38 @@ def test_leaves_run_in_front_of_the_wall(order):
     rail = max((part for part in closed["parts"] if part["m"] == "metal" and part["k"] == "box"), key=lambda part: part["s"][0])
     assert rail["s"][0] / 2 > max(abs(x - length / 2) for pane in glass(opened) for x, _ in edge(pane))
     # Two leaves of one side need a rail each, they pass in front of each other.
-    assert len({pane["c"][1] for pane in glass(opened)}) == (1 if count == 2 else 2)
+    assert len({pane["c"][1] for pane in glass(opened)}) == count - count // 2
 
 
-@pytest.mark.parametrize("kind, cols, inside", [("sliding_2", 2, 0), ("sliding_2", 4, 2), ("sliding_3", 3, 0), ("sliding_4", 4, 0)])
+@pytest.mark.parametrize("count, named, doors", [(5, [], [2]), (6, [], [2, 3]), (5, [2], [1]), (6, [2, 5], [1]), (6, [4, 5], [3, 4]), (5, [1], [0]), (6, [6], [5])])
+def test_five_and_six_framed_leaves(count, named, doors):
+    """The leaf with the handle goes over a fixed one. Two that stand side by side open to both sides."""
+    order = {**ROOM, "width_a": 4.0, "rows": 1, "cols": count, "partition_type": f"sliding_{count}", "handle_sections": named}
+    assert draws_from_layout(order)
+    closed, opened = both(order)
+    assert [number for number, (one, other) in enumerate(zip(glass(closed), glass(opened))) if one != other] == doors
+    for plan in (closed, opened):
+        for track in {pane["c"][1] for pane in glass(plan)}:
+            ends = sorted((min(x for x, _ in edge(pane)), max(x for x, _ in edge(pane))) for pane in glass(plan) if pane["c"][1] == track)
+            assert all(end < start for (_, end), (start, _) in zip(ends, ends[1:])), "two leaves in one place"
+    grips = {round(part["a"][0], 1) for part in closed["parts"] if part["k"] == "rod"}
+    assert len(grips) == len(named or doors) - (named == [4, 5] or doors == [2, 3]), "handles of two leaves that meet are side by side"
+
+
+@pytest.mark.parametrize("base", [OFFICE, SHOWER])
+@pytest.mark.parametrize("count", [5, 6])
+def test_doors_of_plain_glass_are_in_the_middle_and_have_the_knobs(base, count):
+    closed, opened = both({**base, "partition_type": f"sliding_{count}"})
+    panes, length = glass(closed), base["width_a"]
+    moved = [pane for pane, other in zip(panes, glass(opened)) if pane != other]
+    assert len(panes) == count and len(moved) == 2 - count % 2
+    assert sum(pane["c"][0] for pane in moved) / len(moved) == pytest.approx(length / 2, abs=0.01)
+    knobs = {round(part["a"][0], 3) for part in closed["parts"] if part["k"] == "rod" and part["a"][2] < 1.3}  # The others hold the rail.
+    assert len(knobs) == len(moved) and all(any(a < x < b for (a, _), (b, _) in map(edge, moved)) for x in knobs)
+
+
+@pytest.mark.parametrize("kind, cols, inside", [("sliding_2", 2, 0), ("sliding_2", 4, 2), ("sliding_3", 3, 0), ("sliding_4", 4, 0),
+                                                ("sliding_5", 5, 0), ("sliding_6", 6, 0)])
 @pytest.mark.parametrize("wall", [True, False])
 @pytest.mark.parametrize("view", ["closed", "open"])
 def test_bars_are_counted_across_the_whole_wall(kind, cols, inside, wall, view):

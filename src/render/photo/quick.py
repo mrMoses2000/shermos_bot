@@ -2,7 +2,7 @@
 import numpy as np
 import trimesh
 
-from src.render.photo.layout import build, matte_zones
+from src.render.photo.layout import build, matte_zones, matting_of
 
 # The layout has Z up, the catalogue renderer has Y up.
 _UPRIGHT = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=float)
@@ -25,7 +25,7 @@ def meshes(params):
         mesh.apply_transform(_UPRIGHT)
         (glass if part["m"] == "glass" else frame).append(mesh)
     params["room_plan"] = plan
-    params["frost_zones"] = matte_zones(details.get("matting"), details.get("matting_style"), 0.0, 1.0)
+    params["frost_zones"] = matte_zones(*matting_of(details), 0.0, 1.0)
     metal, panes = trimesh.util.concatenate(frame), trimesh.util.concatenate(glass)
     centre = -trimesh.util.concatenate([metal, panes]).bounds.mean(axis=0)
     metal.apply_translation(centre)

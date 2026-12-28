@@ -3,22 +3,24 @@
 from datetime import datetime
 from decimal import Decimal
 from time import time_ns
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import asyncpg
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from src.api.auth import require_auth
 from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
+from src.engine import kinds
+from src.engine.business import convert_price, price_lines
 from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.llm.live_catalog import price_args
-from src.models import RenderPartitionAction
+from src.render.photo.layout import look_of
 from src.utils.json_tools import ensure_json_object
 from src.utils.query_parser import normalize_render_params
 
@@ -27,6 +29,8 @@ router = APIRouter(prefix="/api/pricing", tags=["pricing"], dependencies=[Depend
 
 Amount = Annotated[float, Field(ge=0, le=99999999, allow_inf_nan=False)]
 Color = Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=3, max_length=4)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Look = Literal["clear", "fluted", "matte", "gloss", "metal"]
 
 
 class PricePatch(BaseModel):
@@ -36,12 +40,15 @@ class PricePatch(BaseModel):
     amount: float | None = Field(default=None, ge=0, le=99999999, allow_inf_nan=False)
     currency: str | None = None
     metadata: dict | None = None
+    unset: Literal[True] | None = None  # The master names the price after the visit.
+    threshold_sqm: float | None = Field(default=None, gt=0, le=10000, allow_inf_nan=False)  # Where the discount begins.
 
 
 class MaterialPatch(BaseModel):
     kind: str | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=100)
+    name: Name | None = None
     color: Color | None = None
+    look: Look | None = None
     roughness: float | None = None
     price_modifier: float | None = None
     metadata: dict | None = None
@@ -53,8 +60,9 @@ class MaterialActiveBody(BaseModel):
 
 class MaterialCreate(BaseModel):
     kind: str = Field(min_length=1)
-    name: str = Field(min_length=1, max_length=100)
+    name: Name
     color: Color | None = None
+    look: Look | None = None
     roughness: float | None = None
     price_modifier: float | None = None
     metadata: dict | None = None
@@ -79,15 +87,45 @@ def _actor_phone(request: Request) -> str | None:
     return getattr(user, "phone", None)
 
 
+def _can_switch(row) -> bool:
+    """What the owner may take off sale. The handle and the discount are switched off with a zero."""
+    return (row["id"] in kinds.STANDARD or row["category"] in ("product", "service")
+            or row["category"] == "addon" and row["id"] != "addon_handle")
+
+
+def _shown(row) -> dict:
+    row = {**row, "metadata": ensure_json_object(row["metadata"])}
+    look = kinds.look_of(row)
+    return {**row, "look": look} if look else row
+
+
 @router.get("/prices")
 async def get_prices(pool=Depends(get_pool)):
-    """Rows that take part in calculations. Services and the owner's kinds of showers come even switched off."""
-    return {"items": [row for row in await postgres.get_prices(pool)
-                      if row.get("is_active", True) or row["category"] in ("service", "shower")]}
+    """Rows that take part in calculations. What the owner can switch on again comes too, rows of old lists do not."""
+    return {"items": [_shown(row) for row in await postgres.get_prices(pool) if row.get("is_active", True) or _can_switch(row)]}
+
+
+@router.get("/kinds")
+async def get_kinds():
+    """What a kind of product may look like."""
+    return kinds.lists()
+
+
+class Active(BaseModel):
+    is_active: bool
+
+
+@router.post("/prices/{price_id}/active")
+async def switch_price(price_id: str, body: Active, pool=Depends(get_pool)):
+    row = await pool.fetchrow("SELECT * FROM prices WHERE id=$1", price_id)
+    if not row or not _can_switch(row):
+        raise HTTPException(404, "Эту строку нельзя убрать из прайса.")
+    row = await pool.fetchrow("UPDATE prices SET is_active=$2 WHERE id=$1 RETURNING *", price_id, body.is_active)
+    return _shown(row)
 
 
 class Service(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: Name
     amount: Amount
     unit: Literal["sqm", "piece", "order"]
     # "always": in every calculation. "ask": only when the client asks for it.
@@ -96,21 +134,23 @@ class Service(BaseModel):
 
 @router.post("/prices")
 async def add_service(item: Service, request: Request, pool=Depends(get_pool)):
-    if not item.name.strip():
-        raise HTTPException(422, "Введите название услуги")
     async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('prices:service'))")
+        # After a lost answer the page asks to repeat. Two equal rows would both be counted.
+        if any(row["name"].casefold() == item.name.casefold() for row in await conn.fetch("SELECT name FROM prices WHERE category='service'")):
+            raise HTTPException(409, f"«{item.name}» уже есть в списке услуг.")
         price = await conn.fetchrow(
             """INSERT INTO prices(id,name,category,amount,currency,metadata)
                VALUES($1,$2,'service',$3,'USD',$4) RETURNING *""",
-            "service_" + uuid4().hex[:8], item.name.strip(), Decimal(str(item.amount)),
+            "service_" + uuid4().hex[:8], item.name, Decimal(str(item.amount)),
             {"unit": item.unit, "mode": item.mode},
         )
         await _record(conn, price, None, request)
-    pricing_cache._loaded_at = 0
     return dict(price)
 
 
 class ServicePatch(BaseModel):
+    name: Name | None = None
     unit: Literal["sqm", "piece", "order"] | None = None
     mode: Literal["always", "ask"] | None = None
     is_active: bool | None = None
@@ -118,87 +158,138 @@ class ServicePatch(BaseModel):
 
 @router.patch("/services/{price_id}")
 async def change_service(price_id: str, patch: ServicePatch, pool=Depends(get_pool)):
-    rules = patch.model_dump(exclude_none=True, exclude={"is_active"})
+    rules = patch.model_dump(exclude_none=True, exclude={"name", "is_active"})
     row = await pool.fetchrow("""
-        UPDATE prices SET metadata = metadata || $2::jsonb, is_active = coalesce($3, is_active)
+        UPDATE prices SET metadata = metadata || $2::jsonb, is_active = coalesce($3, is_active), name = coalesce($4, name),
+            -- A sum typed for the old unit is refused: the page that still shows it has the old version.
+            updated_at = CASE WHEN metadata @> ($2::jsonb - 'mode') THEN updated_at ELSE clock_timestamp() END
         WHERE id=$1 AND category='service' RETURNING *
-    """, price_id, rules, patch.is_active)
+    """, price_id, rules, patch.is_active, patch.name)
     if not row:
         raise HTTPException(404, "Услуга не найдена.")
-    pricing_cache._loaded_at = 0
     return dict(row)
 
 
-class Shower(BaseModel):
-    """A kind of shower as the owner names it. The chat does not count with it until it is matched to what we can draw."""
-    name: str = Field(min_length=1, max_length=100)
-    note: str = Field(default="", max_length=300)
+class Product(BaseModel):
+    """A kind of partition with a price of its own. Its look says which partitions the price is for."""
+    name: Name
+    group: str
+    opening: str
+    form: str | None = None
     amount: Amount | None = None
     unit: Literal["sqm", "piece"] = "sqm"
+    note: str = Field(default="", max_length=300)
 
 
-class ShowerPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    note: str | None = Field(default=None, max_length=300)
+class ProductPatch(BaseModel):
+    name: Name | None = None
+    opening: str | None = None
+    form: str | None = None
     unit: Literal["sqm", "piece"] | None = None
-    is_active: bool | None = None
+    note: str | None = Field(default=None, max_length=300)
 
 
-async def _shower_name(conn, name: str, own_id: str = "") -> str:
+def _checked(group: str, opening: str, form: str | None) -> dict:
+    look = {"group": group, "opening": opening, **({"form": form} if form else {})}
+    if wrong := kinds.check(look):
+        raise HTTPException(422, wrong)
+    return look
+
+
+async def _free_name(conn, name: str, group: str, own_id: str = "") -> str:
+    """The client hears the name, so two products of one group cannot share it."""
     name = " ".join(name.split())
-    if not name:
-        raise HTTPException(422, "Введите название душевой.")
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('prices:shower'))")  # Two equal names at the same moment.
-    others = await conn.fetch("SELECT name, is_active FROM prices WHERE category='shower' AND id<>$1", own_id)
-    same = next((row for row in others if row["name"].casefold() == name.casefold()), None)
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('prices:product'))")  # Two equal names at the same moment.
+    rows = await conn.fetch("SELECT * FROM prices WHERE id<>$1 AND (category='product' OR id = ANY($2::text[]))",
+                            own_id, list(kinds.STANDARD))
+    same = next((row for row in map(_shown, rows)
+                 if row["look"]["group"] == group and row["name"].casefold() == name.casefold()), None)
     if same:
-        raise HTTPException(409, f"«{same['name']}» уже есть в списке." + ("" if same["is_active"] else " Она убрана, её можно вернуть."))
+        raise HTTPException(409, f"«{same['name']}» уже есть в списке." + ("" if same["is_active"] else " Эта строка убрана, её можно вернуть."))
     return name
 
 
-@router.post("/showers")
-async def add_shower(item: Shower, request: Request, pool=Depends(get_pool)):
+@router.post("/products")
+async def add_product(item: Product, request: Request, pool=Depends(get_pool)):
+    look = _checked(item.group, item.opening, item.form)
     async with pool.acquire() as conn, conn.transaction():
-        name = await _shower_name(conn, item.name)
+        name = await _free_name(conn, item.name, item.group)
         price = await conn.fetchrow(
             """INSERT INTO prices(id,name,category,amount,currency,metadata)
-               VALUES($1,$2,'shower',$3,'USD',$4) RETURNING *""",
+               VALUES($1,$2,'product',$3,'USD',$4) RETURNING *""",
             # Prices are read in the order of ids, so the list keeps the order in which it was written.
-            f"shower_{time_ns() // 1000:014x}{uuid4().hex[:4]}", name, Decimal(str(item.amount or 0)),
-            {"unit": item.unit, "note": item.note.strip(), **({"unset": True} if item.amount is None else {})},
+            f"product_{time_ns() // 1000:014x}{uuid4().hex[:4]}", name, Decimal(str(item.amount or 0)),
+            {"unit": item.unit, "note": item.note.strip(), "look": look, **({} if item.amount else {"unset": True})},
         )
-        if item.amount is not None:
+        if item.amount:
             await _record(conn, price, None, request)
-    return dict(price)
+    return _shown(price)
 
 
-@router.patch("/showers/{price_id}")
-async def change_shower(price_id: str, patch: ShowerPatch, pool=Depends(get_pool)):
+@router.patch("/products/{price_id}")
+async def change_product(price_id: str, patch: ProductPatch, pool=Depends(get_pool)):
     """Everything but the price: a price is changed like any other one."""
-    about = patch.model_dump(exclude_none=True, include={"note", "unit"})
-    if "note" in about:
-        about["note"] = about["note"].strip()
     async with pool.acquire() as conn, conn.transaction():
-        name = None if patch.name is None else await _shower_name(conn, patch.name, price_id)
-        row = await conn.fetchrow("""
-            UPDATE prices SET name = coalesce($2, name), metadata = metadata || $3::jsonb, is_active = coalesce($4, is_active)
-            WHERE id=$1 AND category='shower' RETURNING *
-        """, price_id, name, about, patch.is_active)
-    if not row:
-        raise HTTPException(404, "Такой душевой нет в списке.")
-    return dict(row)
+        row = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 AND category='product' FOR UPDATE", price_id)
+        if not row:
+            raise HTTPException(404, "Такого изделия нет в списке.")
+        about = ensure_json_object(row["metadata"])
+        old, old_unit = about["look"], about.get("unit")
+        look = _checked(old["group"], patch.opening or old["opening"],
+                        patch.form if "form" in patch.model_fields_set else old.get("form"))
+        about |= {"look": look, **patch.model_dump(exclude_none=True, include={"unit", "note"})}
+        name = row["name"] if patch.name is None else await _free_name(conn, patch.name, old["group"], price_id)
+        # A sum typed for the old unit is refused: the page that still shows it has the old version.
+        row = await conn.fetchrow("UPDATE prices SET name=$2, metadata=$3, updated_at=CASE WHEN $4 THEN clock_timestamp() ELSE updated_at END "
+                                  "WHERE id=$1 RETURNING *", price_id, name, about, patch.unit not in (None, old_unit))
+    return _shown(row)
+
+
+Metres = Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)]
+
+
+class Preview(BaseModel):
+    kind: str
+    form: str | None = None
+    height: Metres
+    width_a: Metres
+    width_b: Metres | None = None
+    width_c: Metres | None = None
+    glass_type: str = "1"
+    frame_color: str = "1"
+    matting: str = "none"
+    add_handle: bool = False
+    complex_pattern: bool = False
+    services: dict[str, Annotated[int, Field(ge=1, le=100)]] = {}
 
 
 @router.post("/preview")
-async def preview(details: RenderPartitionAction, pool=Depends(get_pool)):
+async def preview(asked: Preview, pool=Depends(get_pool)):
     """The same calculation that the client gets. Nothing is saved."""
     await pricing_cache.reload(pool)
-    params = normalize_render_params(details.model_dump(exclude_none=True))
+    row = next((row for row in await postgres.get_prices(pool) if row["id"] == asked.kind), None)
+    look = kinds.look_of(row) if row else None
+    if not look or not row["is_active"]:
+        raise HTTPException(422, "Этого изделия нет в прайсе или оно выключено.")
+    if look["opening"] == "other":
+        return {"total_price": None, "currency": "USD", "on_request": True, "product": row["name"], "lines": [], "details": {},
+                "reason": "Такое изделие считает мастер. Бот называет клиенту только цену из этой строки."}
+    look = _checked(look["group"], look["opening"], asked.form or look.get("form"))
+    params = {**asked.model_dump(exclude_none=True, exclude={"form"}), **kinds.params_of(look), "shape_side": "left"}
+    params = pricing_cache.settle(normalize_render_params(params))
+    # The client does not name a general row. If the owner has a closer one for this form, that one counts.
+    if asked.kind not in {row["id"] for row in pricing_cache.product_rows({**params, "kind": None})}:
+        params["kind"] = None
     try:
         pricing_cache.require_quotable(params)
-        return calculate_price(**price_args(params))
-    except (KeyError, TypeError, ValueError) as exc:
+        price = calculate_price(**price_args(params))
+    except KeyError as exc:
         raise HTTPException(422, "Для такого набора не хватает цены.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await convert_price(pool, price)
+    return {**price, "product": (price["details"].get("product") or row)["name"], "reason": pricing_cache.missing_price(params),
+            "lines": [{"name": name, "amount": amount} for name, amount in price_lines(price)]}
 
 
 async def _record(conn, price, previous, request):
@@ -219,17 +310,28 @@ async def _change_price(conn, price_id, fields, request, version=None):
         raise HTTPException(422, "Нельзя менять единицу измерения ставки.")
     if current["currency"] == "%" and fields.get("amount", 0) > 100:
         raise HTTPException(422, "Укажите значение от 0 до 100%.")
+    unset, threshold = fields.pop("unset", False), fields.pop("threshold_sqm", None)
+    meta = ensure_json_object(current["metadata"])
+    if unset:
+        if not kinds.look_of(_shown(current)) and current["category"] != "glass":
+            raise HTTPException(422, "У этой строки цена нужна всегда. Если доплаты нет, поставьте 0.")
+        # No history entry: it keeps sums, and "not named" is none.
+        return _shown(await postgres.update_price(conn, price_id, amount=Decimal(0), metadata={**meta, "unset": True}))
+    if threshold is not None:
+        if "threshold_sqm" not in meta:
+            raise HTTPException(422, "Площадь задаётся только у скидки за объём.")
+        meta.pop("description", None)
+        return _shown(await postgres.update_price(conn, price_id, metadata={**meta, "threshold_sqm": threshold}))
     if "amount" in fields:
         fields["amount"] = Decimal(str(fields["amount"]))
         if fields["amount"] != fields["amount"].quantize(Decimal("0.01")):
             raise HTTPException(422, "Укажите не более двух знаков после запятой.")
-    meta = ensure_json_object(current["metadata"])
     was_unset = bool(meta.pop("unset", False)) and "amount" in fields
     if was_unset:
         fields["metadata"] = meta
     elif all(current[key] == value for key, value in fields.items()):
-        return dict(current)
-    price = await postgres.update_price(conn, price_id, **fields)
+        return _shown(current)
+    price = _shown(await postgres.update_price(conn, price_id, **fields))
     if was_unset or current["amount"] != price["amount"]:
         # "Not set" is not a price, so the history offers no way back to it.
         await _record(conn, price, None if was_unset else current["amount"], request)
@@ -241,18 +343,16 @@ async def update_price(price_id: str, patch: PricePatch, request: Request, pool=
     fields = patch.model_dump(exclude_none=True, exclude={"expected_version"})
     if not settings.waha_url:
         result = await postgres.update_price(pool, price_id, **fields)
-        pricing_cache._loaded_at = 0
         return result
     async with pool.acquire() as conn, conn.transaction():
         result = await _change_price(conn, price_id, fields, request, patch.expected_version)
-    pricing_cache._loaded_at = 0
     return result
 
 
 @router.get("/history")
 async def price_history(pool=Depends(get_pool)):
     rows = await pool.fetch("""
-        SELECT h.id,h.price_id,h.name,h.old_amount,h.new_amount,h.currency,h.created_at,
+        SELECT h.id,h.price_id,p.name,h.old_amount,h.new_amount,h.currency,h.created_at,
             CASE WHEN h.actor IS NOT NULL THEN '••• ' || right(h.actor,4) END AS actor,
             (h.old_amount IS NOT NULL AND p.is_active AND h.price_version=p.updated_at
              AND p.amount=h.new_amount AND h.currency=p.currency) AS can_restore
@@ -269,7 +369,6 @@ async def restore_price(entry_id: int, request: Request, pool=Depends(get_pool))
             raise HTTPException(409, "Нет предыдущего значения.")
         result = await _change_price(conn, item["price_id"], {"amount": item["old_amount"]},
                                      request, item["price_version"])
-    pricing_cache._loaded_at = 0
     return result
 
 
@@ -279,11 +378,12 @@ async def get_materials(
     include_inactive: bool = Query(False, alias="include_inactive"),
     kind: str | None = Query(None),
 ):
-    return {
-        "items": await postgres.get_materials(
-            pool, include_inactive=include_inactive, kind=kind
-        )
-    }
+    return {"items": [_with_look(item) for item in await postgres.get_materials(pool, include_inactive=include_inactive, kind=kind)]}
+
+
+def _with_look(item: dict[str, Any]) -> dict[str, Any]:
+    kind = item["kind"]
+    return {**item, "look": item["metadata"].get("look") or look_of({}, kind, item["id"].removeprefix(f"{kind}_"))}
 
 
 @router.get("/materials/search")
@@ -299,10 +399,8 @@ async def search_materials(
 async def create_material(body: MaterialCreate, request: Request, pool=Depends(get_pool)):
     """Create a new material from the CMS.
 
-    If a row with the same canonical_key already exists, it is restored
-    (`{"_restored": true}` in the response) instead of being duplicated.
-    Otherwise the row is created with `pending_codegen=true` and a
-    codegen_task is queued.
+    A material of this name that is off sale comes back with the new colour, look and prices
+    (`{"_restored": true}` in the response). One that is on sale stays as it is: 409.
     """
     try:
         result = await postgres.create_material_with_codegen(
@@ -312,26 +410,27 @@ async def create_material(body: MaterialCreate, request: Request, pool=Depends(g
             color=body.color,
             roughness=body.roughness,
             price_modifier=body.price_modifier,
-            metadata=body.metadata,
+            metadata={**(body.metadata or {}), **({"look": body.look} if body.look else {})},
             actor_phone=_actor_phone(request),
             prices={"percent": body.percent} if body.kind == "frame" else
                    {"framed": body.framed, "frameless": body.frameless},
         )
+    except postgres.OnSale as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    pricing_cache._loaded_at = 0
-    return result
+    return _with_look(result)
 
 
 @router.patch("/materials/{material_id}")
-async def update_material(material_id: str, patch: MaterialPatch, pool=Depends(get_pool)):
+async def update_material(material_id: str, patch: MaterialPatch, request: Request, pool=Depends(get_pool)):
+    fields = patch.model_dump(exclude_none=True, exclude={"look"})
     try:
         async with pool.acquire() as conn, conn.transaction():
-            result = await postgres.update_material(conn, material_id, **patch.model_dump(exclude_none=True))
+            result = await postgres.update_material(conn, material_id, look=patch.look, actor_phone=_actor_phone(request), **fields)
     except asyncpg.UniqueViolationError as exc:
         raise HTTPException(409, "Материал с таким названием уже есть.") from exc
-    pricing_cache._loaded_at = 0
-    return result
+    return _with_look(result)
 
 
 @router.post("/materials/{material_id}/active")
@@ -350,8 +449,7 @@ async def set_material_active(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    pricing_cache._loaded_at = 0
-    return result
+    return _with_look(result)
 
 
 @router.get("/codegen/tasks")

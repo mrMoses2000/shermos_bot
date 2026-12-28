@@ -3,8 +3,8 @@ from src.engine.pricing_engine import calculate_price
 
 
 class LegacyCache(PricingCache):
-    def get_base_rate(self, partition_type):
-        return 180.0
+    def product_row(self, params):
+        return {**self._prices["base_sliding2_standard"], "amount": 180}
 
     def get_addon_price(self, addon_type):
         return 80.0 if addon_type == "handle" else 0.0

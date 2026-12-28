@@ -90,7 +90,7 @@ async def test_page_shows_stage_views_price_without_scripts_or_outside_files(env
     assert "Закрыта" not in html and "Открыта" not in html, "one picture needs no word about its door"
 
     # Real specs rendered, no fake gallery when empty
-    for text in ("Ширина 2.4 м · Высота 2.6 м", "Прозрачное 8 мм", "Чёрный мат", "Матовые полосы", "1 × 2", "Лофт · Право", "39 352.50 KGS"):
+    for text in ("Ширина 2.4 м · Высота 2.6 м", "Прозрачное 8 мм", "Чёрный мат", "Матовые полосы", "1 × 2", "Лофт · Право", "39 353 сом"):
         assert text in html
     assert "Пример работы" not in html
 

@@ -144,16 +144,16 @@ def test_measurements_complete(monkeypatch):
 
 def test_pricing_routes(monkeypatch):
     async def fake_get_prices(_pool):
-        return [{"id": "base", "category": "base"}, {"id": "old", "category": "base", "is_active": False}]
+        return [{"id": "base", "category": "base", "metadata": {}}, {"id": "old", "category": "base", "is_active": False, "metadata": {}}]
 
     async def fake_update_price(_pool, price_id, **fields):
         return {"id": price_id, **fields}
 
     async def fake_get_materials(_pool, *, include_inactive=False, kind=None):
-        return [{"id": "glass_1"}]
+        return [{"id": "glass_1", "kind": "glass", "metadata": {}}]
 
     async def fake_update_material(_pool, material_id, **fields):
-        return {"id": material_id, **fields}
+        return {"id": material_id, "kind": "glass", "metadata": {}, **fields}
 
     monkeypatch.setattr(routes_pricing.postgres, "get_prices", fake_get_prices)
     monkeypatch.setattr(routes_pricing.postgres, "update_price", fake_update_price)

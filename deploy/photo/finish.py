@@ -12,6 +12,7 @@ Environment, all optional:
     AGY_MODEL, CODEX_MODEL
 Standard library only. It needs scene.py, layout.py and check.py beside it.
 """
+import colorsys
 import contextlib
 import json
 import os
@@ -24,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from layout import door_leaves, free_screen, more_doors, on_wall, product
+from layout import POWER, door_leaves, free_screen, look_of, more_doors, on_wall, product, shade, tuned
 
 PAINTERS = [name for name in map(str.strip, os.environ.get("PAINTERS", "").split(",")) if name in ("agy", "codex")]
 AGY, AGY_MODEL = os.environ.get("AGY", "agy"), os.environ.get("AGY_MODEL", "gemini-helium-low")
@@ -50,6 +51,7 @@ GLASS = {"1": "clear colourless transparent glass",
          "4": "fluted reeded glass with dense narrow straight vertical ribs in every pane, as strong and as private as in Image 1: "
               "behind it only soft blurred bands of colour, no recognisable furniture. A pane whose ribs are hard to see in Image 1"
               "{beside} is the same fluted glass with the same ribs, never clear glass"}
+FLUTED = GLASS["4"]
 METAL = {"1": "matte black", "2": "white", "3": "pale silver aluminium", "4": "warm orange-brown bronze", "5": "warm yellow gold"}
 FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing can be made out behind it. ",
          "matting_stripes": "It has even, milky, pale frosted areas, behind which nothing can be made out, and clear stripes between them: every "
@@ -57,6 +59,11 @@ FROST = {"matting_solid": "All of it is frosted: even, milky and pale, nothing c
          "band": "Across every pane runs one broad frosted band: even, milky and pale from its lower to its upper edge, nothing can be made out behind it. "
                  "Below it and above it the glass is clear, there are no stripes in it; both edges of the band keep their height. "
                  "Every thin upright joint between two panes stays visible in its place, also right across the band. "}
+# A glass that is frosted by itself.
+SATIN = ("frosted satin glass{tint}: every pane is even and milky from edge to edge, as light or as dark as in Image 1, and nothing can be made "
+         "out behind it, only soft light. No part of a pane is clear")
+PAINT = {"matte": "matte {colour}, a painted surface without shine", "gloss": "glossy {colour}, a smooth painted surface",
+         "metal": "{colour} bare metal with a real metallic sheen, not paint"}
 # What layout.py draws, so that nobody has to guess it from a few dark points.
 GRIP = {
     "knob": " On the glass of {door} sits a small round knob, a flat metal disc as wide as three fingers, on both sides of the glass at half height: "
@@ -78,6 +85,58 @@ class Failed(Exception):
 
 class Silent(Failed):
     """No answer in the given time."""
+
+
+_HUES = ((12, "red"), (36, "orange"), (68, "yellow"), (165, "green"), (195, "turquoise"), (255, "blue"), (290, "violet"), (345, "pink"), (361, "red"))
+_GREYS = ((0.17, "black"), (0.40, "dark grey"), (0.68, "grey"), (0.88, "light grey"), (2, "white"))
+
+
+def colour(kind, shown):
+    """English words for a colour of the frame. Never the name that the owner has given it."""
+    rgb = [part ** (1 / POWER[kind]) for part in shown]
+    high, low = max(rgb), min(rgb)
+    if high - low < 0.06 + 0.09 * high:
+        return next(word for limit, word in _GREYS if high < limit)
+    turn, vivid = colorsys.rgb_to_hsv(*rgb)[0] * 360, (high - low) / high
+    name = next(word for limit, word in _HUES if turn < limit)
+    if name == "red" and low > 0.5:
+        name = "pink"
+    elif turn < 50 and vivid < 0.75:
+        name = "brown" if high < 0.75 else "beige" if vivid < 0.42 else "golden" if turn > 32 else "light brown"
+    elif name == "yellow" and high < 0.6:
+        name = "olive green"
+    return ("dark " if high < 0.45 else "pale " if low > 0.62 and name not in ("beige", "pink") else "") + name
+
+
+def _known(kind, code, details, materials):
+    """What the order says about a material: its colour, its look, and whether both are still those of the first catalogue."""
+    own, look = (materials.get(f"{kind}_{code}") or {}).get("color"), look_of(details, kind, code)
+    first = GLASS if kind == "glass" else METAL
+    return own, look, code in first and look == look_of({}, kind, code) and tuned(kind, code, own) > 0.98  # A save in the cabinet rounds the colour.
+
+
+def _glass(details, materials, beside):
+    code = str(details.get("glass_type") or "1")
+    own, look, first = _known("glass", code, details, materials)
+    if first:
+        return GLASS[code].format(beside=beside)
+    if not own and code not in GLASS:
+        return SATIN.format(tint="") if look == "matte" else FLUTED.format(beside=beside) if look == "fluted" else "the same glass"
+    tint = shade("glass", code, own)
+    name = "" if min(tint) > 0.7 else colour("glass", tint)  # Paler than this it only looks colourless.
+    if look == "matte":
+        return SATIN.format(tint=name and f" with a {name} tint")
+    if look == "fluted":
+        return FLUTED.format(beside=beside) + (name and f". All of it has the {name} tint of Image 1")
+    return f"{name} tinted transparent glass, everything seen through it has the {name} tint of Image 1" if name else GLASS["1"]
+
+
+def _metal(details, materials):
+    code = str(details.get("frame_color") or "1")
+    own, look, first = _known("frame", code, details, materials)
+    if first:
+        return METAL[code]
+    return PAINT[look].format(colour=colour("frame", shade("frame", code, own))) if own or code in METAL else "the same colour"
 
 
 def grip(details):
@@ -106,7 +165,7 @@ def _hinged(details):
                   " stands open at the same angle and on the same side.")
     if view == "open":
         door += " Exactly as wide as in Image 1, neither more nor less. The way through is free: no glass is added there."
-    if str(details.get("glass_type")) == "4":  # Without these words the opening is painted as if it had glass, too.
+    if look_of(details, "glass", details.get("glass_type")) == "fluted":  # Without these words the opening is painted as if it had glass, too.
         edges = "edges of the two leaves" if two else f"edge of {'each' if doors > 1 else 'the'} door and the upright or the wall next to it"
         way = "the open doorway: only there" if view == "open" else "a strip of open air: only in this strip"
         door += (f" Between the free {edges} is {way} the room is in sharp focus, as in Image 1. Every pane of glass beside it, "
@@ -122,21 +181,23 @@ def _sliding(details):
                    if on_wall(details) else "")
 
 
-def request(details, closed=False):
-    """The words for the painter. Only our own words: nothing that a client wrote gets in here. ``closed``: the painter also gets
-    the photograph of the same partition with its door closed.
+def request(details, closed=False, materials=None):
+    """The words for the painter. Only our own words: nothing that a client or the owner wrote gets in here. ``closed``: the painter
+    also gets the photograph of the same partition with its door closed. ``materials``: glass and metal as the order has them.
     """
     kind, home, handle = str(details.get("partition_type") or "fixed"), details.get("place"), grip(details)
     room = {"bathroom": "bathroom with a glass shower", "office": "office with a glass partition"}.get(home, "room with a glass partition")
     door = _hinged(details) if kind == "swing" else _sliding(details) if kind.startswith("sliding") else ""
     several = door_leaves(details) == 2 or more_doors(details)
-    # Of three or four leaves only the two that meet have a handle.
-    which = ("each of the two door leaves that meet when they are closed" if kind == "sliding_4" or on_wall(details) else
+    # Of an even number of leaves, more than two, the two in the middle meet and have the handles.
+    which = ("each of the two door leaves that meet when they are closed" if kind in ("sliding_4", "sliding_6") or on_wall(details) else
              "each door leaf" if several or details.get("corner_entry") else "the door leaf")
     if handle is not None:
         seen = "side" if handle == "knob" and kind == "swing" and details.get("view") == "open" else handle
         door += GRIP[seen].format(door=which, handle="The handle of each leaf is" if several else "Its handle is")
     frost = FROST.get("band" if details.get("matting") == "matting_stripes" and details.get("matting_style") == "band" else details.get("matting"), "")
+    if look_of(details, "glass", details.get("glass_type")) == "matte":
+        frost = ""  # The words about the glass say it.
     beside = "" if details.get("view") == "closed" else ", such as the one beside an open door,"
     return "\n".join([
         "Use case: sketch-to-render, precise edit of Image 1",
@@ -150,8 +211,8 @@ def request(details, closed=False):
         "no sun patches, no shadows of leaves or window frames on walls and floor",
         "Materials/textures: every wall, floor, ceiling and piece of furniture keeps its own material, colour and pattern from Image 1, "
         "only with real texture; the same floor boards or tiles, the same marble veins",
-        f"Subject: the made-to-measure glass partition. Glass: {GLASS.get(str(details.get('glass_type') or '1'), 'the same glass').format(beside=beside)}. "
-        f"{frost}Metal: {METAL.get(str(details.get('frame_color') or '1'), 'the same colour')}, "
+        f"Subject: the made-to-measure glass partition. Glass: {_glass(details, materials or {}, beside)}. "
+        f"{frost}Metal: {_metal(details, materials or {})}, "
         f"the very shade and saturation of Image 1, not greyer, not darker, flat plain profiles.{door} "
         "No hinge, lock, keyhole, clamp or screw is added where Image 1 has none. Reflections in the glass are faint and show only what stands in this room. "
         "Seen through the glass is only what Image 1 shows there: what is blurred or unclear stays unclear, never guess a window, a wall, "
@@ -362,7 +423,7 @@ def paint(job, folder, blender, seconds, closed=None):
         (folder / "closed.png").write_bytes(closed)
     beside = ("closed.png", "closed_wide.png") if closed else ()
     _blender(blender, folder, CHECK, "prepare", "job.json", "photo.png", "wide.png", *beside, "edges.json")
-    words = request(job["details"], bool(closed))
+    words = request(job["details"], bool(closed), job.get("materials"))
     # The last one gets a second try: one connection breaks off and one picture loses a small handle, the next one is fine.
     turns = [*ready, ready[-1]]
     for turn, name in enumerate(turns):

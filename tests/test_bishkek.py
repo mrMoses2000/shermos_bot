@@ -18,8 +18,8 @@ async def test_rate_and_followup_limits():
     price = {"currency": "USD", "total_price": 1.1}
     await business.convert_price(pool, price)
     assert price["total_kgs"] == 96.20
-    assert "96.20 KGS" in business.price_label(price)
-    assert "87.45" in business.price_label(price)
+    assert "96 сом" in business.price_label(price)
+    assert "87,45" in business.price_label(price)
     pool.fetchrow.return_value = {"usd_kgs": None, "followup_hours": 0}
     other = {"currency": "USD", "total_price": 1}
     await business.convert_price(pool, other)
@@ -171,5 +171,5 @@ async def test_staff_preview_and_private_visit_actions(visit, monkeypatch):
     token = items["items"][0]["preview"].split("/o/")[1]
     html = (await portal.page(token, pool)).body.decode()
     assert "wa.me/70000000001" in html and "Отменить замер" in html and "Принять перенос" in html
-    assert "8 745.00 KGS" in html and "Высота 2.4 м" in html
+    assert "8 745 сом" in html and "Высота 2.4 м" in html
     assert row["address"] not in html and "internal" not in html

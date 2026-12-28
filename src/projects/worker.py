@@ -22,9 +22,10 @@ from src.engine import example
 from src.engine.business import get_policy
 from src.engine.pricing_cache import pricing_cache
 from src.llm.quota import OutOfQuota, clock, until
-from src.projects import ask, inbox, reader, sheets, store, talk
+from src.projects import ask, inbox, materials, reader, sheets, store, talk
 from src.projects.ask import Reserved, Unreachable
 from src.projects.estimate import price_project
+from src.projects.materials import small
 from src.projects.pdf import build, usd
 from src.projects.spec import Item, clip
 from src.projects.words import pieces, sheets as sheets_word
@@ -137,6 +138,7 @@ async def read(pool, sender, task: dict, project: dict) -> None:
     if not task["state"]["files"]:
         return None
     book = reader.Book(store.folder(project["id"]), files, task["state"]["files"])
+    await materials.reload(pool)
 
     async def keep(state: dict) -> None:
         for told in ("told_limit", "told_away"):  # The next pause is a new one, the master hears about it again.
@@ -144,6 +146,7 @@ async def read(pool, sender, task: dict, project: dict) -> None:
         if not await store.went_on(pool, task["id"], state):
             raise Closed
         task["attempts"] = 1
+        await materials.reload(pool)  # Reading takes hours, every question names what is on sale now.
 
     async def tell(_key: str, total: int, groups: list[dict]) -> None:
         places = "; ".join(dict.fromkeys(group["place"] for group in groups))
@@ -222,7 +225,7 @@ async def report(pool, sender, task: dict, project: dict, found: dict, book) -> 
         text += " Есть места, про которые не уверен, пришлю их картинками." if found["doubts"] else " Если они там есть, напишите, на каком листе."
         await say(pool, sender, project, text, f"found:{task['id']}")
     else:
-        await pricing_cache.ensure_loaded(pool)
+        await materials.reload(pool)
         rows = [f"{talk.label(number, item)} — {item.size_text()}" + (f", {item.count} шт." if item.count > 1 else "") + f", {talk.price(item, pricing_cache)}"
                 for number, item in store.positions(project) if number in task["state"]["added"]]
         total, more = usd(sum(_totals(project))), len(project["items"]) > len(rows)
@@ -286,13 +289,14 @@ async def converse(pool, sender, task: dict, project: dict) -> None:
     if await _once(pool, task, "heard"):
         await store.say(pool, project["id"], "master", (payload.get("text") or "") + (" [прислал фото]" if payload.get("image") else ""))
     if "answer" not in task["state"]:
-        await pricing_cache.ensure_loaded(pool)
+        await materials.reload(pool)
         files = await store.files(pool, project["id"])
         book = reader.Book(store.folder(project["id"]), files) if files else None
         photo = example.path_of(payload.get("image")) if payload.get("image") else None
         messages = (await store.talk(pool, project["id"]))[:-1]
         answer = await talk.turn(project, await store.rules(pool), messages, payload, await _status(pool, project), pricing_cache,
                                        photo.read_bytes() if photo else None, book, bool(payload.get("anyway")))
+        await materials.reload(pool)  # The answer took minutes.
         # Together: a restart after this must not add the same partition twice. Reading may have found more in the meantime.
         async with pool.acquire() as conn, conn.transaction():
             done = talk.apply(await store.locked(conn, project["id"]), answer, pricing_cache)
@@ -344,7 +348,7 @@ async def _status(pool, project: dict) -> str:
 # Pictures and the document
 
 async def show(pool, sender, task: dict, project: dict) -> None:
-    await pricing_cache.ensure_loaded(pool)
+    await materials.reload(pool)
     now = dict(store.positions(project))
     waiting, missing = 0, []
     for number in task["payload"]["numbers"]:
@@ -379,8 +383,14 @@ def _age(task: dict) -> float:
     return (datetime.now(task["created_at"].tzinfo) - task["created_at"]).total_seconds()
 
 
-NOTES = ["Размеры взяты с листов проекта. Перед изготовлением каждый проём нужно замерить.",
-         "Ручка входит в цену. Доставка и установка в смету не входят."]
+def _outside() -> str:
+    """What the sum does not hold, by the price list: the handle when it has a price, and services that every client pays."""
+    handle = pricing_cache.get_addon_price("handle")
+    names = ["доставка", "установка", *(["ручка"] if handle else []), *(
+        small(row["name"]) for row in pricing_cache.services() if (row.get("metadata") or {}).get("mode") == "always" and float(row["amount"]))]
+    *first, last = dict.fromkeys(names)
+    words = f"{', '.join(first)} и {last} в смету не входят."
+    return ("" if handle else "Ручка входит в цену. ") + words[0].upper() + words[1:]
 
 
 async def document(pool, sender, task: dict, project: dict) -> None:
@@ -390,6 +400,7 @@ async def document(pool, sender, task: dict, project: dict) -> None:
     items = [item for _, item in store.positions(project)]
     if not items:
         return None
+    await materials.reload(pool)
     jobs = [store.picture_key(store.picture_job(item)) for item in items]
     pictures = await store.pictures(pool, jobs)
     missing = [index for index, key in enumerate(jobs) if key not in pictures]
@@ -397,23 +408,24 @@ async def document(pool, sender, task: dict, project: dict) -> None:
         await store.order_picture(pool, items[index])
     if (missing or any(one["status"] in ("pending", "rendering") for one in pictures.values())) and _age(task) < PATIENCE:
         raise Later(PICTURE_SECONDS)
-    await pricing_cache.ensure_loaded(pool)
-    priced, left = [], []
-    for number, item in store.positions(project):
+    priced, left, keys = [], [], []
+    for (number, item), key in zip(store.positions(project), jobs):
         try:
             priced.append((number, item, price_project([item], pricing_cache)["total"]))
-        except ValueError:
-            left.append(talk.label(number, item))
+            keys.append(key)
+        except ValueError as why:
+            left.append(f"{talk.label(number, item)}, {why}")
     if not priced:
-        return await say(pool, sender, project, "Для этих изделий в прайсе нет ставок, смету собрать не из чего. Назовите цену за м² в кабинете.", f"doc:{task['id']}")
+        return await say(pool, sender, project, "Смету собрать не из чего, цены нет:\n\n" + "\n".join(left)[:3400]
+                         + "\n\nНазовите цену за м² в кабинете или напишите, на что заменить материал.", f"doc:{task['id']}")
     chosen = [item for _, item, _ in priced]
     result = price_project(chosen, pricing_cache)
-    ready = {index: Path(pictures[key]["path"]) for index, item in enumerate(chosen, 1)
-             if (key := store.picture_key(store.picture_job(item))) in pictures and pictures[key]["status"] == "ready"}
+    ready = {index: Path(pictures[key]["path"]) for index, key in enumerate(keys, 1) if key in pictures and pictures[key]["status"] == "ready"}
     today = datetime.now(ZoneInfo(settings.timezone))
     percent, threshold = pricing_cache.get_volume_discount()
-    notes = [*NOTES, f"Цены по прайсу от {today.day} {_MONTHS[today.month - 1]} {today.year} года. "
-                     f"Скидка {round(percent * 100)} % действует на изделие больше {threshold:g} м²."]
+    notes = ["Размеры взяты с листов проекта. Перед изготовлением каждый проём нужно замерить.", _outside(),
+             f"Цены по прайсу от {today.day} {_MONTHS[today.month - 1]} {today.year} года."
+             + (f" Скидка {percent * 100:g} % действует на изделие больше {threshold:g} м².".replace(".", ",", ("." in f"{percent * 100:g}")) if percent else "")]
     if unsure := [(number, total) for number, item, total in priced if item.guess]:
         names, cost = ", ".join(f"№{number}" for number, _ in unsure), usd(sum(total for _, total in unsure))
         notes.append(f"* Спорная позиция {names}: цена предварительная, {cost}, в итог вошла." if len(unsure) == 1 else
@@ -428,6 +440,7 @@ async def document(pool, sender, task: dict, project: dict) -> None:
     if not task["state"].get("sent"):
         caption = f"{pieces(len(chosen))}, всего {usd(result['total'])}. Чертежи, как это будет выглядеть, и смета."
         caption += f" Без картинки: {', '.join('№' + str(priced[index][0]) for index in range(len(chosen)) if index + 1 not in ready)}." if len(ready) < len(chosen) else ""
+        caption += clip(f" Без цены, в сумму не вошли: {'; '.join(left)}.", 500) if left else ""
         await _deliver(pool, task, "sent", lambda: sender.send_document(project["chat_id"], target, "Перегородки и смета.pdf", caption))
         await store.say(pool, project["id"], "assistant", f"[PDF] {caption}")
 

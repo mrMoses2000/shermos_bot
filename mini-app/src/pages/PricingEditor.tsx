@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, apiGet, apiPost, type ApiAuth } from "../api/client";
+import { ApiError, apiGet, apiPost, reason, type ApiAuth } from "../api/client";
 import MaterialCards from "../components/MaterialCards";
 import PolicyField from "../components/Policy";
-import type { Material, Price } from "../components/PriceCell";
+import type { Kinds, Material, Price } from "../components/PriceCell";
 import PricePreview from "../components/PricePreview";
 import PriceTable from "../components/PriceTable";
 import Services from "../components/Services";
-import Showers from "../components/Showers";
 import Spinner from "../components/Spinner";
 
 export type PriceHistoryItem = {
@@ -59,6 +58,9 @@ function maskActor(actor: string | null): string {
 export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   const [prices, setPrices] = useState<Price[] | null>(null);
   const [materials, setMaterials] = useState<Material[] | null>(null);
+  const [kinds, setKinds] = useState<Kinds | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [rate, setRate] = useState<number | null>();
   const [history, setHistory] = useState<PriceHistoryItem[] | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -101,26 +103,36 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   }, [initData]);
 
   const load = useCallback(async () => {
-    const [pricesData, materialsData] = await Promise.all([
+    const [pricesData, materialsData, kindsData] = await Promise.all([
       apiGet<{ items: Price[] }>("/api/pricing/prices", initData),
       apiGet<{ items: Material[] }>("/api/pricing/materials?include_inactive=true", initData),
+      apiGet<Kinds>("/api/pricing/kinds", initData),
     ]);
     if (!mountedRef.current) return;
     setPrices(pricesData.items);
     setMaterials(materialsData.items);
+    setKinds(kindsData);
     if (historyOpenRef.current) void loadHistory();
   }, [initData, loadHistory]);
 
-  useEffect(() => {
+  const start = useCallback(() => {
+    setFailed(false);
     load().catch(() => {
-      if (!mountedRef.current) return;
-      setPrices([]);
-      setMaterials([]);
+      if (mountedRef.current) setFailed(true);
     });
   }, [load]);
+  useEffect(start, [start]);
+
+  // An answer may come without the look of the product, and the row must not leave its section because of that.
+  const keep = (saved: Price) => setPrices((current) => {
+    const list = current || [];
+    return list.some((price) => price.id === saved.id)
+      ? list.map((price) => (price.id === saved.id ? { ...price, ...saved } : price))
+      : [...list, saved];
+  });
 
   const priceSaved = (saved: Price) => {
-    setPrices((current) => (current || []).map((price) => (String(price.id) === String(saved.id) ? saved : price)));
+    keep(saved);
     if (historyOpenRef.current) void loadHistory();
   };
 
@@ -137,70 +149,43 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     try {
       const restored = await apiPost<Price>(`/api/pricing/history/${item.id}/restore`, initData, {});
       if (!mountedRef.current) return;
-      setPrices((current) => {
-        const list = current || [];
-        const exists = list.some((price) => String(price.id) === String(restored.id));
-        return exists
-          ? list.map((price) => (String(price.id) === String(restored.id) ? restored : price))
-          : [...list, restored];
-      });
+      keep(restored);
       setHistoryMessage(`Цена «${restored.name}» восстановлена.`);
       await loadHistory();
     } catch (err) {
       if (!mountedRef.current) return;
+      setHistoryError(reason(err, "Не удалось восстановить цену. Повторите попытку."));
       if (err instanceof ApiError && err.status === 409) {
-        setHistoryError(
-          /[а-яё]/i.test(err.detail)
-            ? err.detail
-            : "Запись устарела — прайс и история обновлены.",
-        );
         await Promise.allSettled([loadPrices(), loadHistory(false)]);
-      } else {
-        setHistoryError(
-          err instanceof ApiError && err.status === 400 && /[а-яё]/i.test(err.detail)
-            ? err.detail
-            : "Не удалось восстановить цену. Повторите попытку.",
-        );
       }
     } finally {
       if (mountedRef.current) setRestoringId(null);
     }
   };
 
-  const priceAdded = (item: Price) => {
-    setPrices((current) => [...(current || []), item]);
-    if (historyOpenRef.current) void loadHistory();
-  };
-
-  if (!prices || !materials) return <Spinner />;
-  if (prices.length === 0) {
+  if (failed) {
     return (
       <div className="empty-state">
-        <div className="empty-state-icon" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2" y="5" width="20" height="14" rx="2" />
-            <path d="M2 10h20" />
-          </svg>
-        </div>
-        <p className="empty-state-text">Прайс-лист пока не загружен.</p>
+        <p role="alert">Не удалось загрузить материалы и цены. Проверьте интернет.</p>
+        <button className="btn btn-primary" type="button" onClick={start}>Повторить</button>
       </div>
     );
   }
+  if (!prices || !materials || !kinds) return <Spinner />;
+  const list = { initData, prices, onPriceSaved: priceSaved };
   return (
     <div className="page-stack">
       <div className="section-heading">
         <h2 className="section-title">Материалы и цены</h2>
         <p className="section-subtitle">Нажмите на сумму, чтобы изменить её. Всё, что вы сохраните здесь, сразу идёт в расчёт и в ответы бота.</p>
       </div>
-      <PolicyField initData={initData} field="usd_kgs"/>
+      <PolicyField initData={initData} field="usd_kgs" onSaved={setRate} />
       {(["glass", "frame"] as const).map((kind) => (
-        <MaterialCards key={kind} kind={kind} initData={initData} materials={materials} prices={prices}
-          onChanged={load} onPriceSaved={priceSaved} />
+        <MaterialCards key={kind} kind={kind} materials={materials} {...list} reload={load} />
       ))}
-      <PriceTable initData={initData} prices={prices} onPriceSaved={priceSaved}
-        showers={<Showers initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} onRefused={loadPrices} />} />
-      <Services initData={initData} prices={prices} onPriceSaved={priceSaved} onAdded={priceAdded} />
-      <PricePreview initData={initData} materials={materials} prices={prices} />
+      <PriceTable kinds={kinds} {...list} reload={loadPrices} />
+      <Services {...list} reload={loadPrices} />
+      <PricePreview initData={initData} kinds={kinds} materials={materials} prices={prices} rate={rate} />
       <details
         className="table-card price-history"
         onToggle={(e) => {

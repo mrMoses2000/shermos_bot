@@ -136,7 +136,15 @@ async def test_price_material_and_dashboard_queries():
     assert await postgres.get_prices(pool) == pool.fetch_result
     assert (await postgres.update_price(pool, "base", amount=200))["total_orders"] == 1
     assert await postgres.get_materials(pool) == pool.fetch_result
-    assert (await postgres.update_material(pool, "glass_1", name="Glass"))["total_orders"] == 1
+    pool.fetchrow_result = {"id": "glass_1", "kind": "glass", "name": "Old", "metadata": {}, "color": [],
+                            "canonical_key": postgres.canonicalize_material_key("glass", "Old")}
+    await postgres.update_material(pool, "glass_1", name="Glass", actor_phone="+996")
+    update, history, *_ = [call for call in pool.calls if "materials SET" in call[1] or "material_history" in call[1]]
+    assert update[2][:2] == ("glass_1", "Glass") and history[2][1:3] == ("edited", "+996") and history[2][3] == {"name": {"old": "Old", "new": "Glass"}}
+    calls = len(pool.calls)
+    await postgres.update_material(pool, "glass_1", name="Old")
+    assert len(pool.calls) == calls + 1, "nothing has changed, nothing is written"
+    pool.fetchrow_result = {"total_orders": 1, "total_revenue": 20.0, "orders_today": 1}
     pool.fetch_result = [{"status": "new", "count": 3}]
     assert await postgres.count_orders_by_status(pool) == {"new": 3}
     assert (await postgres.get_dashboard_stats(pool))["pending_measurements"] == 2

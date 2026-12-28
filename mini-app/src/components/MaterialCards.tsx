@@ -1,143 +1,161 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ApiError, apiPatch, apiPost, type ApiAuth } from "../api/client";
-import { metadataOf, usePriceCells, type Material, type Price } from "./PriceCell";
-import { Section } from "./PriceTable";
-
-export function hexToRgbFloats(hex: string): [number, number, number] {
-  const n = parseInt(/^#?([0-9a-f]{6})$/i.exec(hex.trim())?.[1] ?? "cccccc", 16);
-  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff].map((v) => v / 255) as [number, number, number];
-}
-
-export function colorToHex(color?: number[] | null): string {
-  return "#" + (color && color.length >= 3 ? color : [0.8, 0.8, 0.8]).slice(0, 3)
-    .map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0")).join("");
-}
+import { apiPatch, apiPost } from "../api/client";
+import { colorToHex, hexOf, hexToColor, ralOf } from "../color";
+import { metadataOf, type Material, type PriceList } from "./PriceCell";
+import { changed, Section, usePriceRows } from "./PriceRows";
 
 const TEXT = {
   glass: {
     title: "Стекло",
-    hint: "Доплата прибавляется к цене изделия за каждый м². Цвет виден на картинке, которую получает клиент.",
+    hint: "Доплата прибавляется к цене изделия за каждый м². «В перегородках с профилем» считается и для раздвижных, и для распашных. Матовые полосы и рисунок на прозрачном стекле ищите ниже, в разделе «Матировка и рисунок».",
     add: "Добавить стекло",
     example: "Например, синее",
+    alpha: 0.3,
   },
   frame: {
     title: "Цвет профиля",
     hint: "Наценка в процентах к цене изделия. Цвет виден на картинке, которую получает клиент.",
     add: "Добавить цвет профиля",
     example: "Например, графит",
+    alpha: 1,
   },
+};
+
+const LOOKS: Record<Material["kind"], Record<string, string>> = {
+  glass: { clear: "Гладкое", fluted: "Рифлёное", matte: "Матовое" },
+  frame: { matte: "Матовый", gloss: "Глянцевый", metal: "Металл" },
 };
 
 const SCOPES: Record<string, string> = { framed: "В перегородках с профилем", frameless: "В душевых и цельном стекле" };
 
-export default function MaterialCards({ initData, kind, materials, prices, onChanged, onPriceSaved }: {
-  initData: ApiAuth;
-  kind: "glass" | "frame";
-  materials: Material[];
-  prices: Price[];
-  /** A material changed: load the list and its price rows again. */
-  onChanged: () => Promise<void>;
-  onPriceSaved: (price: Price) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState("");
-  const [done, setDone] = useState("");
-  const { cell, problem } = usePriceCells(initData, onPriceSaved);
+/** The picker and the code are one value. Until the owner chooses, there is no colour. */
+function ColorField({ hex }: { hex?: string }) {
+  const [code, setCode] = useState((hex && ralOf(hex)) ?? hex?.toUpperCase() ?? "");
+  const found = hexOf(code);
+  const ral = found && ralOf(found);
+  return (
+    <div className="form-group">
+      <span className="form-label">Код цвета</span>
+      <span className="color-field">
+        <input type="color" className={found ? undefined : "is-empty"} value={found ?? "#808080"} aria-label="Выбрать цвет"
+          onChange={(e) => setCode(e.target.value.toUpperCase())} />
+        <input className="form-input" name="code" aria-label="Код цвета" value={code} placeholder="RAL 7016 или #373F43" autoComplete="off" spellCheck={false}
+          onChange={(e) => setCode(e.target.value)} />
+      </span>
+      {ral && <span className="form-hint">{ral}, {found.toUpperCase()}</span>}
+    </div>
+  );
+}
+
+function LookField({ kind, look }: { kind: Material["kind"]; look?: string }) {
+  return (
+    <label className="form-group">
+      <span className="form-label">Поверхность</span>
+      <select className="form-select" name="look" defaultValue={look}>
+        {Object.entries(LOOKS[kind]).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function typed(fields: FormData) {
+  const code = String(fields.get("code")).trim();
+  const hex = hexOf(code);
+  if (!hex) {
+    throw new Error(code ? `Кода «${code}» нет. Введите номер RAL, например 7016, или шесть знаков, например #373F43.`
+      : "Выберите цвет или введите его код, например RAL 7016.");
+  }
+  return { name: String(fields.get("name")).trim(), look: String(fields.get("look")), hex };
+}
+
+export default function MaterialCards({ kind, materials, ...list }: PriceList & { kind: Material["kind"]; materials: Material[] }) {
+  const { busy, run, answerAt, cell } = usePriceRows(list);
+  const [added, setAdded] = useState(0);
   const text = TEXT[kind];
 
-  async function run(work: () => Promise<string>) {
-    if (busy) return;
-    setBusy(true);
-    setIssue("");
-    setDone("");
-    try {
-      const message = await work();
-      await onChanged();
-      setDone(message);
-    } catch (error) {
-      setIssue(error instanceof ApiError && /[а-яё]/i.test(error.detail) ? error.detail : "Не удалось сохранить. Повторите попытку.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  /** The change is already saved when the lists are read again: if they do not come, it is still no failed save. */
+  const save = (at: string, work: () => Promise<string>) => void run(at, async () => {
+    const message = await work();
+    return list.reload().then(() => message, () => `${message} Список на экране пока старый, обновите страницу.`);
+  });
 
-  const change = (event: FormEvent<HTMLFormElement>, m: Material) => {
+  const change = (event: FormEvent<HTMLFormElement>, m: Material, before: ReturnType<typeof typed>) => {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const name = String(fields.get("name")).trim();
-    void run(async () => {
-      await apiPatch(`/api/pricing/materials/${m.id}`, initData, {
-        ...(name && name !== m.name ? { name } : {}),
-        color: [...hexToRgbFloats(String(fields.get("color"))), m.color?.[3] ?? (kind === "glass" ? 0.3 : 1)],
+    const form = new FormData(event.currentTarget);
+    save(m.id, async () => {
+      const { hex, ...fields } = changed(before, typed(form));
+      if (!hex && Object.keys(fields).length === 0) return "Ничего не изменилось.";
+      await apiPatch(`/api/pricing/materials/${m.id}`, list.initData, {
+        ...fields, ...(hex && { color: hexToColor(hex, m.color?.[3] ?? text.alpha) }),
       });
-      return `«${name || m.name}» сохранено. Новые картинки будут уже с этим цветом.`;
+      return hex || fields.look ? "Сохранено. Новые картинки будут уже такими." : "Сохранено.";
     });
   };
 
   const add = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
+    const fields = new FormData(event.currentTarget);
     const amount = (key: string) => {
       const value = String(fields.get(key) ?? "").trim().replace(",", ".");
       return value === "" ? null : Number(value);
     };
-    void run(async () => {
-      const created = await apiPost<Material & { _restored?: boolean }>("/api/pricing/materials", initData, {
-        kind,
-        name: String(fields.get("name")).trim(),
-        color: [...hexToRgbFloats(String(fields.get("color"))), kind === "glass" ? 0.3 : 1],
-        ...(kind === "glass"
-          ? { roughness: 0.05, framed: amount("framed"), frameless: amount("frameless") }
-          : { percent: amount("percent") ?? 0 }),
+    save("new", async () => {
+      const { hex, ...about } = typed(fields);
+      const made = await apiPost<Material & { _restored?: boolean }>("/api/pricing/materials", list.initData, {
+        kind, ...about, color: hexToColor(hex, text.alpha),
+        ...(kind === "glass" ? { framed: amount("framed"), frameless: amount("frameless") } : { percent: amount("percent") }),
       });
-      form.reset();
-      return created._restored
-        ? `«${created.name}» уже было в списке. Вернул в продажу с прежними ценами.`
-        : `«${created.name}» добавлено. Бот уже предлагает его клиентам и считает с этой ценой.`;
+      setAdded((n) => n + 1);
+      return made._restored ? `«${made.name}» снова в продаже. Если цену вы не ввели, осталась прежняя: проверьте её в карточке.`
+        : `«${made.name}» в продаже. Бот уже предлагает его клиентам.`;
     });
   };
 
   const pricesOf = (m: Material): ReactNode => {
-    const own = prices.filter((p) => metadataOf(p).material === m.id)
+    const own = list.prices.filter((p) => metadataOf(p).material === m.id)
       .sort((a, b) => String(metadataOf(a).scope).localeCompare(String(metadataOf(b).scope)));
     if (!own.length) return <p className="material-price"><span>Входит в цену изделия</span></p>;
     return own.map((p) => (
-      <p className="material-price" key={p.id}>
+      <div className="material-price" key={p.id}>
         <span>{SCOPES[String(metadataOf(p).scope)] ?? "Наценка"}</span>
-        <span className="mono">{cell(p)}</span>
-      </p>
+        {cell(p)}
+      </div>
     ));
   };
 
   return (
     <Section title={text.title} hint={text.hint}>
-      {(issue || problem) && <div className="error-banner" role="alert">{issue || problem}</div>}
-      {done && <p className="info-banner" role="status">{done}</p>}
       <div className="material-list">
         {materials.filter((m) => m.kind === kind).map((m) => {
           const off = m.is_active === false;
+          const before = { name: m.name, look: m.look, hex: colorToHex(m.color) };
           return (
             <article className={off ? "material-tile is-off" : "material-tile"} key={m.id}>
-              <div className="material-look" style={{ backgroundColor: colorToHex(m.color) }} />
+              <div className={`material-look is-${m.look}`} style={{ backgroundColor: before.hex }} />
               <div className="material-info">
                 <h4>{m.name}</h4>
+                <p>{[LOOKS[kind][m.look], ralOf(before.hex)].filter(Boolean).join(", ")}</p>
                 <span className={off ? "badge badge-default" : "badge badge-success"}>{off ? "Нет в продаже" : "В наличии"}</span>
               </div>
               <div className="material-prices">{pricesOf(m)}</div>
               <details>
                 <summary>Изменить</summary>
-                <form className="material-form" onSubmit={(event) => change(event, m)}>
-                  <input className="form-input" name="name" defaultValue={m.name} maxLength={100} required aria-label={`Название · ${m.name}`} />
-                  <input type="color" name="color" defaultValue={colorToHex(m.color)} aria-label={`Цвет · ${m.name}`} />
+                <form className="material-form" key={JSON.stringify(before)} onSubmit={(event) => change(event, m, before)}>
+                  <label className="form-group">
+                    <span className="form-label">Название</span>
+                    <input className="form-input" name="name" defaultValue={m.name} maxLength={100} required />
+                  </label>
+                  <ColorField hex={before.hex} />
+                  <LookField kind={kind} look={m.look} />
                   <button className="btn btn-primary btn-sm" disabled={busy}>Сохранить</button>
-                  <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => void run(async () => {
-                    await apiPost(`/api/pricing/materials/${m.id}/active`, initData, { is_active: off });
-                    return off ? `«${m.name}» снова в продаже.` : `«${m.name}» снято с продажи. Бот его больше не предлагает.`;
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => save(m.id, async () => {
+                    await apiPost(`/api/pricing/materials/${m.id}/active`, list.initData, { is_active: off });
+                    return off ? "Снова в продаже." : "Снято с продажи. Бот это больше не предлагает.";
                   })}>
                     {off ? "Вернуть в продажу" : "Снять с продажи"}
                   </button>
                 </form>
+                {answerAt(m.id)}
               </details>
             </article>
           );
@@ -145,24 +163,23 @@ export default function MaterialCards({ initData, kind, materials, prices, onCha
       </div>
       <details className="table-card pricing-add-card">
         <summary>{text.add}</summary>
-        <form className="form-grid" onSubmit={add}>
+        <form className="form-grid" key={added} onSubmit={add}>
           <label className="form-group">
             <span className="form-label">Название</span>
             <input className="form-input" name="name" maxLength={100} placeholder={text.example} required />
           </label>
-          <label className="form-group">
-            <span className="form-label">Цвет</span>
-            <input className="form-input" type="color" name="color" defaultValue="#8a949b" />
-          </label>
+          <ColorField />
+          <LookField kind={kind} />
           {(kind === "glass" ? Object.keys(SCOPES) : ["percent"]).map((key) => (
             <label className="form-group" key={key}>
               <span className="form-label">{SCOPES[key] ? `${SCOPES[key]}, $/м²` : "Наценка, %"}</span>
               <input className="form-input" type="number" name={key} min="0" max={key === "percent" ? 100 : undefined} step="0.01"
-                placeholder={key === "percent" ? "0" : "Пусто, если цену называет мастер"} />
+                placeholder={key === "percent" ? "0" : "Пусто: цену назовёт мастер"} />
             </label>
           ))}
           <button className="btn btn-primary" disabled={busy}>{busy ? "Сохранение…" : "Добавить"}</button>
         </form>
+        {answerAt("new")}
       </details>
     </Section>
   );

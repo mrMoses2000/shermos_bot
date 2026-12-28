@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PricingEditor, { type PriceHistoryItem } from "./PricingEditor";
 import type { Price } from "../components/PriceCell";
 import PriceTable from "../components/PriceTable";
+import { KINDS } from "./kinds.fixture";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -35,6 +36,7 @@ const samplePrices: Price[] = [
     amount: 120,
     currency: "USD",
     metadata: { partition_type: "sliding_2", glass_category: "standard" },
+    look: { group: "framed", opening: "sliding_2" },
   },
 ];
 
@@ -105,6 +107,7 @@ describe("PricingEditor price history", () => {
       if (url.includes("/api/pricing/history")) return Response.json({ items: sampleHistory });
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
+      if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
       return Response.json({ items: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -145,6 +148,7 @@ describe("PricingEditor price history", () => {
       if (url.includes("/api/pricing/history")) return Response.json({ items: [sampleHistory[0]] });
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
+      if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
       return Response.json({});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -183,6 +187,7 @@ describe("PricingEditor price history", () => {
       }
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
+      if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
       return Response.json({});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -228,6 +233,7 @@ describe("PricingEditor price history", () => {
         });
       }
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
+      if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
       return Response.json({});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -262,6 +268,7 @@ describe("PricingEditor price history", () => {
       }
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
+      if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
       return Response.json({});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -303,7 +310,9 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
       root.render(
         <PriceTable
           initData={auth}
+          kinds={KINDS}
           prices={samplePrices}
+          reload={vi.fn(async () => undefined)}
           onPriceSaved={onPriceSaved}
         />,
       );
@@ -345,7 +354,9 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
       root.render(
         <PriceTable
           initData={auth}
+          kinds={KINDS}
           prices={samplePrices}
+          reload={vi.fn(async () => undefined)}
           onPriceSaved={vi.fn()}
         />,
       );

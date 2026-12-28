@@ -6,12 +6,13 @@ The sums must agree with the leaf, so a misread figure shows up before anything 
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 Opens = Literal["fixed", "slide_left", "slide_right", "swing_left", "swing_right"]  # The hinges are on the named side.
-Pane = Literal["1", "2", "3", "4", "matte", "panel"]  # Catalogue glass, frosted glass or a solid insert.
+Code = Annotated[str, Field(min_length=1, max_length=60)]  # Of the price list, checked in materials.py: a saved one may be off sale now.
+SPECIAL = {"matte", "panel"}  # Frosted glass and a solid insert stand beside the glasses of the price list.
 KINDS = {"loft": "Лофт-перегородка", "shower": "Душевая в профиле", "screen": "Экран у ванны", "door": "Лофт-дверь", "fins": "Стеклянные рёбра",
          "front": "Стеклянный фасад шкафа"}
 
@@ -45,7 +46,7 @@ class Leaf(BaseModel):
     opens: Opens = "fixed"
     cols: list[int] = []
     rows: list[int] = []
-    panes: dict[str, Pane] = {}  # "row-column" from the top left corner, for panes that differ from the glass of the item.
+    panes: dict[str, Code] = {}  # "row-column" from the top left corner, for panes that differ from the glass of the item.
     handle: Literal["none", "pull", "plate", "bar", "knob", "towel"] = "none"
 
 
@@ -79,8 +80,8 @@ class Item(BaseModel):
     above: int | None = Field(None, ge=0, le=3000)  # From the top of the product to the ceiling.
     profile: int = Field(20, ge=5, le=150)  # Used only where the sheet gives no chain.
     profile_known: bool = True
-    glass: Pane = "1"
-    frame: Literal["1", "2", "3", "4", "5"] = "1"
+    glass: Code = "1"
+    frame: Code = "1"
     room: Literal["", "hall", "kitchen", "bedroom", "bathroom"] = ""  # Drawn as for every client: the interior of the project is not copied.
     view: Literal["open", "closed"] = "open"  # The picture shows how it opens, unless the master wants it closed.
     pattern: bool = False                   # Bars that are not an even grid: a surcharge of the price list.
@@ -135,24 +136,29 @@ class Item(BaseModel):
         return self.front.tiers[-1]
 
     @property
+    def leaves(self) -> list[Leaf]:
+        return [leaf for wall in self.walls for tier in wall.tiers for leaf in tier.leaves]
+
+    @property
     def opening(self) -> str:
         """The price group: fixed, swing, sliding_2 … sliding_6."""
-        kinds = [leaf.opens for wall in self.walls for tier in wall.tiers for leaf in tier.leaves]
+        kinds = [leaf.opens for leaf in self.leaves]
         if any(kind.startswith("slide") for kind in kinds):
             return "sliding_" + str(max(2, *(len(tier.leaves) for wall in self.walls for tier in wall.tiers
                                              if any(leaf.opens.startswith("slide") for leaf in tier.leaves))))
         return "swing" if any(kind.startswith("swing") for kind in kinds) else "fixed"
 
+    def cells(self) -> list[str]:
+        """The glass of every pane, leaf by leaf."""
+        return [leaf.panes.get(f"{row}-{column}", self.glass) for leaf in self.leaves
+                for row in range(1, len(leaf.rows) // 2 + 1) for column in range(1, len(leaf.cols) // 2 + 1)]
+
     def shares(self) -> dict[str, float]:
         """Which part of the glass is of which kind. Prices of special glass count only its own part."""
         out: dict[str, float] = {}
-        for wall in self.walls:
-            for tier in wall.tiers:
-                for leaf in tier.leaves:
-                    for row, high in enumerate(leaf.rows[1::2], 1):
-                        for column, wide in enumerate(leaf.cols[1::2], 1):
-                            kind = leaf.panes.get(f"{row}-{column}", self.glass)
-                            out[kind] = out.get(kind, 0) + high * wide
+        sizes = [high * wide for leaf in self.leaves for high in leaf.rows[1::2] for wide in leaf.cols[1::2]]
+        for kind, size in zip(self.cells(), sizes):
+            out[kind] = out.get(kind, 0) + size
         return {kind: size / sum(out.values()) for kind, size in out.items()}
 
     def size_text(self) -> str:

@@ -37,7 +37,7 @@ def shop(monkeypatch):
     for module in (actions_applier, live_catalog):
         monkeypatch.setattr(module, "pricing_cache", cache)
     monkeypatch.setattr(postgres, "get_prices", AsyncMock(side_effect=lambda pool: deepcopy(list(prices.values()))))
-    monkeypatch.setattr(postgres, "get_materials", AsyncMock(side_effect=lambda pool: deepcopy(list(materials.values()))))
+    monkeypatch.setattr(postgres, "get_materials", AsyncMock(side_effect=lambda pool, **_: deepcopy(list(materials.values()))))
     monkeypatch.setattr(postgres, "get_order", AsyncMock(return_value=ORDER))
     monkeypatch.setattr(postgres, "upsert_conversation_state", AsyncMock(
         side_effect=lambda pool, chat_id, mode, step, params: {"mode": mode, "step": step, "collected_params": params}
@@ -97,7 +97,7 @@ async def test_no_implicit_material_or_fallback_rate(shop):
     del prices["base_fixed_standard"]
     await cache.reload(None)
     assert not live_catalog.current_quote(ORDER)
-    with pytest.raises(ValueError, match="нет цены"):
+    with pytest.raises(ValueError, match="сейчас не делаем"):
         cache.require_quotable(PARAMS)
     with pytest.raises(ValueError, match="как открывается"):
         cache.require_quotable(dict(PARAMS, partition_type="unknown"))
@@ -155,19 +155,21 @@ async def test_render_rechecks_catalog(shop, monkeypatch, change):
         assert live_catalog.current_quote(dict(ORDER, price=price))
         materials["glass_1"]["name"] = "Другой оттенок"
         await cache.reload(None)
+        assert live_catalog.current_quote(dict(ORDER, price=price)), "a new name changes neither the sum nor the picture"
+        materials["glass_1"]["color"] = [0.2, 0.4, 0.9, 0.4]
+        await cache.reload(None)
         assert not live_catalog.current_quote(dict(ORDER, price=price))
+        assert live_catalog.current_quote(dict(ORDER, price=price, status="confirmed")), "the master has agreed on it"
 
 
-async def test_changes_during_llm_do_not_override_visit_updates(shop, monkeypatch):
+async def test_change_of_prices_during_the_answer_is_noticed(shop, monkeypatch):
     _, prices, _ = shop
     monkeypatch.setattr("src.engine.business.get_policy", AsyncMock(return_value={"usd_kgs": None}))
     prices["base_fixed_standard"]["amount"] = 180
     _, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
-    await live_catalog.check_catalog_reply(None, catalog, None)
+    assert await live_catalog.is_current(None, catalog)
     prices["base_fixed_standard"]["amount"] = 182
-    with pytest.raises(ValueError, match="обновились цены"):
-        await live_catalog.check_catalog_reply(None, catalog, {})
-    await live_catalog.check_catalog_reply(None, catalog, {"update_measurement": {"address": "X"}})
+    assert not await live_catalog.is_current(None, catalog)
 
 
 async def test_catalog_contains_only_applicable_tariffs(shop, monkeypatch):
@@ -185,7 +187,7 @@ async def test_catalog_contains_only_applicable_tariffs(shop, monkeypatch):
     with pytest.raises(ValueError, match="нет в наличии"):
         cache.require_available("1", "2")
     with pytest.raises(ValueError, match="нет цены"):
-        cache.require_quotable(dict(variant, glass_type="2"))
+        cache.require_quotable(dict(variant, glass_type="2", partition_type="sliding_2"))
     cache.require_quotable(dict(PARAMS, glass_type="2"))
     assert "Дверная ручка" not in cache.catalog_text()
 
@@ -201,8 +203,8 @@ async def test_as_issued_usd_and_kgs_agree_with_server(shop, monkeypatch):
     pool.fetchrow.return_value = {"usd_kgs": 88.25, "followup_hours": 24}
     state, catalog = await live_catalog.prepare_catalog(pool, 7, STATE)
     assert state == STATE
-    assert "88.25 KGS" in catalog and "68 055.00 KGS" in catalog
-    await live_catalog.check_catalog_reply(pool, catalog, None)
+    assert "88.25 KGS" in catalog and "68 055 сом (1 USD = 87,25 сом)" in catalog
+    assert await live_catalog.is_current(pool, catalog)
     monkeypatch.setattr(postgres, "get_order", AsyncMock(return_value=dict(ORDER, chat_id=8)))
     state, catalog = await live_catalog.prepare_catalog(pool, 7, STATE)
-    assert "68 055.00 KGS" not in catalog
+    assert "68 055 сом" not in catalog

@@ -116,6 +116,7 @@ def test_no_door_needs_the_words_of_the_client():
         assert settled(said, ours, first, {"partition_type": "fixed"}) and settled(said, ours) and not settled(said), said
     assert settled("no", "Do you need a door?", first, wish)
     assert settled("у нас с другой стороны открыто", ours, first, wish)
+    assert settled("просто стекло, прозрачное", ours, first, wish) and not settled("просто стекло, прозрачное", "Какое стекло?", first, wish)
     assert settled("да, посчитайте", "Тогда глухое стекло, без двери. Посчитать?", first, wish)
     assert settled("без двери", ours, first, {"no_door": True}), "the model forgot how it opens"
     for said in ("не знаю", "не понял вопроса", "пока не решили", "не важно", "нет, с дверью", "спасибо", "на твоё усмотрение", "решите сами", "да",

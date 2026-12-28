@@ -5,7 +5,9 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from src.config import settings
-from src.engine.business import MATTING, MATTING_STYLES, ceiling_gap, door_extras, door_place, price_label, product_name
+from src.engine.business import (
+    MATTING, ceiling_gap, door_extras, door_place, matting_name, price_label, price_lines, product_name, service_name,
+)
 from src.engine.order_stages import STAGES, progress
 from src.render.photo.layout import on_wall, product
 from src.utils.datetime_format import fmt_local
@@ -270,15 +272,19 @@ def _specs(params: dict, price: dict) -> str:
         if isinstance(item, dict) and item.get("name"):
             rows.append(("Стекло" if str(key).startswith("glass_") else metal, item["name"]))
     if params.get("matting") in MATTING:
-        rows.append(("Матировка", MATTING_STYLES.get(params.get("matting_style"), MATTING[params["matting"]])))
+        rows.append(("Матировка", matting_name(params)))
+    if params.get("complex_pattern"):
+        rows.append(("Перемычки", "Сложный рисунок"))
     if params.get("add_handle") and params.get("handle_style") and product(params)[1] == "framed":
         rows.append(("Ручка", " · ".join(str(params[k]) for k in ("handle_style", "handle_position") if params.get(k)) or "Да"))
     if isinstance(params.get("rows"), int) and isinstance(params.get("cols"), int):
         rows.append(("Секции", f"{params['rows']} × {params['cols']}"))
+    if services := [service_name(line) for line in (price.get("details") or {}).get("services") or []]:
+        rows.append(("Услуги", " · ".join(services)))
     if not rows:
         return ""
     note = ('<p class="warn" style="margin-top:8px">Стоимость включает рисунок. На визуализации рисунок не показан.</p>'
-            if params.get("matting") == "matting_logo" else "")
+            if params.get("matting") == "matting_logo" or params.get("complex_pattern") else "")
     body = "".join(f"<div><dt>{e(k)}</dt><dd>{e(v)}</dd></div>" for k, v in rows)
     return f'<section class="panel specs"><h2>Ваша перегородка</h2><dl>{body}</dl>{note}</section>'
 
@@ -288,23 +294,10 @@ def _amount(value) -> str:
 
 
 def _breakdown(price: dict) -> str:
-    details, currency = price.get("details") or {}, price.get("currency", "USD")
-    lines = []
-    try:
-        if details.get("area_sq_m") and details.get("base_rate_per_sqm") and details.get("base_price"):
-            lines.append((f"{_amount(details['area_sq_m'])} м² × {_amount(details['base_rate_per_sqm'])} {currency}",
-                          _amount(details["base_price"])))
-        for key, label, sign in (("glass_price", "Цвет и фактура стекла", ""), ("matting_price", "Матировка", ""), ("complex_pattern_price", "Сложный рисунок", ""),
-                                 ("frame_surcharge", "Цвет профиля", ""), ("handle_price", "Ручка", ""),
-                                 ("volume_discount", "Скидка за площадь", "−")):
-            if details.get(key):
-                lines.append((label, sign + _amount(details[key])))
-    except (TypeError, ValueError):
-        return ""
-    if not lines:
-        return ""
-    rows = "".join(f"<div><dt>{e(k)}</dt><dd>{e(v)} {e(currency)}</dd></div>" for k, v in lines)
-    return f"<details><summary>Из чего сложилась цена</summary><dl>{rows}</dl></details>"
+    lines = price_lines(price)
+    rows = "".join(f"<div><dt>{e(name[:1].upper() + name[1:])}</dt><dd>{'−' if amount < 0 else ''}{_amount(abs(amount))} $</dd></div>"
+                   for name, amount in lines)
+    return f"<details><summary>Из чего сложилась цена</summary><dl>{rows}</dl></details>" if lines else ""
 
 
 def _price(price: dict) -> str:

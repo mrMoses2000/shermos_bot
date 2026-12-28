@@ -23,7 +23,8 @@ from src.config import settings
 from src.engine import order_stages, photo_jobs, voice
 from src.chats import mode as chats_mode
 from src.projects import mode as project_mode
-from src.engine.business import price_label, product_name, quote_text
+from src.engine.business import price_label, price_lines, product_name, quote_text
+from src.engine.kinds import DRAWN
 from src.engine.plain_words import ask_missing, may_agree, may_mean_yes, wants_visit
 from src.db import postgres
 from src.db.redis_client import RedisClient
@@ -56,7 +57,7 @@ MANAGER_PROCESSING_QUEUE = "queue:processing:manager"
 # The answer is thought over again while the client keeps writing, but only during the first seconds.
 RETHINK_SECONDS = 60
 CLIENT_LOCK_TTL_SECONDS = (
-    max(360, 2 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LONGEST_LOOK
+    max(360, 3 * settings.llm_timeout_seconds + 240) + RETHINK_SECONDS + 2 * LONGEST_LOOK
     + 2 * HEAR_ATTEMPTS * HEAR_SECONDS)
 # So many clients get their answers side by side. The rest wait for their turn.
 CLIENT_LOOPS = 3
@@ -331,39 +332,7 @@ async def _send_render_result(
     lines.append("")
     lines.append(f"Тип: {name}")
     lines.append(f"Площадь: {details.get('area_sq_m', '—')} м²")
-    if not price.get("on_request"):
-        lines.append(f"Базовая ставка: {details.get('base_rate_per_sqm', '—')} $/м²")
-        lines.append(f"Базовая стоимость: {details.get('base_price', '—')} $")
-
-    if details.get("glass_price"):
-        lines.append(f"Цвет и фактура стекла: +{details['glass_price']} $")
-
-    matting_price = details.get("matting_price", 0)
-    if matting_price:
-        matting_names = {
-            "matting_solid": "Сплошная матировка",
-            "matting_stripes": "Матовые полосы",
-            "matting_logo": "Матовый рисунок",
-        }
-        mat_name = matting_names.get(details.get("matting", ""), "Матировка")
-        lines.append(f"{mat_name}: +{matting_price} $")
-
-    pattern_price = details.get("complex_pattern_price", 0)
-    if pattern_price:
-        lines.append(f"Сложный рисунок: +{pattern_price} $")
-
-    frame_surcharge = details.get("frame_surcharge", 0)
-    if frame_surcharge:
-        lines.append(f"Наценка за цвет рамки: +{frame_surcharge} $")
-
-    handle_price = details.get("handle_price", 0)
-    if handle_price:
-        lines.append(f"Дверная ручка: +{handle_price} $")
-
-    discount = details.get("volume_discount", 0)
-    if discount:
-        lines.append(f"Скидка за объём: -{discount} $")
-
+    lines += [f"{line[:1].upper()}{line[1:]}: {amount:+.2f} $" for line, amount in price_lines(price)]
     lines.append("")
     lines.append("<b>Цена: мастер назовёт её после замера</b>" if price.get("on_request")
                  else f"<b>Итого: {price_label(price)}</b>")
@@ -375,6 +344,8 @@ async def _send_render_result(
 
         link = order_link(order["request_id"])
         question = _quote_question(params or {})
+        if action_result.get("services_left_out"):
+            question = f"Одной из услуг, о которых вы просили, в прайсе нет, в сумму она не вошла: её обсудит мастер.\n\n{question}"
         version = len(order.get("versions") or [])
         picture_soon = bool(settings.waha_send_images and settings.photo_worker_token)
         try:
@@ -608,8 +579,7 @@ async def _handle_client_callback(job: Job, pg_pool, sender: WhatsAppSender) -> 
         order_id = parts[1]
         partition_type = parts[2] if len(parts) > 2 else "sliding_2"
         shape = parts[3] if len(parts) > 3 else ""
-        allowed_types = {"swing", "fixed", "sliding_2", "sliding_3", "sliding_4"}
-        pt = partition_type if partition_type in allowed_types else "sliding_2"
+        pt = partition_type if partition_type in DRAWN else "sliding_2"
         await _send_gallery_works(job, pg_pool, sender, order_id, pt, shape)
         return True
         
@@ -867,6 +837,10 @@ async def process_client_job(
             joined += added
             picture = await _read_example(late) or picture
             job.text += "\n" + late.text.strip()
+        if catalog is not None:
+            from src.llm.live_catalog import is_current
+            if not await is_current(pg_pool, catalog):  # The owner has changed the price list meanwhile.
+                state, catalog, parsed = await _think(job, pg_pool, client, picture, question["text"] if question else "")
         language = await _keep_language(pg_pool, client, parsed) if settings.waha_url else "ru"
         # The model writes in the language of the client. Texts that replace its answer are Russian.
         own_words = parsed.reply_text
@@ -881,7 +855,6 @@ async def process_client_job(
             state = await _save_consent(pg_pool, job.chat_id, state)
         if catalog is not None:
             from src.engine.visit_decisions import cancellation_help, request_address
-            from src.llm.live_catalog import check_catalog_reply
             actions = parsed.actions or {}
             if actions.get("cancel_order") and not gives_up_second((state or {}).get("collected_params") or {}, actions):
                 instructions = await cancellation_help(pg_pool, job.chat_id)
@@ -901,8 +874,6 @@ async def process_client_job(
                 if change.get("date") or change.get("time"):
                     parsed.reply_text += " Время перенесём следом, когда он согласует адрес."
                 parsed.actions = {}
-            else:
-                await check_catalog_reply(pg_pool, catalog, parsed.actions)
             if actions.get("tell_master") and not actions.get("schedule_measurement"):
                 from src.engine.visit_decisions import tell_master
                 if not await tell_master(pg_pool, job.chat_id, actions["tell_master"]):
@@ -1460,10 +1431,7 @@ async def process_manager_job(
             for order in orders:
                 created = order["created_at"].astimezone(ZoneInfo(settings.timezone)).strftime("%d.%m %H:%M")
                 price_obj = order.get("price") or {}
-                if isinstance(price_obj, dict) and price_obj.get("total_price"):
-                    price = price_label(price_obj)
-                else:
-                    price = "—"
+                price = price_label(price_obj) if price_obj else "—"
                 short_id = str(order["request_id"]).split("-")[0]
                 icon = status_icon.get(order["status"], "•")
                 lines.append(f"{icon} <b>{created}</b> · {order['chat_id']}")

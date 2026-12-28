@@ -101,6 +101,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "matting_style": "Вид полос",
         "shape": "Форма",
         "shape_side": "Боковая сторона",
+        "kind": "Изделие из каталога",
         "partition_type": "Тип перегородки",
         "no_door": "Клиент подтвердил, что двери не будет",
         "height": "Высота",
@@ -128,6 +129,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "handle_side": "Сторона ручки",
         "handle_wall": "Стена ручки",
         "handle_sections": "Секции ручки",
+        "services": "Услуги",
     }
     lines = ["<b>Параметры перегородки:</b>"]
     for key, label in labels.items():

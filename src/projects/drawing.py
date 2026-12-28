@@ -1,16 +1,20 @@
 """Our own front view of a partition with every size of the sheet. Draws on a ReportLab canvas, sizes in millimetres."""
 from __future__ import annotations
 
-from reportlab.lib.colors import HexColor
+from reportlab.lib.colors import Color, HexColor
 from reportlab.pdfbase import pdfmetrics
 
+from src.projects.materials import card
 from src.projects.spec import Item, Leaf
 
 INK, INK2, LINE = HexColor("#14181c"), HexColor("#525c66"), HexColor("#d5dbe0")
-GLASS = {"1": HexColor("#edf4f6"), "2": HexColor("#c3c8cc"), "3": HexColor("#d8c3a3"), "4": HexColor("#e6eeef"),
-         "matte": HexColor("#d3dcdc"), "panel": HexColor("#3f4347")}
-FRAME = {"1": HexColor("#23272b"), "2": HexColor("#f7f7f5"), "3": HexColor("#a9adb1"), "4": HexColor("#7d6140"), "5": HexColor("#c79a3c")}
 SMALL, NORMAL = 5.6, 7.4
+
+
+def paper(kind: str, code: str) -> Color:
+    """The colour of the price list as it looks on white paper: glass is pale, metal is almost as it is."""
+    depth = 0.43 if kind == "glass" and code != "panel" else 0.9
+    return Color(*(1 - depth * (1 - part) for part in card(kind, code)["color"][:3]))
 
 
 def _spread(places: list[float], step: float, low: float, high: float) -> list[float]:
@@ -89,7 +93,7 @@ def _leaf(c, item: Item, leaf: Leaf, x, top, height, scale):
     """One leaf, `top` is its upper edge."""
     c.setStrokeColor(INK)
     c.setLineWidth(0.35)
-    c.setFillColor(FRAME[item.frame])
+    c.setFillColor(paper("frame", item.frame))
     c.rect(x, top - height * scale, leaf.width * scale, height * scale, stroke=1, fill=1)
     y = top
     for row, down in enumerate(leaf.rows):
@@ -98,11 +102,11 @@ def _leaf(c, item: Item, leaf: Leaf, x, top, height, scale):
             for column, across in enumerate(leaf.cols):
                 if column % 2:
                     kind = leaf.panes.get(f"{row // 2 + 1}-{column // 2 + 1}", item.glass)
-                    c.setFillColor(GLASS[kind])
+                    c.setFillColor(paper("glass", kind))
                     box = (u, y - down * scale, across * scale, down * scale)
                     c.setLineWidth(0.25)
                     c.rect(*box, stroke=1, fill=1)
-                    if kind == "4":
+                    if card("glass", kind)["look"] == "fluted":
                         _hatch(c, *box, 1.6, HexColor("#9fb0b3"), False)
                     if kind == "panel":
                         _hatch(c, *box, 2.0, HexColor("#777d82"), True)

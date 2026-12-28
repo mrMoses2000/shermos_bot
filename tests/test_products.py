@@ -89,21 +89,21 @@ def test_matte_styles():
     assert matte_zones("none", None, 0, 2) == []
 
 
-@pytest.mark.parametrize("order,family", [
+@pytest.mark.parametrize("order,unpriced", [
     ({"shape": "Прямая", "partition_type": "sliding_2"}, "shower_sliding"),
     ({"shape": "Прямая", "partition_type": "fixed"}, "shower_fixed"),
     ({"place": "office", "shape": "Прямая", "partition_type": "swing"}, "glass_swing"),
     ({"place": "room", "shape": "Прямая", "partition_type": "swing", "rows": 1, "cols": 1}, "framed_swing"),
     ({"place": "room", "shape": "Прямая", "partition_type": "sliding_2", "rows": 1, "cols": 2}, None),
 ])
-def test_price_is_never_invented(order, family):
+def test_price_is_never_invented(order, unpriced):
     cache = PricingCache()
     order = details(**order)
-    assert cache.family(order) == family
+    assert cache.product_row(order)["id"] == (f"rate_{unpriced}" if unpriced else "base_sliding2_standard")
     cache.require_quotable(order)
     price = calculate_price(**{**price_args(order), "cache": cache})
-    assert bool(price.get("on_request")) == bool(family)
-    if family:
+    assert bool(price.get("on_request")) == bool(unpriced)
+    if unpriced:
         assert price["total_price"] is None
         assert price_label(price) == "мастер назовёт после замера"
         assert "None" not in cache.catalog_text()

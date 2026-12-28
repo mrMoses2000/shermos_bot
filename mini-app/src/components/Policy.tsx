@@ -3,7 +3,9 @@ import { apiGet, apiPatch, type ApiAuth } from "../api/client";
 
 type Policy = { usd_kgs: number | null; followup_hours: number };
 
-export default function PolicyField({ initData, field }: { initData: ApiAuth; field: keyof Policy }) {
+export default function PolicyField({ initData, field, onSaved }: {
+  initData: ApiAuth; field: keyof Policy; onSaved?: (value: number | null) => void;
+}) {
   const rate = field === "usd_kgs";
   const [draft, setDraft] = useState("");
   const [saved, setSaved] = useState<string>();
@@ -35,14 +37,15 @@ export default function PolicyField({ initData, field }: { initData: ApiAuth; fi
     try {
       const data = await apiPatch<Policy>("/api/pricing/policy", initData, { [field]: value });
       apply(data);
+      onSaved?.(data[field]);
       setMessage("Изменение сохранено.");
     } catch { setMessage("Не удалось сохранить. Проверьте значение и повторите."); }
     finally { setBusy(false); }
   }}>
     <div>
-      <label htmlFor={field}>{rate ? "Курс · KGS за 1 USD" : "Часы ожидания ответа"}</label>
+      <label htmlFor={field}>{rate ? "Сколько сом в одном долларе" : "Часы ожидания ответа"}</label>
       <p className="section-subtitle">{rate
-        ? "Цены вводите в USD. Курс действует для новых расчётов."
+        ? "Цены вводите в долларах. Курс действует для новых расчётов."
         : "После паузы у клиента появится пометка «Пора написать»: внизу «Обзора» и в «Заказы», вкладка «Без замера». Введите 0, чтобы отключить, или от 1 до 720 часов."}</p>
       {saved === "" && rate && <p className="section-subtitle">Курс пока не задан.</p>}
       {message && <p role="status">{message}</p>}

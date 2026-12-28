@@ -32,6 +32,10 @@ _locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDict
 def _render_params(params: RenderPartitionAction) -> dict[str, Any]:
     normalized = normalize_render_params(params.model_dump(exclude_none=True))
     pc = pricing_cache
+    normalized["looks"] = {f"{kind}_{normalized[field]}": pc.look(kind, normalized[field])
+                           for kind, field in (("glass", "glass_type"), ("frame", "frame_color"))}
+    for name in ("kind", "kind_name"):  # Price list only.
+        normalized.pop(name, None)
     normalized["frame_color_id"] = normalized["frame_color"]
     normalized["glass_type_id"] = normalized["glass_type"]
     normalized["frame_color"] = pc.get_frame_color(normalized["frame_color"])

@@ -200,6 +200,12 @@ export class ApiError extends Error {
   }
 }
 
+/** What the server says to the owner. A technical text or a lost connection gives `otherwise`. */
+export function reason(error: unknown, otherwise: string): string {
+  const text = error instanceof Error ? error.message : "";
+  return /[а-яё]/i.test(text) && !/^[[{]/.test(text) ? text : otherwise;
+}
+
 async function readErrorDetail(res: Response): Promise<string> {
   try {
     const text = await res.text();

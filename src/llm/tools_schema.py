@@ -13,7 +13,10 @@ def get_tools_schema() -> str:
    Вызывай только после явного согласия клиента и только когда все обязательные поля собраны.
    Базовые поля: place, shape, partition_type, height, width_a, glass_type, frame_color, matting.
    place: "room" | "office" | "bathroom". system: "framed" (в профиле) | "frameless" (цельное стекло без рамы).
-   partition_type: "fixed" | "sliding_2" | "sliding_3" | "sliding_4" | "swing".
+   partition_type: "fixed" | "sliding_2" | "sliding_3" | "sliding_4" | "sliding_5" | "sliding_6" | "swing".
+   glass_type и frame_color — коды из каталога, не названия.
+   kind — код изделия из каталога (kind=…), если клиент выбрал именно его. Остальные поля всё равно обязательны. Передумал — null.
+   complex_pattern — true, только если клиент просит перемычки не ровной сеткой, а рисунком. Только в профиле.
    По необходимости: on_bath (true — стоит на борту ванны), corner_entry (true — две двери сходятся в углу),
    matting_style ("fade" | "band" | "lines"), door_width и pane_width (ширина двери и каждой створки, метры),
    door_wall ("front" передняя | "side" | "left" | "right" боковые) и door_section (номер створки слева направо, если смотреть снаружи).

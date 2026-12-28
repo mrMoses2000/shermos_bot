@@ -10,7 +10,7 @@ from typing import Any
 from src.db import postgres
 from src.config import settings
 from src.engine import order_stages
-from src.engine.business import price_label
+from src.engine.business import describe, price_label, product_name
 from src.engine.visit_decisions import Settled, decide
 from src.utils.datetime_format import fmt_local
 
@@ -33,12 +33,13 @@ async def list_recent_orders(pg_pool, args: dict[str, Any]) -> str:
         price_obj = order.get("price") or {}
         price = (
             price_label(price_obj)
-            if isinstance(price_obj, dict) and price_obj.get("total_price")
+            if isinstance(price_obj, dict) and price_obj
             else "—"
         )
         short = str(order["request_id"]).split("-")[0]
         icon = _STATUS_ICON.get(order["status"], "•")
         lines.append(f"{icon} <b>{created}</b> · {order['chat_id']}")
+        lines.append(f"   {product_name(order.get('details_json') or {})}")
         lines.append(f"   Сумма: {price} · <code>{short}</code>")
         lines.append("")
     return "\n".join(lines).rstrip()
@@ -72,21 +73,19 @@ async def get_order_details(pg_pool, args: dict[str, Any]) -> str:
         listing = "\n".join(f"• <code>{o['request_id'].split('-')[0]}</code>" for o in matched)
         return f"Нашёл несколько заказов. Какой показать?\n{listing}"
     order = matched[0]
-    price = order.get("price") or {}
+    price = order.get("price") if isinstance(order.get("price"), dict) else {}
     price_str = (
         price_label(price)
-        if isinstance(price, dict) and price.get("total_price")
+        if isinstance(price, dict) and price
         else "—"
     )
-    details = order.get("details_json") or {}
-    shape = details.get("shape", "—")
-    height = details.get("height", "—")
+    what = describe({"details_json": order.get("details_json") or {}, "price": price})
     return (
         f"<b>Заказ <code>{str(order['request_id']).split('-')[0]}</code></b>\n\n"
         f"Этап: {order_stages.label(order['status'], order.get('visit_status'))}\n"
         f"Создан: {fmt_local(order['created_at'], '%d.%m.%Y %H:%M')}\n"
         f"Клиент: <code>{order['chat_id']}</code>\n"
-        f"Форма: {shape} · высота {height} м\n"
+        f"Что: {what}\n"
         f"Сумма: <b>{price_str}</b>"
     )
 

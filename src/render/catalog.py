@@ -6,6 +6,8 @@ import pyrender
 import trimesh
 from PIL import Image, ImageDraw, ImageFilter
 
+from src.render.photo.layout import look_of, matting_of
+
 
 # PyOpenGL 3.1.0 expects builtins.CArgObject. Python 3.12 moved that
 # type, so register the actual ctypes.byref type before glGenTextures.
@@ -63,13 +65,14 @@ def glass_texture(params, width, height, angle):
     rgba = np.array(params.get("glass_color", [0.85, 0.95, 1, 0.28]), dtype=np.float32)
     tone = 0.58 + 0.20 * v + 0.43 * light
     alpha = rgba[3] + 0.15 * light
-    if str(params.get("glass_type_id", params.get("glass_type"))) in ("4", "glass_4"):
+    code = str(params.get("glass_type_id", params.get("glass_type"))).removeprefix("glass_")
+    if look_of(params, "glass", code) == "fluted":
         # Approximate the highlights on vertical flutes. The pitch is illustrative.
         wave = np.sin(u * 2 * np.pi * min(440, width / 0.022))
         tone += 0.14 * wave
         alpha += 0.11 * wave
 
-    matting = params.get("matting")
+    matting, _ = matting_of({**params, "glass_type": code})
     if "frost_zones" in params:
         # Exact zones of the ordered product, as shares of the glass height.
         frost = np.zeros_like(tone, dtype=bool)

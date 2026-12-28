@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 
 from src.config import settings
-from src.projects.spec import Item
+from src.engine.pricing_cache import PricingCache
+from src.projects.materials import card
+from src.projects.spec import SPECIAL, Item
 
 ACTIVE_HOURS = 12  # After that the chat of the master is an ordinary one again. The project stays.
 DRAWING = 4  # Raise it when layout.py or scene.py draws the same partition differently. Then old pictures are drawn anew.
@@ -182,13 +184,27 @@ async def forget_rule(pool, rule_id: int) -> str | None:
 # Pictures
 
 def picture_job(item: Item) -> dict:
-    """Only geometry and colours go to the drawing computer: no names, places or marks of the project."""
-    return {"details": {"place": "bathroom" if item.kind in ("shower", "screen") else "room", "plan": item.plan()},
-            "materials": {}}
+    """Only geometry and materials go to the drawing computer: no names, places or marks of the project."""
+    glasses = {"1" if kind in SPECIAL else kind for kind in (item.glass, *item.cells())}  # Frosted glass is clear glass with a layer.
+    used = {f"glass_{code}": card("glass", code) for code in sorted(glasses)} | {f"frame_{item.frame}": card("frame", item.frame)}
+    return {"details": {"place": "bathroom" if item.kind in ("shower", "screen") else "room", "plan": item.plan(),
+                        "looks": {key: row["look"] for key, row in used.items()}},
+            "materials": used}
+
+
+def _seen(row: dict) -> list:
+    """What a picture shows of a material: not its name, and no colour that is finer than a colour picker."""
+    return [[round(part, 2) for part in row["color"][:3]], row["look"]]
+
+
+_FIRST = {key: _seen(row) for key, row in PricingCache().snapshot(PricingCache().materials).items()}
 
 
 def picture_key(job: dict) -> str:
-    return hashlib.sha256(json.dumps([DRAWING, job], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
+    """Materials of the first catalogue are left out: pictures from before 28.12.2026 were drawn with them and stay."""
+    own = {key: seen for key, row in job["materials"].items() if (seen := _seen(row)) != _FIRST.get(key)}
+    shape = {key: value for key, value in job["details"].items() if key != "looks"}
+    return hashlib.sha256(json.dumps([DRAWING, {"details": shape, "materials": own}], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
 
 
 async def order_picture(pool, item: Item) -> str:

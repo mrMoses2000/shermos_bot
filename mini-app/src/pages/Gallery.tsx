@@ -23,6 +23,8 @@ const PARTITION_TYPES: PartitionType[] = [
   "sliding_2",
   "sliding_3",
   "sliding_4",
+  "sliding_5",
+  "sliding_6",
   "swing",
   "fixed",
 ];
@@ -181,6 +183,8 @@ function PartitionGlyph({ type }: { type: PartitionType }) {
           <path d="M4 8h12" strokeOpacity="0.5" />
         </>
       )}
+      {type === "sliding_5" && <path d="M4.9 2v12M8.3 2v12M11.7 2v12M15.1 2v12" />}
+      {type === "sliding_6" && <path d="M4.3 2v12M7.2 2v12M10 2v12M12.8 2v12M15.7 2v12" />}
     </svg>
   );
 }

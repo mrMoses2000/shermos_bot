@@ -4,10 +4,15 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 
 from src.engine.pricing_cache import PricingCache
-from src.projects.spec import Item
+from src.projects.materials import card, off_sale
+from src.projects.spec import SPECIAL, Item
 
 OPENINGS = {"fixed": "Глухая", "swing": "Распашная", "sliding_2": "Раздвижная, 2 створки", "sliding_3": "Раздвижная, 3 створки",
             "sliding_4": "Раздвижная, 4 створки", "sliding_5": "Раздвижная, 5 створок", "sliding_6": "Раздвижная, 6 створок"}
+
+
+class OffSale(ValueError):
+    """The owner does not sell this material any more."""
 
 
 def money(value) -> Decimal:
@@ -30,16 +35,17 @@ def _part(name: str, rate, share: float) -> tuple[str, Decimal]:
 
 
 def price_item(item: Item, pc: PricingCache) -> dict:
-    """One position. Raises ValueError when the owner has not named a needed rate."""
+    """One position. Raises ValueError when the owner has not named a needed rate or does not sell the material. The text is for the master."""
+    if gone := off_sale(item, pc):
+        raise OffSale(gone)
     shares = item.shares()
-    extra = {kind: pc.glass_surcharge("1" if kind in ("matte", "panel") else kind, framed=True) for kind in shares}
+    extra = {kind: pc.glass_surcharge("1" if kind in SPECIAL else kind, framed=True) for kind in shares}
     percent = pc.frame_percent(item.frame)
     base = pc.project_rate(item.opening)
     if None in extra.values() or percent is None or not base:
-        raise ValueError(f"Нет ставки: {item.name}")
+        raise ValueError("в прайсе нет ставки")
     rates = [(opening_name(item), _exact(base))]
-    rates += [_part({"2": "Серое стекло", "3": "Бронзовое стекло", "4": "Рифлёное стекло"}.get(kind, "Стекло"), rate, shares[kind])
-              for kind, rate in extra.items() if rate]
+    rates += [_part(f"Стекло «{card('glass', kind, pc)['name']}»", rate, shares[kind]) for kind, rate in extra.items() if rate]
     if "matte" in shares:
         rates.append(_part("Сплошная матировка", pc.get_addon_price("matting_solid"), shares["matte"]))
     if item.pattern:

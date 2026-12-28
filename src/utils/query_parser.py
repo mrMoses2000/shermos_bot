@@ -90,6 +90,7 @@ PARTITION_TYPE_ALIASES = {
     "4 створки": "sliding_4",
     "sliding_4": "sliding_4",
     "sliding4": "sliding_4",
+    **{alias: f"sliding_{n}" for n in (5, 6) for alias in (f"раздвижная {n}", f"раздвижная {n} створок", f"{n} створок", f"sliding_{n}", f"sliding{n}")},
     "распашная": "swing",
     "распашной": "swing",
     "дверь на петлях": "swing",
@@ -105,6 +106,9 @@ MATTING_ALIASES = {
     "без": "none",
     "none": "none",
     "сплошная": "matting_solid",
+    "сплошное": "matting_solid",
+    "матовое": "matting_solid",
+    "матовая": "matting_solid",
     "сплошная матировка": "matting_solid",
     "matting_solid": "matting_solid",
     "полосы": "matting_stripes",
@@ -116,9 +120,10 @@ MATTING_ALIASES = {
     "matting_logo": "matting_logo",
 }
 
+# Words of clients for the first catalogue. A name that the owner has given comes before them, see PricingCache.resolve.
 GLASS_ALIASES = {
     "прозрачное": "1", "clear": "1",
-    "серое": "2", "графит": "2", "графитовое": "2", "тонированное": "2", "чёрное": "2", "черное": "2", "gray": "2",
+    "серое": "2", "графит": "2", "графитовое": "2", "тонированное": "2", "чёрное": "2", "черное": "2", "тёмное": "2", "темное": "2", "gray": "2",
     "бронза": "3", "бронзовое": "3", "коричневое": "3", "bronze": "3",
     "рифлёное": "4", "рифленое": "4", "fluted": "4",
 }
@@ -255,8 +260,16 @@ def _millimetres(value: Any) -> int | None:
     return size if size <= 2500 else None
 
 
+def split_matting(name: str | None) -> dict[str, str]:
+    """Order fields of a price key: every kind of stripes is `matting_stripes` with a style of its own."""
+    key = str(name or "none").strip().lower().removeprefix("addon_")
+    if key in ("matting_fade", "matting_band", "matting_lines"):
+        return {"matting": "matting_stripes", "matting_style": key.removeprefix("matting_")}
+    return {"matting": key}
+
+
 def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
-    normalized = dict(params)
+    normalized = {**params, **split_matting(params.get("matting"))}
     for key, aliases in (("place", PLACE_ALIASES), ("system", SYSTEM_ALIASES), ("matting_style", MATTING_STYLES)):
         _alias(normalized, key, aliases)
     normalized["shape"] = normalize_shape(normalized.get("shape"))

@@ -10,8 +10,17 @@ from itertools import groupby
 from math import atan2, ceil, cos, degrees, hypot, radians, sin
 
 GLASS, SEAL = 0.008, 0.012
-LEAVES = {"sliding_2": 2, "sliding_3": 3, "sliding_4": 4}
+LEAVES = {f"sliding_{n}": n for n in range(2, 7)}
 PENTAGON = "Пятиугольная"
+# How the surface looks. The owner chooses it for every glass and colour, see `look_of`.
+GLASS_LOOKS, FRAME_LOOKS = ("clear", "fluted", "matte"), ("matte", "gloss", "metal")
+_LOOKS = {"glass_4": "fluted", "frame_2": "gloss", "frame_3": "metal", "frame_4": "metal", "frame_5": "metal"}
+
+
+def look_of(details: dict, kind: str, code) -> str:
+    """Surface of a glass or a profile colour. Orders from before the choice have none and keep the look of the first catalogue."""
+    key = f"{kind}_{code}"
+    return (details.get("looks") or {}).get(key) or _LOOKS.get(key) or ("clear" if kind == "glass" else "matte")
 
 
 def product(details: dict) -> tuple[str, str]:
@@ -107,9 +116,9 @@ def pane_beside_door(details: dict) -> bool:
 
 
 def draws_from_layout(details: dict) -> bool:
-    """The older catalogue renderer knows framed walls and straight sliding leaves. The rest is drawn from here."""
+    """The older catalogue renderer knows framed walls and up to four straight sliding leaves. The rest is drawn from here."""
     kind, shape = details.get("partition_type") or "", details.get("shape")
-    return (product(details)[1] == "frameless" or kind == "swing" or on_wall(details)
+    return (product(details)[1] == "frameless" or kind == "swing" or on_wall(details) or LEAVES.get(kind, 0) > 4
             or (kind.startswith("sliding") and shape not in (None, "Прямая")))
 
 
@@ -146,6 +155,13 @@ class Wall:
             a, b = max(low, z0), min(high, z1)
             if b - a > 0.004:
                 self.box("matte", u0, u1, a, b, n - GLASS / 2 - 0.0006, 0.0008)
+
+
+def matting_of(details: dict) -> tuple[str | None, str | None]:
+    """Matting and its style as they are drawn. A glass that is matte itself is frosted all over, whatever was ordered besides."""
+    if look_of(details, "glass", details.get("glass_type") or "1") == "matte":
+        return "matting_solid", None
+    return details.get("matting"), details.get("matting_style")
 
 
 def matte_zones(matting: str | None, style: str | None, z0: float, z1: float) -> list[tuple[float, float]]:
@@ -223,13 +239,13 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets
         panes = [(0, middle + lap / 2, "fixed"), (middle - lap / 2, length, "door")]
         if door_left:
             panes = [(0, middle + lap / 2, "door"), (middle - lap / 2, length, "fixed")]
-    elif count == 3:
-        side = length * 0.31
-        panes = [(0, side, "fixed"), (side - lap, length - side + lap, "door"), (length - side, length, "fixed")]
     else:
-        side = length * 0.26
-        panes = [(0, side, "fixed"), (side - lap, length / 2 - 0.003, "door"),
-                 (length / 2 + 0.003, length - side + lap, "door"), (length - side, length, "fixed")]
+        # The door is in the middle, of an even number of leaves two doors meet there. The panes beside it stand still.
+        side, each = length * {3: 0.31, 4: 0.26, 5: 0.19, 6: 0.16}[count], (count - 1) // 2
+        edge = side * each
+        doors = [(edge - lap, length - edge + lap)] if count % 2 else [(edge - lap, length / 2 - 0.003), (length / 2 + 0.003, length - edge + lap)]
+        panes = [*((side * i + 0.003 * (i > 0), side * (i + 1), "fixed") for i in range(each)), *((*door, "door") for door in doors),
+                 *((length - side * (i + 1), length - side * i - 0.003 * (i > 0), "fixed") for i in reversed(range(each)))]
     # Behind the glass everything ends before the pane of the next wall. Outside there is nothing to run into.
     corners = [inside and not touching for touching in at_wall]
     low, high = (0.024 if meets else 0.008) * corners[0], length - (0.024 if meets else 0.008) * corners[1]
@@ -248,7 +264,7 @@ def _sliding(wall, z0, z1, zones, count, at_wall, handle, door_left=False, meets
             for u in (u0 + 0.10, u1 - 0.10):
                 wall.rod("metal", (u, way * -0.012, rail), (u, way * 0.030, rail), 0.013)
             continue
-        gripped_left = (count == 2 and door_left) or (count == 4 and u0 > length / 2 - 0.1)
+        gripped_left = (count == 2 and door_left) or (count > 2 and u0 > length / 2)
         edge = u1 if gripped_left else u0  # Here the door goes behind the fixed pane.
         # Two doors meet beside the glass corner: a little outside of it, or a little inside.
         if meets and door_left:
@@ -420,27 +436,28 @@ def _framed(wall, z1, zones, kind, rows, cols, handle, corner=None, sections=(),
     leaves = LEAVES[kind] if corner is None else 2
     overlap, head = 0.032, 0.075
     wall.box("metal", 0, length, z1 - head, z1, 0.020, 0.095)
-    width = (length + overlap * (leaves - 1)) / leaves
-    # Doors run on the outer track and always stand next to a leaf they can slide behind.
-    front = {2: (1,), 3: (1,), 4: (1, 2)}[leaves]
-    if corner == "start":
-        front = (0,)
-    if leaves == 4:
-        width = (length + overlap * 2) / 4
-    gripped = [number - 1 for number in sections if 1 <= number <= leaves] or front
+    # Doors run on the outer track, next to a leaf they can slide behind: the middle leaf, or the two middle ones, which meet.
+    front = (0,) if corner == "start" else (leaves // 2 - 1, leaves // 2) if leaves in (4, 6) else (leaves // 2,)
+    named = [number - 1 for number in sections if 1 <= number <= leaves]
+    if leaves > 4 and named:
+        front = tuple(named)  # There are fixed leaves enough to slide behind, so the named ones are the doors.
+    gripped = named or front
     # The door with the handle opens. Two doors that meet, in the middle or at a corner, open both.
-    moving = () if not opened else front if leaves == 4 or corner else gripped[:1]
+    meet = len(front) == 2 and front[1] - front[0] == 1
+    moving = () if not opened else front if meet or corner else gripped[:1]
+    laps = [overlap if (index in front) != (index + 1 in front) else 0.0 for index in range(leaves - 1)] + [0.0]
+    width = (length + overlap * sum(map(bool, laps))) / leaves
     start = 0.0
     for index in range(leaves):
         n = 0.040 if index in front else 0.0
         end = start + width
-        left, by = index == 0 or (leaves == 4 and index == 2) or position == "Лево", 0.0
+        left, by = index == 0 or (index in front and index - 1 in front) or position == "Лево", 0.0
         if index in moving:  # It goes over its neighbour, away from the handle. The strip with the handle stays free.
             by = (width - overlap - 0.045 * handle) * (1 if left and index < leaves - 1 else -1)
         _framed_leaf(wall, start + by, end + by, 0.006, z1 - head, rows, max(1, round(cols / leaves)), zones, n)
         if handle and index in gripped:
             _pull(wall, (start + 0.016 if left else end - 0.016) + by, 0.96, 1.18, n, 0.006, 0.040)
-        start = end - (0.0 if leaves == 4 and index == 1 else overlap)
+        start = end - laps[index]
 
 
 def _frameless_office(wall, z1, zones, kind, handle, at_wall, door=0, section=0, pane=0, angle=32, doors=1, full=True, centred=False):
@@ -550,17 +567,21 @@ _TUNED = {
               "3": ((0.65, 0.65, 0.62), (0.80, 0.81, 0.82)), "4": ((0.5, 0.32, 0.18), (0.34, 0.20, 0.105)),
               "5": ((0.95, 0.72, 0.25), (0.83, 0.58, 0.24))},
 }
-_POWER = {"glass": 1.28, "frame": 2.2}
+POWER = {"glass": 1.28, "frame": 2.2}
+
+
+def tuned(kind: str, code: str, color=None) -> float:
+    """How much of the look tuned by eye still holds: 1 for the colour of the first catalogue, 0 for quite another or a new one."""
+    first, _ = _TUNED[kind].get(str(code), (None, None))
+    return max(0.0, 1 - max(abs(float(c) - f) for c, f in zip(color or first, first)) / 0.25) if first else 0.0
 
 
 def shade(kind: str, code: str, color) -> tuple[float, float, float]:
-    """Colour of glass or metal in the room picture. A colour changed by the owner moves the tuned look by the same step."""
-    first, look = _TUNED[kind].get(str(code), (None, None))
-    color = tuple(float(c) for c in (color or first or (0.8, 0.8, 0.8))[:3])
-    if first is None:
-        first = look = (0.0, 0.0, 0.0)
-    power = _POWER[kind]
-    return tuple(round(min(0.98, max(0.005, base + c ** power - f ** power)), 4) for c, f, base in zip(color, first, look))
+    """Colour of glass or metal in the room picture. The tuned look fades out while the owner moves away from the first colour."""
+    first, look = _TUNED[kind].get(str(code), ((0.8, 0.8, 0.8),) * 2)
+    share, power = tuned(kind, code, color), POWER[kind]
+    return tuple(round(min(0.98, max(0.005, float(c) ** power + share * (base - f ** power))), 4)
+                 for c, f, base in zip(color or first, first, look))
 
 
 def _number(details, *keys, default=0.0):
@@ -573,8 +594,8 @@ def _number(details, *keys, default=0.0):
 CORRIDOR = 1.91  # Width of a passage with glass fins, in metres.
 
 
-def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, glass=""):
-    """A leaf by its size chains in millimetres: profile, glass, profile …, from the left and from the top."""
+def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, glass="", frosted=("matte",)):
+    """A leaf by its size chains in millimetres: profile, glass, profile …, from the left and from the top. ``frosted``: codes of matte glass."""
     depth, solid = 0.030, leaf.get("panes") or {}
     across, down = [], []
     for chain, start, step, out in ((leaf["cols"], u0, 1, across), (leaf["rows"], z1, -1, down)):
@@ -590,16 +611,16 @@ def _chain_leaf(wall, u0, u1, z0, z1, leaf, n=0.0, glass=""):
     if not solid and glass != "panel":
         ends = sorted(edge for piece in across for edge in piece)
         low, high = down[-1][0] + 0.004, down[0][1] - 0.004
-        wall.glass(ends[0] + 0.004, ends[-1] - 0.004, low, high, [(low, high)] if glass == "matte" else [], n)
+        wall.glass(ends[0] + 0.004, ends[-1] - 0.004, low, high, [(low, high)] if glass in frosted else [], n)
         return
     for row, (low, high) in enumerate(down[1::2], 1):
         for column, (left, right) in enumerate(across[1::2], 1):
-            kind = str(solid.get(f"{row}-{column}") or (glass if glass in ("matte", "panel") else ""))
+            kind = str(solid.get(f"{row}-{column}") or glass)
             if kind == "panel":
                 wall.box("panel", left, right, low, high, n, depth * 0.55)
                 continue
-            wall.box(f"glass:{kind}" if kind and kind != "matte" else "glass", left - 0.004, right + 0.004, low - 0.004, high + 0.004, n, GLASS)
-            if kind == "matte":
+            wall.box("glass" if kind in (glass, "matte") else f"glass:{kind}", left - 0.004, right + 0.004, low - 0.004, high + 0.004, n, GLASS)
+            if kind in frosted:
                 wall.box("matte", left, right, low, high, n - GLASS / 2 - 0.0006, 0.0008)
 
 
@@ -739,9 +760,11 @@ def _corner_cuts(plan: dict, side: str, index: int) -> tuple[float, float]:
     return cuts[0], cuts[1]
 
 
-def build_plan(plan: dict, place: str = "room") -> dict:
+def build_plan(plan: dict, place: str = "room", looks: dict | None = None) -> dict:
     """The same result as `build`, for a partition dimensioned on a sheet of a design project."""
     parts: list[dict] = []
+    satin = {key.removeprefix("glass_") for key, look in (looks or {}).items() if key.startswith("glass_") and look == "matte"}
+    glass = plan["glass"], satin | {"matte"}
     width = {wall["side"]: sum(leaf["width"] for leaf in wall["tiers"][-1]["leaves"]) / 1000 for wall in plan["walls"]}
     height = sum(tier["height"] for tier in plan["walls"][0]["tiers"]) / 1000
     a, base, above = width["front"], plan["base"] / 1000, plan["above"]
@@ -773,13 +796,13 @@ def build_plan(plan: dict, place: str = "room") -> dict:
                     way = 1 if opens == "swing_left" else -1
                     turned = wall.turned(u0 if way > 0 else u, -way * (doors.get(index, 0) if front else 22 if opened else 0))
                     near, far = sorted((way * 0.003, way * (u - u0 - 0.003)))
-                    _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, plan["glass"])
+                    _chain_leaf(turned, near, far, z0 + 0.006, z1 - 0.003, _fit(leaf, far - near, z1 - z0 - 0.009), 0, *glass)
                     _plan_grip(turned, leaf["handle"], way * (u - u0 - 0.024), z0, z1, way)
                 else:
                     # In a shower the sliding leaves run inside, behind the fixed ones.
                     by, n = slid.get(index, 0) / 1000, RAIL if index in outer else track * (-0.042 if place == "bathroom" else 0.042)
                     a0, a1 = _corner_cuts(plan, item["side"], index) if n < 0 else (0.0, 0.0)
-                    _chain_leaf(wall, u0 + by + a0, u + by - a1, z0, z1, _fit(leaf, u - u0 - a0 - a1, z1 - z0) if a0 or a1 else leaf, n, plan["glass"])
+                    _chain_leaf(wall, u0 + by + a0, u + by - a1, z0, z1, _fit(leaf, u - u0 - a0 - a1, z1 - z0) if a0 or a1 else leaf, n, *glass)
                     if leaf["handle"] != "none":
                         grip = (u - 0.02 - a1 if opens == "slide_left" else u0 + 0.02 + a0) + by
                         _plan_grip(wall, leaf["handle"], grip, z0, z1, 1 if opens == "slide_left" else -1, n)
@@ -827,7 +850,7 @@ def build(details: dict) -> dict:
     `view`: "closed" and "open" are the two pictures of one partition. Without it hinged doors stand half open, sliding ones are closed.
     """
     if details.get("plan"):
-        return build_plan(details["plan"], details.get("place") or "room")
+        return build_plan(details["plan"], details.get("place") or "room", details.get("looks"))
     place, system = product(details)
     shape, side = details.get("shape") or "Прямая", details.get("shape_side") or "right"
     kind = details.get("partition_type") or "fixed"
@@ -839,7 +862,7 @@ def build(details: dict) -> dict:
     # Podium and bath rim are the usual ones, the master measures the real base on site.
     base = 0.58 if on_bath else (0.12 if place == "bathroom" and shape != "Прямая" else 0.0)
     top = base + height
-    zones = matte_zones(details.get("matting"), details.get("matting_style"), base, top)
+    zones = matte_zones(*matting_of(details), base, top)
     handle = bool(details.get("add_handle", True))
     parts: list[dict] = []
     points = _path(shape, side, a, b, c, _number(details, "door_width"))
