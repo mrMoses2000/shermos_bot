@@ -20,6 +20,7 @@ from src.engine.pricing_engine import calculate_price
 from src.engine.render_requirements import merge_render_params, missing_render_params
 from src.engine import example, photo_jobs
 from src.engine.render_engine import render_partition
+from src.engine.visit_decisions import last_said
 from src.llm.live_catalog import current_quote, price_args
 from src.render.photo.layout import is_another_wall, product
 from src.models import (
@@ -78,7 +79,8 @@ def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: 
     """
     fresh = {key: value for key, value in patch.items()
              if key not in collected or str(value) != str(collected[key]) or key == "place"
-             or (key in _SIZES and _names_size(said, value))}
+             or (key in _SIZES and _names_size(said, value))
+             or (key in ("partition_type", "no_door") and says_no_door(said))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
@@ -157,29 +159,49 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
                 known.pop(key)
 
 
-_DOOR_WORDS = re.compile(r"двер|глух|проход|вход|стационар|неподвижн|просто стекл|эши[кг]|есі[кг]|\bdoor"
-                         r"|верн|прежн|как был|как раньше|кайтар|қайтар", re.I)
-_BARE_NO = re.compile(r"\b(нет|не|жок|жоқ|эмес|емес)\b", re.I)
+# The client's own words that there is no door, a wish to have an earlier variant back, and our question about a door.
+_NO_DOOR = re.compile(
+    r"без\s+(\w+\s+)?двер|глух|стационар|неподвижн|двер\w*\s+(\w+\s+)?не\s+(нуж|над|нада|треб|буд)|не\s+(нуж|над)\w*\s+двер"
+    r"|просто\s+стекл\w*\s*([,.!]|$)|эшиксиз|есіксіз|(эши[кг]|есі[кг])\w*\s+(\w+\s+)?(жок|жоқ|кере\w+\s+(жок|жоқ|эмес|емес))"
+    r"|without\s+(a\s+)?door|no\s+door", re.I)
+_BACK = re.compile(r"\bверни\w*|\bвернуть\b|\bверн[её]м\w*|\bпрежн|как\s+был|как\s+раньше|кайтар|қайтар", re.I)
+_DOOR_QUESTION = re.compile(r"(двер|глух|проходить внутрь|эши[кг]|есі[кг])[^.!?\n]*\?", re.I)
+_BARE_NO = re.compile(r"\b(нет|не|жок|жоқ|эмес|емес)\b(?!.*(ручк|тутк|угл|прям|образн|бурч))", re.I | re.S)
 
 
-def _speaks_of_door(said: str) -> bool:
-    """Also a bare «нет, не нужна», which answers our own question, and a wish to have an earlier variant back."""
-    said = re.sub(r"\[Картинка клиента.*\]", "", said, flags=re.S)
-    return bool(_DOOR_WORDS.search(said) or len(said.split()) <= 4 and _BARE_NO.search(said) and not re.search(r"ручк|тутк", said, re.I))
+def _without_picture(said: str) -> str:
+    """Our own words about a picture are no words of the client."""
+    return re.sub(r"\[Картинка клиента[^\]]*\]", "", said).strip()
 
 
-def _forget_no_door(collected: dict, patch: dict, action: dict, said: str) -> None:
-    """«Без двери» was said about one shape. A corner closes off a place that a straight screen leaves open, so the client is asked again.
+def says_no_door(said: str) -> bool:
+    """«Боковая глухая» is about one wall and not about the way in."""
+    return bool(_NO_DOOR.search(re.sub(r"бок\w*\s+(\w+\s+)?глух\w*|глух\w*\s+(\w+\s+)?бок\w*", "", _without_picture(said), flags=re.I)))
 
-    The model repeats the old word in its patch, so it goes from there too, unless the client speaks about the door right now.
+
+def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked: str, another: bool) -> bool:
+    """«Без двери» counts only with the client's own words behind it: said right now, or as the answer to our question.
+
+    The model repeats the old word, or decides by itself. An earlier word is about one shape of one partition: a corner closes off
+    a place that a straight screen leaves open. ``asked`` is our last message, ``another`` means that a new partition begins.
     """
     told = {**collected, **patch, **action}
     before, after = normalize_render_params(collected), normalize_render_params(told)
-    has_door = bool(told.get("partition_type")) and after["partition_type"] != "fixed"
-    turned = bool(collected.get("no_door") and collected.get("shape")) and before["shape"] != after["shape"]
-    if has_door or (turned and not _speaks_of_door(said)):
-        for known in (collected, patch, action):
-            known.pop("no_door", None)
+    kind = after["partition_type"] if told.get("partition_type") else None
+    claimed = bool(patch.get("no_door") or action.get("no_door"))
+    turned = another or bool(collected.get("shape")) and before["shape"] != after["shape"]
+    said = _without_picture(said)
+    answer = bool(_DOOR_QUESTION.search(asked))
+    word = says_no_door(said) or answer and len(said.split()) <= 4 and _BARE_NO.search(said) \
+        or claimed and (_BACK.search(said) or answer and not turned)
+    if (kind == "fixed" or kind is None and claimed) and (word or collected.get("no_door") and not turned):
+        for known in (patch, action):
+            if known:
+                known["no_door"] = True
+        return True
+    for known in (collected, patch, action):
+        known.pop("no_door", None)
+    return False
 
 
 async def apply_actions(
@@ -204,7 +226,8 @@ async def apply_actions(
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
     for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another"):
         patch_collected.pop(key, None)
-    if actions.actions.get("cancel_order"):
+    another = bool(actions.actions.get("cancel_order"))
+    if another:
         # A picture from this very message belongs to the new order.
         current_collected, patch_collected = _start_over(
             current_collected, patch_collected,
@@ -212,6 +235,7 @@ async def apply_actions(
     elif (_is_another_place(current_collected, patch_collected)
           or actions.actions.get("another_partition") is True
           and current_collected.get("_rendered_order_id") and not current_collected.get("_another")):
+        another = True
         current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
             *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_visit_consent", "_example"), said=said)
         # The mark stays until the next calculation, which must not touch the first order.
@@ -221,7 +245,10 @@ async def apply_actions(
         actions.actions["render_partition"] = design
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
-    _forget_no_door(current_collected, patch_collected, design, said)
+    if said and any(known.get("no_door") or known.get("partition_type") == "fixed"
+                    for known in (current_collected, patch_collected, design, pending_state_patch.get("collected_params") or {})):
+        if _settle_no_door(current_collected, patch_collected, design, said, await last_said(pg_pool, chat_id), another):
+            system_collected_patch["no_door"] = True
     kind, place = current_collected.get("object_type"), current_collected.get("place")
     if kind and place and patch_collected.get("place", place) != place and patch_collected.get("object_type", kind) == kind:
         for known in (current_collected, patch_collected):  # «Кухня» says nothing about the bathroom.
@@ -291,9 +318,7 @@ async def apply_actions(
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             missing = missing_render_params(normalized)
-            if normalized.get("no_door") and normalized["partition_type"] == "fixed" and "no_door" not in missing:
-                system_collected_patch["no_door"] = True  # The model may write the word only into the calculation.
-            elif "no_door" in missing and normalized.get("shape"):
+            if "no_door" in missing and normalized.get("shape"):
                 system_collected_patch["shape"] = normalized["shape"]  # Then the next answer is about this shape.
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select

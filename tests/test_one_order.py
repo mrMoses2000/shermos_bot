@@ -361,10 +361,29 @@ async def test_a_drawn_order_from_before_the_question_is_left_in_peace(shop):
 
 async def test_a_short_no_answers_the_question_about_the_door(shop):
     await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
-    corner = {**CORNER, "partition_type": "fixed", "no_door": True}
-    # The model asked by itself and has not saved the new shape. It also forgets the state now and then.
-    await shop.ask("нет, не нужна", render_partition={**DESIGN, **corner})
+    # The model asks by itself and does not save the new shape yet.
+    await shop.ask("а если углом, боковая 2 метра?", reply="Можно. Дверь там нужна?")
+    await shop.ask("нет, не нужна", render_partition={**DESIGN, **CORNER, "partition_type": "fixed", "no_door": True})
     assert (await shop.orders())[0]["details_json"]["shape"] == "Г-образная"
+
+
+async def test_a_second_partition_needs_its_own_word(shop):
+    await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
+    corner = {**DESIGN, **CORNER, "partition_type": "fixed", "no_door": True}
+    state = {"mode": "collecting", "step": "confirm", "collected_params": corner}
+    await shop.ask("нужна ещё одна, угловая, 3 на 2 метра", another_partition=True, render_partition=corner, state_patch=state)
+    assert len(await shop.orders()) == 1 and "проходить внутрь" in shop.sent[-1]
+    await shop.ask("тоже без двери", render_partition={**corner, "no_door": None})
+    assert len(await shop.orders()) == 2, "the client has said it, the model forgot to write it"
+
+
+async def test_the_word_about_a_second_partition_is_not_lost(shop):
+    await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
+    same = {**DESIGN, "partition_type": "fixed", "no_door": True}
+    await shop.ask("нужна ещё одна, тоже без двери", reply="Такую же?", another_partition=True,
+                   state_patch={"mode": "collecting", "step": "confirm", "collected_params": same})
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert known["partition_type"] == "fixed" and known["no_door"] is True
 
 
 async def test_the_same_question_is_not_repeated_when_the_model_saves_nothing(shop):
