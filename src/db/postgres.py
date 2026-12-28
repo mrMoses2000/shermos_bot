@@ -613,9 +613,15 @@ async def get_active_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
     return _row_to_dict(row, object_fields=("collected_params",))
 
 
+# The order this conversation is about: the one it names, or one drawn after the conversation was saved for the last time.
+# Without this rule, a client who gave up his last order would have an older one, never mentioned, changed or cancelled.
+_OF_THIS_CONVERSATION = """(s.chat_id IS NULL OR d.updated_at > s.updated_at OR d.rendered_order_id = COALESCE(
+    s.collected_params->>'_rendered_order_id', s.collected_params->>'_outdated_order_id'))"""
+
+
 async def get_rendered_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
     row = await pool.fetchrow(
-        """
+        f"""
         SELECT
             d.*,
             o.status AS order_status,
@@ -624,7 +630,9 @@ async def get_rendered_order_draft(pool, chat_id: int) -> dict[str, Any] | None:
             o.price
         FROM order_drafts d
         JOIN orders o ON o.request_id = d.rendered_order_id
+        LEFT JOIN conversation_state s ON s.chat_id = d.chat_id
         WHERE d.chat_id=$1
+          AND {_OF_THIS_CONVERSATION}
           AND d.status='rendered'
           AND d.rendered_order_id IS NOT NULL
           AND o.status NOT IN ('cancelled', 'completed')
@@ -684,41 +692,37 @@ async def upsert_order_draft(
 
 
 async def abandon_current_order_draft(pool, chat_id: int, cancel_order: bool = True) -> dict[str, Any] | None:
-    row = await pool.fetchrow(
-        """
-        SELECT request_id, rendered_order_id
-        FROM order_drafts
-        WHERE chat_id=$1
-          AND status IN ('collecting', 'confirming', 'rendering', 'rendered')
-        ORDER BY updated_at DESC
-        LIMIT 1
+    """The client gives up what he is talking about now. While he describes one more partition, the drawn one stays."""
+    rows = await pool.fetch(
+        f"""
+        UPDATE order_drafts u
+        SET status='abandoned',
+            updated_at=now()
+        FROM order_drafts d
+        LEFT JOIN conversation_state s ON s.chat_id = d.chat_id
+        WHERE u.request_id = d.request_id
+          AND d.chat_id=$1
+          AND (d.status IN ('collecting', 'confirming', 'rendering')
+               OR d.status='rendered' AND {_OF_THIS_CONVERSATION} AND s.collected_params->>'_another' IS NULL)
+        RETURNING d.request_id, d.rendered_order_id
         """,
         chat_id,
     )
-    if row is None:
+    if not rows:
         return None
-    draft = dict(row)
-    await pool.execute(
-        """
-        UPDATE order_drafts
-        SET status='abandoned',
-            updated_at=now()
-        WHERE request_id=$1
-        """,
-        draft["request_id"],
-    )
-    if cancel_order and draft.get("rendered_order_id"):
+    drawn = [row["rendered_order_id"] for row in rows if row["rendered_order_id"]]
+    if cancel_order and drawn:
         await pool.execute(
             """
             UPDATE orders
             SET status='cancelled',
                 updated_at=now()
-            WHERE request_id=$1
+            WHERE request_id = ANY($1::text[])
               AND status = 'new'
             """,
-            draft["rendered_order_id"],
+            drawn,
         )
-    return draft
+    return dict(rows[0])
 
 
 async def abandon_stale_order_drafts(

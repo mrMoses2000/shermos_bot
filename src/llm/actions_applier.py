@@ -57,7 +57,7 @@ def _is_another_place(collected: dict, patch: dict) -> bool:
 
     Before the calculation is ready, a new place only corrects the answer, so the sizes stay.
     """
-    if not collected.get("_rendered_order_id") or not patch.get("place"):
+    if not (collected.get("_rendered_order_id") or collected.get("_outdated_order_id")) or not patch.get("place"):
         return False
     # Orders made before the question about the room existed have no place. All of them were for rooms.
     return patch["place"] != (collected.get("place") or "room")
@@ -245,22 +245,25 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_visit_consent", "_example", "_another"):
+    for key in ("_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent", "_example", "_another"):
         patch_collected.pop(key, None)
     another, previous = bool(actions.actions.get("cancel_order")), current_collected
     if another:
-        # A picture from this very message belongs to the new order.
+        # A picture from this very message belongs to the new order. Only the second partition is given up while it is described.
+        first = (*_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent") if (
+            current_collected.get("_another")) else ()
         current_collected, patch_collected = _start_over(
             current_collected, patch_collected,
-            keep=("_example",) if (conversation_state or {}).get("new_example") else (), said=said)
+            keep=(*first, *(("_example",) if (conversation_state or {}).get("new_example") else ())), said=said)
     elif (_is_another_place(current_collected, patch_collected)
           or actions.actions.get("another_partition") is True
-          and current_collected.get("_rendered_order_id") and not current_collected.get("_another")):
+          and (current_collected.get("_rendered_order_id") or current_collected.get("_outdated_order_id"))
+          and not current_collected.get("_another")):
         another = True
         current_collected, patch_collected = _start_over(current_collected, patch_collected, keep=(
-            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_visit_consent", "_example"), said=said)
+            *_MEASUREMENT_FIELD_MAP, "_measurement_id", "_rendered_order_id", "_outdated_order_id", "_visit_consent", "_example"), said=said)
         # The mark stays until the next calculation, which must not touch the first order.
-        if current_collected.get("_rendered_order_id"):
+        if current_collected.get("_rendered_order_id") or current_collected.get("_outdated_order_id"):
             current_collected["_another"] = True
     if design := ensure_json_object(actions.actions.get("render_partition")):
         actions.actions["render_partition"] = design
@@ -508,7 +511,8 @@ async def apply_actions(
                     result.update({"render_paths": render_result["render_paths"], "price": price, "order": order})
                     render_created_order = True
                     system_collected_patch["_rendered_order_id"] = request_id
-                    current_collected.pop("_another", None)
+                    for known in ("_another", "_outdated_order_id"):
+                        current_collected.pop(known, None)
                     # In the form of the order, see _forget_end_of_another_wall.
                     for known in (current_collected, patch_collected):
                         known.pop("door_at", None)

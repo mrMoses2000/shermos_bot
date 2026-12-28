@@ -72,7 +72,8 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     assert "Рифлёное" not in prompt and "_textured" not in prompt
     assert "Белый глянцевый" not in prompt and "Медь" in prompt
     assert "Бишкек" in prompt and "88.1 KGS" in prompt
-    assert "расчёт устарел" in prompt and state["collected_params"] == PARAMS
+    assert "расчёт устарел" in prompt and state["collected_params"] == {
+        **PARAMS, "_outdated_order_id": "order"}
     assert ORDER["price"]["total_price"] == 780
 
 

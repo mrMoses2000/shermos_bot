@@ -418,6 +418,80 @@ async def test_the_same_question_is_not_repeated_when_the_model_saves_nothing(sh
     assert (await shop.orders())[0]["details_json"]["shape"] == "Г-образная"
 
 
+async def test_an_order_this_conversation_is_not_about_stays_as_it_is(shop):
+    await shop.ask("посчитайте", change={})
+    await shop.ask("нужна ещё одна, 2 метра", another_partition=True, change={"width_a": 2})
+    first = (await shop.orders())[0]
+    # The second one is given up. What comes next is new, the first one was not mentioned.
+    await shop.ask("эту отмените", cancel_order=True)
+    await shop.ask("хочу новую, 4 метра", change={"width_a": 4})
+    old, cancelled, new = await shop.orders()
+    assert dict(old) == dict(first), "a new partition has replaced an order that nobody spoke about"
+    assert cancelled["status"] == "cancelled" and new["details_json"]["width_a"] == 4
+    assert "Готово! Расчёт здесь" in shop.sent[-1]
+    # «Отмените» twice is still about one order.
+    await shop.ask("отмените", cancel_order=True)
+    await shop.ask("да, отмените", cancel_order=True)
+    assert [row["status"] for row in await shop.orders()] == ["new", "cancelled", "cancelled"]
+
+
+async def test_an_order_closed_by_the_owner_does_not_lead_to_an_older_one(shop):
+    await shop.ask("посчитайте", change={})
+    await shop.ask("нужна ещё одна, 2 метра", another_partition=True, change={"width_a": 2})
+    first, second = await shop.orders()
+    await postgres.update_order_status(shop.pool, second["request_id"], "cancelled")
+    await shop.ask("сделайте серое", change={"width_a": 2, "glass_type": "2"})
+    rows = await shop.orders()
+    assert dict(rows[0]) == dict(first) and len(rows) == 3 and rows[2]["details_json"]["glass_type"] == "2"
+
+
+async def test_an_outdated_calculation_is_renewed_in_the_same_order(shop):
+    await shop.ask("посчитайте", change={})
+    await shop.pool.execute("UPDATE orders SET price = jsonb_set(price, '{total_price}', '1')")
+    await shop.ask("а сколько сейчас?")
+    known = (await postgres.get_conversation_state(shop.pool, CHAT))["collected_params"]
+    assert "_rendered_order_id" not in known and known["_outdated_order_id"]
+    await shop.ask("да, посчитайте заново", change={})
+    [order] = await shop.orders()
+    assert len(order["versions"]) == 1 and "по той же ссылке" in shop.sent[-1]
+    # «Ещё одну» is another order, also when the first price is out of date.
+    await shop.pool.execute("UPDATE orders SET price = jsonb_set(price, '{total_price}', '1')")
+    await shop.ask("нужна ещё одна, 2 метра", another_partition=True, change={"width_a": 2})
+    rows = await shop.orders()
+    assert len(rows) == 2 and rows[0]["details_json"]["width_a"] == 3
+
+
+async def test_giving_up_an_outdated_order_cancels_it(shop):
+    await shop.ask("посчитайте", change={})
+    await shop.pool.execute("UPDATE orders SET price = jsonb_set(price, '{total_price}', '1')")
+    await shop.ask("а сколько сейчас?", state_patch={"mode": "collecting", "step": "confirm", "collected_params": {"width_a": 3}})
+    await shop.ask("тогда отмените", cancel_order=True)
+    assert [row["status"] for row in await shop.orders()] == ["cancelled"]
+
+
+async def test_giving_up_the_second_partition_keeps_the_first(shop):
+    await shop.ask("посчитайте", change={})
+    first = (await shop.orders())[0]
+    await shop.ask("нужна ещё одна", reply="Какая ширина?", another_partition=True,
+                   state_patch={"mode": "collecting", "step": "dims", "collected_params": {"object_type": "Спальня"}})
+    await shop.ask("а нет, вторую не надо, отмените", cancel_order=True)
+    assert [dict(row) for row in await shop.orders()] == [dict(first)]
+    # What follows is about the first one again.
+    await shop.ask("сделайте серое", change={"glass_type": "2"})
+    [order] = await shop.orders()
+    assert order["request_id"] == first["request_id"] and len(order["versions"]) == 1
+
+
+async def test_a_calculation_that_was_not_written_down_is_found_again(shop, monkeypatch):
+    save = postgres.upsert_conversation_state
+    monkeypatch.setattr(postgres, "upsert_conversation_state", AsyncMock(side_effect=ValueError("Не получилось. Повторим?")))
+    await shop.ask("посчитайте", change={})
+    monkeypatch.setattr(postgres, "upsert_conversation_state", save)
+    await shop.ask("посчитайте с серым", change={"glass_type": "2"})
+    [order] = await shop.orders()
+    assert order["details_json"]["glass_type"] == "2"
+
+
 async def test_the_list_of_orders_tells_which_picture_is_being_drawn(shop, tmp_path):
     await shop.ask("посчитайте", change={})
     order = (await shop.orders())[0]["request_id"]
