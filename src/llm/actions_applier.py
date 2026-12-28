@@ -157,7 +157,15 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
                 known.pop(key)
 
 
-_DOOR_WORDS = re.compile(r"двер|глух|проход|вход|эшик|есік|\bdoor", re.I)
+_DOOR_WORDS = re.compile(r"двер|глух|проход|вход|стационар|неподвижн|просто стекл|эши[кг]|есі[кг]|\bdoor"
+                         r"|верн|прежн|как был|как раньше|кайтар|қайтар", re.I)
+_BARE_NO = re.compile(r"\b(нет|не|жок|жоқ|эмес|емес)\b", re.I)
+
+
+def _speaks_of_door(said: str) -> bool:
+    """Also a bare «нет, не нужна», which answers our own question, and a wish to have an earlier variant back."""
+    said = re.sub(r"\[Картинка клиента.*\]", "", said, flags=re.S)
+    return bool(_DOOR_WORDS.search(said) or len(said.split()) <= 4 and _BARE_NO.search(said) and not re.search(r"ручк|тутк", said, re.I))
 
 
 def _forget_no_door(collected: dict, patch: dict, action: dict, said: str) -> None:
@@ -169,7 +177,7 @@ def _forget_no_door(collected: dict, patch: dict, action: dict, said: str) -> No
     before, after = normalize_render_params(collected), normalize_render_params(told)
     has_door = bool(told.get("partition_type")) and after["partition_type"] != "fixed"
     turned = bool(collected.get("no_door") and collected.get("shape")) and before["shape"] != after["shape"]
-    if has_door or (turned and not _DOOR_WORDS.search(re.sub(r"\[Картинка клиента.*\]", "", said))):
+    if has_door or (turned and not _speaks_of_door(said)):
         for known in (collected, patch, action):
             known.pop("no_door", None)
 
@@ -285,6 +293,8 @@ async def apply_actions(
             missing = missing_render_params(normalized)
             if normalized.get("no_door") and normalized["partition_type"] == "fixed" and "no_door" not in missing:
                 system_collected_patch["no_door"] = True  # The model may write the word only into the calculation.
+            elif "no_door" in missing and normalized.get("shape"):
+                system_collected_patch["shape"] = normalized["shape"]  # Then the next answer is about this shape.
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.
@@ -297,7 +307,7 @@ async def apply_actions(
 
             is_reusable = False
             changed_keys: list[str] = []
-            if existing_order and not missing:
+            if existing_order and missing in ([], ["no_door"]):  # A drawn order that stays as it is needs no question.
                 try:
                     params = RenderPartitionAction(**normalized)
                     normalized_current = normalize_render_params(params.model_dump(exclude_none=True))

@@ -10,6 +10,7 @@ from src.config import settings
 from src.db import postgres
 from src.engine.business import describe, price_label
 from src.models import RenderPartitionAction
+from src.render.photo.layout import product
 from src.utils.datetime_format import fmt_date
 
 # The end of the conversation goes to the model as a separate part, next to the new message.
@@ -84,6 +85,8 @@ def _earlier_variants(order: dict) -> list[str]:
         old = version["details"]
         codes = {key: old.get(key, field.default) for key, field in RenderPartitionAction.model_fields.items()
                  if old.get(key, field.default) != now.get(key, field.default)}
+        if old.get("partition_type") == "fixed" and product(old)[0] != "bathroom":
+            codes["no_door"] = True  # The client has already chosen it once.
         lines.append(f"   Вариант {number}: {describe({'details_json': old, 'price': version['price']})}. "
                      f"Цена: {price_label(version['price'])}. Потом поменяли: {version.get('change') or '—'}. "
                      f"Чтобы вернуть его, передай {json.dumps(codes, ensure_ascii=False)}")

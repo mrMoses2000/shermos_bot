@@ -57,3 +57,29 @@ def test_format_summary():
 def test_format_summary_ignores_bad_payload():
     assert format_summary('{"shape": "Прямая"}').endswith("Прямая")
     assert format_summary("not json") == "<b>Параметры перегородки:</b>"
+
+
+def test_every_missing_thing_has_its_own_question():
+    """A question without words used to come out as the one about glazing bars, again and again."""
+    from src.engine.plain_words import _ASK
+
+    asked = set()
+    for place in ("room", "office", "bathroom"):
+        for system in ("framed", "frameless"):
+            for shape in ("Прямая", "Г-образная", "П-образная", "Пятиугольная"):
+                for kind in ("fixed", "swing", "sliding_2"):
+                    asked |= set(get_missing_params({"place": place, "system": system, "shape": shape, "partition_type": kind, "add_handle": True}))
+    bars = {key for key in asked if key.startswith(("rows", "cols"))}
+    assert "ceiling_gap_mm" in asked and "no_door" in asked
+    assert asked - bars <= set(_ASK)
+
+
+def test_which_words_speak_about_a_door():
+    from src.llm.actions_applier import _speaks_of_door
+
+    for said in ("без двери", "просто стекло", "стационарную", "нет, не нужна", "не надо", "эшигинин кереги жок", "есігі керек емес",
+                 "верните первый вариант", "как раньше"):
+        assert _speaks_of_door(said), said
+    for said in ("а сделайте угловой, боковая 1,5 метра справа", "ручка не нужна", "давайте угловую", "[Картинка клиента. Видно: двери не видно] вот так",
+                 "угловую сделайте, и чтобы стекло было не темное"):
+        assert not _speaks_of_door(said), said

@@ -333,6 +333,49 @@ async def test_no_door_of_a_straight_screen_says_nothing_about_a_corner(shop):
     assert (await shop.orders())[0]["details_json"]["partition_type"] == "sliding_2" and "no_door" not in known
 
 
+async def test_a_variant_without_a_door_comes_back_without_a_question(shop):
+    screen = {"partition_type": "fixed", "add_handle": False, "handle_sections": None}
+    await shop.ask("глухую, без двери", change={**screen, "no_door": True})
+    await shop.ask("а если с раздвижной?", change={})
+    past = await dialogue.past(shop.pool, CHAT)
+    values = json.loads(re.search(r"передай ({.*})", past).group(1))
+    assert values["partition_type"] == "fixed" and values["no_door"] is True
+    await shop.ask("верните первый вариант", change={**screen, **values})
+    assert (await shop.orders())[0]["details_json"]["partition_type"] == "fixed" and "проходить" not in shop.sent[-1]
+    # Also to another shape: the variant itself is the word of the client.
+    await shop.ask("давайте угол с дверью", change={**CORNER, "partition_type": "sliding_2"})
+    await shop.ask("нет, верните как было", change={**screen, "no_door": True})
+    assert (await shop.orders())[0]["details_json"]["shape"] == "Прямая" and "проходить" not in shop.sent[-1]
+
+
+async def test_a_drawn_order_from_before_the_question_is_left_in_peace(shop):
+    screen = {"partition_type": "fixed", "add_handle": False, "handle_sections": None}
+    await shop.ask("глухую, без двери", change={**screen, "no_door": True})
+    await shop.pool.execute("UPDATE conversation_state SET collected_params = collected_params - 'no_door' WHERE chat_id=$1", CHAT)
+    await shop.ask("спасибо", reply="Пожалуйста", change=screen)
+    assert shop.sent[-1] == "Пожалуйста"
+    # A change is a new calculation, and nobody knows whether the client wanted it without a door.
+    await shop.ask("сделайте серое", change={**screen, "glass_type": "2"})
+    assert "проходить внутрь" in shop.sent[-1]
+
+
+async def test_a_short_no_answers_the_question_about_the_door(shop):
+    await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
+    corner = {**CORNER, "partition_type": "fixed", "no_door": True}
+    # The model asked by itself and has not saved the new shape. It also forgets the state now and then.
+    await shop.ask("нет, не нужна", render_partition={**DESIGN, **corner})
+    assert (await shop.orders())[0]["details_json"]["shape"] == "Г-образная"
+
+
+async def test_the_same_question_is_not_repeated_when_the_model_saves_nothing(shop):
+    await shop.ask("глухую, без двери", change={"partition_type": "fixed", "no_door": True})
+    corner = {**DESIGN, **CORNER, "partition_type": "fixed", "no_door": True}
+    await shop.ask("а сделайте угловую", render_partition=corner)
+    assert "проходить внутрь" in shop.sent[-1]
+    await shop.ask("у нас с другой стороны открыто", render_partition=corner)
+    assert (await shop.orders())[0]["details_json"]["shape"] == "Г-образная"
+
+
 async def test_the_list_of_orders_tells_which_picture_is_being_drawn(shop, tmp_path):
     await shop.ask("посчитайте", change={})
     order = (await shop.orders())[0]["request_id"]
