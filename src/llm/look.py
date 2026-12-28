@@ -264,8 +264,9 @@ def _bars_and_handle(seen: Seen) -> tuple[list[str], list[str]]:
             codes.append("add_handle=true")
             codes += [f"handle_sections=[{seen.handle_leaf}]"] if seen.handle_leaf else []
         # In the middle of a hinged door it says nothing about the side of the hinges.
-        if edge and (seen.opening != "swing" and seen.frame == "framed" or seen.opening == "swing" and seen.handle_edge != "center"
-                     and seen.place != "bathroom" and seen.door_leaves != 2):
+        if edge and seen.opening == "swing":
+            codes += [f"swing_handle={edge[1]}"] if seen.handle_edge != "center" and seen.place != "bathroom" and seen.door_leaves != 2 else []
+        elif edge and seen.frame == "framed":
             codes.append(f"handle_position={edge[1]}")
     elif seen.handle == "no" and seen.frame == "framed" and seen.opening != "swing" and not seen.drawing:  # Drawings leave the handle out.
         codes.append("add_handle=false")

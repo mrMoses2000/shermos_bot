@@ -106,7 +106,7 @@ def test_build_prompt_separates_geometry_from_measurement_params():
         [],
     )
     # Geometry parameters list must be explicit
-    assert "place, system, on_bath" in prompt and "handle_position, partition_type" in prompt
+    assert "place, system, on_bath" in prompt and "handle_position, swing_handle, partition_type" in prompt
     # Measurement params explicitly excluded from re-render
     assert "ЗАПРЕЩЕНО считать заново" in prompt
     assert "measurement_address" in prompt

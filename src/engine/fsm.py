@@ -43,7 +43,7 @@ def get_missing_params(collected_params: dict[str, Any], shape: str | None = Non
         and collected_params.get("place") and not _is_truthy(collected_params.get("no_door"))) else []
     # A hinged door always has a handle, the client chooses the side. For sliding leaves the question is whether they want one.
     handle = [] if collected_params.get("partition_type") == "swing" else ["add_handle"]
-    side = ["handle_position"] if collected_params.get("place") and one_hinged_leaf(collected_params) and not drawn else []
+    side = ["swing_handle"] if collected_params.get("place") and one_hinged_leaf(collected_params) and not drawn else []
     if not collected_params.get("place") or product(collected_params)[1] == "frameless":
         # Bars, sections and grips are questions for framed partitions only.
         required = ["place", "shape", "partition_type", *door, "height", *ceiling, "width_a", "glass_type", "frame_color", "matting", *side]
@@ -130,7 +130,7 @@ def format_summary(collected_params: dict[str, Any]) -> str:
         "frame_thickness": "Толщина рамы",
         "add_handle": "Ручка",
         "door_at": "Дверь душевой у угла или у стены",
-        "handle_position": "Ручка у края",
+        "swing_handle": "Ручка у края",
         "handle_side": "Сторона ручки",
         "handle_wall": "Стена ручки",
         "handle_sections": "Секции ручки",

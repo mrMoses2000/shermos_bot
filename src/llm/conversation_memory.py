@@ -56,7 +56,7 @@ _FACT_KEYS = (
     "frame_color",
     "matting",
     "add_handle",
-    "handle_position",
+    "swing_handle",
     "handle_wall",
     "handle_sections",
     "door_wall",

@@ -115,7 +115,8 @@ def handle_place(details: dict) -> str:
     """«ручка слева, петли справа». Empty where the client has no choice, and for a door that was drawn without a handle."""
     if not one_hinged_leaf(details) or details.get("add_handle") is False:
         return ""
-    return {"Лево": "ручка слева, петли справа", "Право": "ручка справа, петли слева"}.get(details.get("handle_position"), "")
+    # Until 29 December nobody was asked, and every hinged door was drawn with the handle on the right.
+    return ("ручка слева, петли справа" if details.get("swing_handle") == "Лево" else "ручка справа, петли слева") + " (вид снаружи)"
 
 
 def ceiling_gap(details: dict) -> str:
@@ -213,8 +214,8 @@ def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | No
     place = door_place({**door, **named})
     if named and place and place != door_place(details):
         found.append(f"дверь {place}")
-    if wanted.get("handle_position") and (side := handle_place(normalize_render_params(
-            {**door, "handle_position": wanted["handle_position"]}))) and side != handle_place(details):
+    if wanted.get("swing_handle") and (side := handle_place(normalize_render_params(
+            {**door, "swing_handle": wanted["swing_handle"]}))) and side != handle_place({**details, "add_handle": True}):
         found.append(side)
     doors = {key: wanted[key] for key in ("door_wall", "more_doors", "slide_on_wall") if wanted.get(key) is not None}
     if (extras := door_extras(normalize_render_params({**door, **doors}))) and extras != door_extras(details):
@@ -259,7 +260,7 @@ def difference(old: dict, old_price: dict, new: dict, new_price: dict) -> str:
     if _matting(old) != _matting(new):
         found.append(f"{_matting(old)} → {_matting(new)}")
     if (side := handle_place(new)) and (not same_kind or side != handle_place(old)):
-        found.append(f"добавили ручку ({side.removeprefix('ручка ')})" if same_kind and old.get("add_handle") is False else side)
+        found.append(f"добавили ручку: {side.removeprefix('ручка ')}" if same_kind and old.get("add_handle") is False else side)
     elif bool(old.get("add_handle")) != bool(new.get("add_handle")) and (same_kind or old.get("partition_type") != "swing"):
         # The handle of a hinged door goes away together with the door.
         found.append("добавили ручку" if new.get("add_handle") else "убрали ручку")

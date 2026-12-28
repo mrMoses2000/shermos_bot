@@ -291,10 +291,9 @@ def normalize_render_params(params: dict[str, Any]) -> dict[str, Any]:
         normalized["door_full_height"] = False
     if normalized["partition_type"] == "swing":  # Such a door always has a handle. On which side, the client says.
         normalized["add_handle"] = True
-        if not one_hinged_leaf(normalized):
-            normalized["handle_position"] = "Право"
-        elif params.get("handle_position") in (None, "") or normalized["handle_position"] not in ("Лево", "Право"):
-            normalized.pop("handle_position")
+    edge = normalize_handle_position(str(normalized.pop("swing_handle", None) or ""))
+    if params.get("swing_handle") and edge in ("Лево", "Право") and one_hinged_leaf(normalized):
+        normalized["swing_handle"] = edge
     gap = _millimetres(normalized.pop("ceiling_gap_mm", None))
     if gap is not None and product(normalized)[0] != "bathroom":
         normalized["ceiling_gap_mm"] = gap

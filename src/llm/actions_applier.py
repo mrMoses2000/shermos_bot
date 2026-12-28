@@ -37,7 +37,7 @@ from src.models import (
     counted,
 )
 from src.utils.json_tools import ensure_json_object
-from src.utils.query_parser import DOOR_AT, normalize_render_params
+from src.utils.query_parser import DOOR_AT, normalize_handle_position, normalize_render_params
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -103,7 +103,7 @@ def _start_over(collected: dict, patch: dict, keep: tuple[str, ...] = (), said: 
              if key not in collected or str(value) != str(collected[key]) or key == "place"
              or (key in _SIZES and _names_size(said, value))
              or (key in ("partition_type", "no_door") and (says_no_door(said) or _SAME.search(said)))
-             or (key == "handle_position" and hinged_handle.tells_side(said))}
+             or (key == "swing_handle" and hinged_handle.tells_side(said))}
     return {key: value for key, value in collected.items() if key in keep}, fresh
 
 
@@ -164,8 +164,8 @@ def _order_from_rendered_draft(draft: dict | None) -> dict | None:
     }
 
 
-_OF_HINGED = ("door_section", "door_sections", "door_leaves", "door_width", "door_full_height", "more_doors", "handle_position")
-_OF_SLIDING = ("slide_on_wall",)  # The side of its handle: see `hinged_handle.settle`.
+_OF_HINGED = ("door_section", "door_sections", "door_leaves", "door_width", "door_full_height", "more_doors")
+_OF_SLIDING = ("slide_on_wall",)
 
 
 def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -> None:
@@ -179,8 +179,7 @@ def _forget_other_doors(collected: dict, patch: dict, action: dict, said: str) -
     for key in _OF_HINGED if before == "swing" else _OF_SLIDING:
         old = collected.pop(key, None)
         for known in (patch, action):
-            if old is not None and str(known.get(key)) == str(old) and not (
-                    hinged_handle.tells_side(said) if key == "handle_position" else _names_size(said, old)):
+            if old is not None and str(known.get(key)) == str(old) and not _names_size(said, old):
                 known.pop(key)
 
 
@@ -317,8 +316,8 @@ def _changes(order: dict, wanted: dict, said: str = "") -> list[str] | None:
     old, changed = order.get("details_json", {}), []
     if old.get("partition_type") == "swing":
         # The handle that every hinged door has got since is no wish of the client: after «спасибо» his order stays as it is.
-        old = {**old, "handle_position": hinged_handle.drawn_side(old) or "Право",
-               "add_handle": bool(old.get("add_handle")) or not hinged_handle.about_handle(said)}
+        old = {**old, "swing_handle": hinged_handle.drawn_side(old), "add_handle": bool(old.get("add_handle")) or not hinged_handle.about_handle(said)}
+        now = {**now, "handle_position": old.get("handle_position")}  # This one is about sliding leaves.
     for key, field in RenderPartitionAction.model_fields.items():
         # Fields added later are absent from older orders.
         new_value, old_value = (field.default if value is None else value for value in (now.get(key), old.get(key)))
@@ -367,7 +366,7 @@ async def apply_actions(
     pending_state_patch = ensure_json_object(actions.actions.get("state_patch"))
     current_collected = ensure_json_object((conversation_state or {}).get("collected_params", {}))
     patch_collected = ensure_json_object(pending_state_patch.get("collected_params"))
-    for key in ("_measurement_id", "_rendered_order_id", "_last_order_id", "_visit_consent", "_example", "_another"):
+    for key in ("_measurement_id", "_rendered_order_id", "_last_order_id", "_visit_consent", "_example", "_another", "_talk_from"):
         patch_collected.pop(key, None)
     live = bool(getattr(settings, "waha_url", ""))
     if design := ensure_json_object(actions.actions.get("render_partition")):
@@ -401,10 +400,12 @@ async def apply_actions(
         # The mark stays until the next calculation, which must not touch the first order.
         if current_collected.get("_rendered_order_id") or current_collected.get("_last_order_id"):
             current_collected["_another"] = True
+            if since := await hinged_handle.talk_from(pg_pool, chat_id):
+                current_collected["_talk_from"] = since
     if live and another:
         _same_kind_again(previous, said_before, patch_collected, design)
-        if _SAME.search(said) and (side := hinged_handle.side_of(previous)) and not patch_collected.get("handle_position"):
-            current_collected["handle_position"] = side  # «Ещё одна такая же». Another kind of door forgets it.
+        if hinged_handle.same_again(said) and (side := hinged_handle.side_of(previous)):
+            current_collected["swing_handle"] = side
     _forget_end_of_another_wall(current_collected, patch_collected, design)
     _forget_other_doors(current_collected, patch_collected, design, said)
     if said and any(known.get("no_door") or known.get("partition_type") == "fixed"
@@ -420,7 +421,8 @@ async def apply_actions(
         _forget_other_doors(current_collected, patch_collected, design, said)  # The kind may have brought another door.
     no_edge = False
     if said:
-        named = design.get("handle_position") or patch_collected.get("handle_position")
+        named = normalize_handle_position(str(design.get("swing_handle") or patch_collected.get("swing_handle") or "")) if (
+            design.get("swing_handle") or patch_collected.get("swing_handle")) else ""
         known = bool(named) and await hinged_handle.is_known(
             pg_pool, chat_id, current_collected, named, said, await last_said(pg_pool, chat_id))
         no_edge = hinged_handle.settle(current_collected, patch_collected, design, known, said)
@@ -502,12 +504,12 @@ async def apply_actions(
             existing_order = _order_from_rendered_draft(rendered_draft)
             normalized = merge_render_params(merged_collected, actions.actions["render_partition"])
             drawn = existing_order["details_json"] if existing_order and not current_collected.get("_another") else {}
-            asks_side = one_hinged_leaf(normalized) and not normalized.get("handle_position")
+            asks_side = one_hinged_leaf(normalized) and not normalized.get("swing_handle")
             if asks_side and not no_edge and (side := hinged_handle.drawn_side(drawn)):
-                normalized["handle_position"], asks_side = side, False  # It stays where it was drawn.
+                normalized["swing_handle"], asks_side = side, False  # It stays where it was drawn.
             missing = missing_render_params(normalized)
             if asks_side:  # Also in an order that had another door: then nobody has asked yet.
-                missing = [key for key in missing if key != "handle_position"] + ["handle_edge" if no_edge else "handle_position"]
+                missing = [key for key in missing if key != "swing_handle"] + ["handle_edge" if no_edge else "swing_handle"]
             if live:
                 # normalize_render_params sets defaults for legacy callers. Do not select
                 # a replacement silently when a material has disappeared.
@@ -673,15 +675,15 @@ async def apply_actions(
                     result.update({"render_paths": render_result["render_paths"], "price": price, "order": order})
                     render_created_order = True
                     system_collected_patch["_rendered_order_id"] = request_id
-                    for known in ("_another", "_last_order_id"):
+                    for known in ("_another", "_last_order_id", "_talk_from"):
                         current_collected.pop(known, None)
                     # In the form of the order, see _forget_end_of_another_wall.
                     for known in (current_collected, patch_collected):
                         known.pop("door_at", None)
                     if normalized.get("door_at"):
                         system_collected_patch["door_at"] = normalized["door_at"]
-                    if one_hinged_leaf(normalized):  # Also when the model has named it only for the drawing.
-                        system_collected_patch["handle_position"] = normalized.get("handle_position")
+                    if normalized.get("swing_handle"):  # Also when the model has named it only for the drawing.
+                        system_collected_patch["swing_handle"] = normalized["swing_handle"]
 
                     _new_order_text = (
                         f"<b>Клиент изменил заказ {request_id.split('-')[0]}.</b>\n"

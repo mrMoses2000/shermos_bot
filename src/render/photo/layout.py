@@ -895,7 +895,7 @@ def build(details: dict) -> dict:
     view, more, doors = details.get("view"), more_doors(details), door_leaves(details)
     angle = {"closed": {"angle": 0.0}, "open": {"angle": 90.0}}.get(view, {})
     # A hinged door is as high as the partition. Glass above it is drawn only for a client who asked for a low door.
-    right_hung = one_hinged_leaf(details) and details.get("handle_position") == "Лево"
+    right_hung = one_hinged_leaf(details) and details.get("swing_handle") == "Лево"
     look = {"doors": doors, "full": details.get("door_full_height") is not False, "hinge_right": right_hung}
     gap = details.get("ceiling_gap_mm")
     free_end = free_screen(details)

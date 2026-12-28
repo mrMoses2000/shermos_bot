@@ -51,9 +51,9 @@ HINGED = {
     "long bath screen": {**SHOWER, "partition_type": "swing", "on_bath": True, "height": 1.5, "width_a": 1.1},
     "three doors": {**OFFICE, **THREE, "more_doors": ["left", "right"]},
     "three framed doors": {**ROOM, **THREE, "more_doors": ["left", "right"]},
-    **{f"{base['place']}, handle on the left": {**base, "partition_type": "swing", "handle_position": "Лево"} for base in (ROOM, OFFICE)},
-    "door is the whole opening, handle on the left": {**ROOM, "partition_type": "swing", "width_a": 0.9, "handle_position": "Лево"},
-    "three framed doors, handles on the left": {**ROOM, **THREE, "more_doors": ["left", "right"], "handle_position": "Лево"},
+    **{f"{base['place']}, handle on the left": {**base, "partition_type": "swing", "swing_handle": "Лево"} for base in (ROOM, OFFICE)},
+    "door is the whole opening, handle on the left": {**ROOM, "partition_type": "swing", "width_a": 0.9, "swing_handle": "Лево"},
+    "three framed doors, handles on the left": {**ROOM, **THREE, "more_doors": ["left", "right"], "swing_handle": "Лево"},
 }
 ALL = [*SLIDING.values(), *ENTRY.values(), *ON_WALL.values(), *HINGED.values()]
 
@@ -162,19 +162,19 @@ def test_handle_is_on_the_side_that_the_client_named(base, extra):
     """29 December, the owner: a hinged door always has a handle, and the client says where."""
     order = {**base, "partition_type": "swing", "add_handle": True, **extra}
     for side, sign in (("Право", 1), ("Лево", -1)):
-        closed, opened = both({**order, "handle_position": side})
+        closed, opened = both({**order, "swing_handle": side})
         moved = [(one, other) for one, other in zip(closed["parts"], opened["parts"]) if one != other]
         (pane,) = [one for one, _ in moved if one["m"] == "glass"]
         rods = [one["a"][0] for one, _ in moved if one["k"] == "rod"]
         assert rods and all(0.25 * pane["s"][0] < sign * (x - pane["c"][0]) for x in rods), "the handle is at the named edge"
         assert opened.get("hinge") == ("right" if side == "Лево" else None), "the viewer stands on the side of the free edge"
-        assert build({**order, "handle_position": side, "add_handle": False}) == build({**order, "handle_position": side})
-    assert build({**order, "handle_position": "Право"}) == build(order), "orders without the answer look as before"
+        assert build({**order, "swing_handle": side, "add_handle": False}) == build({**order, "swing_handle": side})
+    assert build({**order, "swing_handle": "Право"}) == build(order), "orders without the answer look as before"
 
 
 def test_handle_of_a_door_in_a_profile_stands_in_front_of_the_glass():
     """In front of the profile a black bar is not seen, and the closed door looks as if it had none."""
-    for extra in ({}, {"handle_position": "Лево"}, {"door_leaves": 2}, {"width_a": 0.9}):
+    for extra in ({}, {"swing_handle": "Лево"}, {"door_leaves": 2}, {"width_a": 0.9}):
         plan = build({**ROOM, "partition_type": "swing", "view": "closed", **extra})
         bars = [p for p in plan["parts"] if p["k"] == "rod" and p["a"][2] != p["b"][2]]
         uprights = [(p["c"][0] - p["s"][0] / 2, p["c"][0] + p["s"][0] / 2) for p in plan["parts"]

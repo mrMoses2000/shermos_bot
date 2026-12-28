@@ -793,7 +793,7 @@ async def mark_active_order_draft_rendered(pool, chat_id: int, order_request_id:
         INSERT INTO conversation_state (chat_id, collected_params)
         VALUES ($1, jsonb_build_object('_rendered_order_id', $2::text))
         ON CONFLICT (chat_id) DO UPDATE SET updated_at=now(),
-            collected_params = (conversation_state.collected_params - '_another' - '_last_order_id') || EXCLUDED.collected_params
+            collected_params = (conversation_state.collected_params - '_another' - '_last_order_id' - '_talk_from') || EXCLUDED.collected_params
         """,
         chat_id,
         order_request_id,

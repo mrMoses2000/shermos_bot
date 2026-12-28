@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1171,6 +1172,7 @@ async def _saved_state(monkeypatch, collected, actions, **state):
     monkeypatch.setattr(actions_applier.postgres, "upsert_conversation_state", upsert_state)
     monkeypatch.setattr(actions_applier.postgres, "upsert_order_draft", ignore)
     monkeypatch.setattr(actions_applier.postgres, "abandon_current_order_draft", ignore)
+    monkeypatch.setattr(actions_applier.hinged_handle, "talk_from", AsyncMock(return_value=None))
     await actions_applier.apply_actions(
         ActionsJson(reply_text="ok", actions=actions), 10, None,
         {"mode": "idle", "step": "rendering", "collected_params": dict(collected), **state},
