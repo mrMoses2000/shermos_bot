@@ -221,7 +221,7 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
     }}>
       {before ? <>{sums}{look}</> : <>{look}{sums}</>}
       <label className="form-group type-wide">
-        <span className="form-label">Заметка для бота, если нужна</span>
+        <span className="form-label">Заметка для себя, бот её не пересказывает</span>
         <input className="form-input" name="note" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Фурнитура, толщина стекла" />
       </label>
       {surcharges.length > 0 && (
