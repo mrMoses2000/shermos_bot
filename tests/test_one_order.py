@@ -26,8 +26,8 @@ async def shop(chat, monkeypatch, tmp_path):  # noqa: F811
     for key, value in {"photo_worker_token": "t" * 40, "waha_send_images": True, "jwt_secret": "s" * 40,
                        "mini_app_url": "https://x.kg", "renders_dir": str(tmp_path)}.items():
         monkeypatch.setattr(settings, key, value)
-    await postgres.seed_default_prices(chat.pool)
     await postgres.seed_default_materials(chat.pool)
+    await postgres.seed_default_prices(chat.pool)
     monkeypatch.setattr(actions_applier, "render_partition", AsyncMock(
         side_effect=lambda params, folder, _settings: {"render_paths": {"0deg": f"{tmp_path}/{folder}/0.png"}}))
 

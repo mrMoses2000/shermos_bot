@@ -14,6 +14,7 @@ from src.engine.pricing_cache import DEFAULT_MATERIALS, DEFAULT_PRICES, PricingC
 from src.llm import actions_applier, live_catalog
 from src.llm.prompt_builder import build_prompt
 from src.models import ActionsJson
+from tests.price_list import step
 
 
 PARAMS = {
@@ -31,12 +32,15 @@ STATE = {"mode": "scheduling", "collected_params": {
 
 @pytest.fixture
 def shop(monkeypatch):
-    prices = deepcopy(DEFAULT_PRICES)
     materials = deepcopy(DEFAULT_MATERIALS)
     cache = PricingCache()
+    prices = deepcopy(DEFAULT_PRICES) | deepcopy(cache.types)
     for module in (actions_applier, live_catalog):
         monkeypatch.setattr(module, "pricing_cache", cache)
-    monkeypatch.setattr(postgres, "get_prices", AsyncMock(side_effect=lambda pool: deepcopy(list(prices.values()))))
+    monkeypatch.setattr(postgres, "get_prices", AsyncMock(
+        side_effect=lambda pool: deepcopy([row for row in prices.values() if "steps" not in row])))
+    monkeypatch.setattr(postgres, "get_types", AsyncMock(
+        side_effect=lambda pool: deepcopy([row for row in prices.values() if "steps" in row])))
     monkeypatch.setattr(postgres, "get_materials", AsyncMock(side_effect=lambda pool, **_: deepcopy(list(materials.values()))))
     monkeypatch.setattr(postgres, "get_order", AsyncMock(return_value=ORDER))
     monkeypatch.setattr(postgres, "upsert_conversation_state", AsyncMock(
@@ -56,9 +60,9 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     policy = AsyncMock(return_value={"usd_kgs": 87.25})
     monkeypatch.setattr("src.engine.business.get_policy", policy)
     state, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
-    assert state == STATE and "130 USD/м²" in catalog
+    assert state == STATE and "130 USD за м²" in catalog
     assert "_visit_consent = есть" in build_prompt("да", None, state, [], catalog=catalog)
-    prices["base_fixed_standard"]["amount"] = Decimal("157.33")
+    prices["base_fixed_standard"]["steps"] = [step(157.33)]
     prices["service_demo"] = {
         "id": "service_demo", "category": "service", "name": "Доставка", "metadata": {"unit": "piece", "mode": "ask"},
         "currency": "USD", "amount": 47,
@@ -69,7 +73,7 @@ async def test_fresh_prompt_and_consent_reset(shop, monkeypatch):
     policy.return_value = {"usd_kgs": 88.1}
     state, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
     prompt = build_prompt("цена?", None, state, [], catalog=catalog)
-    assert "157.33 USD/м²" in prompt and "130 USD/м²" not in prompt
+    assert "157,33 USD за м²" in prompt and "130 USD за м²" not in prompt
     assert "47 USD/шт., только если клиент попросит" in prompt
     assert "Рифлёное" not in prompt and "_textured" not in prompt
     assert "Белый глянцевый" not in prompt and "Медь" in prompt
@@ -94,7 +98,7 @@ async def test_before_design_and_after_visit(shop, monkeypatch):
 
 async def test_no_implicit_material_or_fallback_rate(shop):
     cache, prices, _ = shop
-    del prices["base_fixed_standard"]
+    prices["base_fixed_standard"]["is_active"] = False
     await cache.reload(None)
     assert not live_catalog.current_quote(ORDER)
     with pytest.raises(ValueError, match="сейчас не делаем"):
@@ -134,7 +138,7 @@ async def test_render_rechecks_catalog(shop, monkeypatch, change):
         elif change == "color":
             materials["frame_1"]["color"] = [0.5, 0.5, 0.5, 1]
         else:
-            prices["base_fixed_standard"]["amount"] = 132
+            prices["base_fixed_standard"]["steps"] = [step(132)]
         return {"render_paths": {"0deg": "demo.png"}}
 
     monkeypatch.setattr(actions_applier, "render_partition", render)
@@ -165,10 +169,10 @@ async def test_render_rechecks_catalog(shop, monkeypatch, change):
 async def test_change_of_prices_during_the_answer_is_noticed(shop, monkeypatch):
     _, prices, _ = shop
     monkeypatch.setattr("src.engine.business.get_policy", AsyncMock(return_value={"usd_kgs": None}))
-    prices["base_fixed_standard"]["amount"] = 180
+    prices["base_fixed_standard"]["steps"] = [step(180)]
     _, catalog = await live_catalog.prepare_catalog(None, 7, STATE)
     assert await live_catalog.is_current(None, catalog)
-    prices["base_fixed_standard"]["amount"] = 182
+    prices["base_fixed_standard"]["steps"] = [step(182)]
     assert not await live_catalog.is_current(None, catalog)
 
 

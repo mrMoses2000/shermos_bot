@@ -43,8 +43,8 @@ async def master(reset_integration_db, pg_pool_integration, monkeypatch, tmp_pat
     pool = pg_pool_integration
     from src.db import postgres
     await pool.execute("TRUNCATE projects, project_pictures, project_rules RESTART IDENTITY CASCADE")
-    await postgres.seed_default_prices(pool)
     await postgres.seed_default_materials(pool)
+    await postgres.seed_default_prices(pool)
     from src.engine.pricing_cache import pricing_cache
     await pricing_cache.reload(pool)
     monkeypatch.setattr(settings, "project_inference_url", "http://agy-projects:8001/infer")

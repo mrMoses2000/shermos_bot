@@ -6,8 +6,10 @@ from src.db import postgres
 from src.engine.business import price_label
 from src.engine.pricing_cache import pricing_cache
 from src.engine.pricing_engine import calculate_price
+from src.engine.steps import sum_words
 from src.render.photo.layout import door_leaves
 from src.utils.json_tools import ensure_json_object
+from src.utils.query_parser import normalize_render_params
 
 
 def price_args(details: dict) -> dict:
@@ -55,7 +57,10 @@ def current_quote(order: dict) -> bool:
         return True
     details = ensure_json_object(order.get("details_json"))
     old = ensure_json_object(order.get("price"))
-    details = {**details, "kind": pricing_cache.sold_row(details, old)}
+    sold = pricing_cache.sold_row(details, old)
+    if sold and sold not in pricing_cache.types:
+        return True  # It was counted by a row that has not been moved into the types. Nothing says that its price is another one now.
+    details = {**details, "kind": sold}
     try:
         pricing_cache.require_quotable(details)
         if "materials" in old and not same_materials(old["materials"], pricing_cache.material_snapshot(details)):
@@ -66,6 +71,29 @@ def current_quote(order: dict) -> bool:
         return old["currency"] == "USD" and abs(float(old["total_price"]) - updated["total_price"]) < 0.05  # Cents of rounding.
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _price_for_sizes(params: dict) -> str:
+    """The price of the type for the sizes that the client has already named, so that the model does not look for the step itself."""
+    if any(not params.get(key) for key in ("place", "shape", "partition_type", "height", "width_a")) or (
+            params["shape"] != "Прямая" and not params.get("width_b")) or (
+            params["shape"] == "П-образная" and not params.get("width_c")):
+        return ""
+    if (pricing_cache.kind_look(params.get("kind")) or {}).get("opening") == "other":
+        return ""  # Its own line says that the master counts it. A type that fits the old sizes would be another product.
+    try:
+        params = normalize_render_params(params)
+        row, step = pricing_cache.price_step(params)
+        known = 0 < float(params["height"]) <= 10 and 0 < float(params["width_a"]) <= 20  # Metres. The model may have kept «2700».
+        missing = pricing_cache.missing_price(params)
+    except (TypeError, ValueError):
+        return ""
+    if not known or not row:
+        return ""
+    price = sum_words(step, "USD") if step else "цену мастер называет после замера"
+    return f"По уже названным размерам это «{row['name']}»: {price}. " + (
+        "Общую сумму назовёт мастер после замера, в расчёте её не будет." if missing else
+        "Доплаты за стекло, цвет, матировку и услуги прибавятся в расчёте.")
 
 
 async def _catalog_text(pool) -> str:
@@ -114,7 +142,7 @@ async def prepare_catalog(pool, chat_id: int, state: dict | None) -> tuple[dict 
         else:
             return state, "\n\n".join((context, *notes))
     elif not unavailable:
-        return state, "\n\n".join((context, *notes))
+        return state, "\n\n".join(filter(None, (context, *notes, _price_for_sizes(params))))
 
     if unavailable:
         names = {row["id"]: row["name"] for row in await postgres.get_materials(pool, include_inactive=True)}

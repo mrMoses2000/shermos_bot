@@ -243,9 +243,9 @@ def _settle_no_door(collected: dict, patch: dict, action: dict, said: str, asked
 
 
 def _own_name(params: dict) -> str | None:
-    """Name of the kind when the owner has added it himself."""
+    """Name of the type when the owner has added it himself."""
     row = pricing_cache.product_row(params)
-    return row["name"] if row and row["category"] == "product" else None
+    return row["name"] if row and row["id"] not in kinds.STANDARD else None
 
 
 def _name_choices(known: dict, told: dict) -> None:
@@ -267,8 +267,8 @@ def _place_of_kind(collected: dict, patch: dict, action: dict) -> None:
     kind, before = patch.get("kind") or action.get("kind"), collected.get("place") or "room"
     look = pricing_cache.kind_look(kind)
     if look and kind != collected.get("kind") and patch.get("place") in (None, "", before) and (
-            (look["group"] == "shower") != (before == "bathroom")):
-        patch["place"] = "bathroom" if look["group"] == "shower" else "room"
+            kinds.in_bathroom(look) != (before == "bathroom")):
+        patch["place"] = "bathroom" if kinds.in_bathroom(look) else "room"
 
 
 def _same_kind_again(before: dict, patch: dict, fresh: dict, action: dict) -> None:
@@ -298,8 +298,8 @@ def _settle_kind(collected: dict, patch: dict, action: dict) -> None:
     if look and look["opening"] == "other":  # Only the master counts it, until the client chooses something that can be drawn.
         fits = all(before.get(key) == plain.get(key) for key in ("partition_type", "place", "system")) and not (
             action.get("partition_type") and not action.get("kind") and not patch.get("kind"))
-    elif kind in kinds.STANDARD:  # A closer kind of the owner wins over a general row, as in the cabinet.
-        fits = kind in {row["id"] for row in pricing_cache.product_rows({**plain, "kind": None})}
+    elif kind in kinds.STANDARD:  # A closer type of the owner wins over a general one, as in the cabinet.
+        fits = kind == (pricing_cache.product_row({**plain, "kind": None}) or {}).get("id")
     else:
         fits = look and kinds.closeness(look, plain) is not None
     if not fits:
@@ -324,19 +324,11 @@ def _changes(order: dict, wanted: dict, said: str = "") -> list[str] | None:
         if key == "kind" and (new_value or old_value):  # The same row, whether the client has named it or the form has told it.
             new_value = new_value or (pricing_cache.product_row(now) or {}).get("id")
             old_value = pricing_cache.sold_row(old, order.get("price") or {})
+            if old_value not in pricing_cache.types and not now.get("kind"):
+                new_value = old_value  # Counted by a row that is no type. The client has not asked for another product.
         if new_value != old_value and str(new_value) != str(old_value):
             changed.append(key)
     return changed
-
-
-def _keep_the_row(order: dict | None, wanted: dict) -> None:
-    """A kind that the owner has added after the calculation is no reason to ask the client which one he takes."""
-    if not order or wanted.get("kind"):
-        return
-    sold = pricing_cache.sold_row(order["details_json"], order.get("price") or {})
-    rows = {row["id"] for row in pricing_cache.product_rows(normalize_render_params(wanted))}
-    if len(rows) > 1 and sold in rows:
-        wanted["kind"] = sold
 
 
 async def _shapes_without_door(pg_pool, order_id: str | None) -> set[str]:
@@ -518,7 +510,6 @@ async def apply_actions(
                     raise ValueError("Какое взять стекло и какого цвета профиль?")
                 await pricing_cache.reload(pg_pool)
                 second = bool(current_collected.get("_another"))
-                _keep_the_row(None if second else existing_order, normalized)
                 normalized = pricing_cache.settle(normalized)
                 # What the master has agreed on stays, also when a part of it is off sale by now.
                 agreed = (existing_order and not second and existing_order["status"] == "confirmed"
@@ -738,7 +729,7 @@ async def apply_actions(
             settled = pricing_cache.settle({**order["details_json"], **merged_collected})
             wanted = {**merged_collected, **{key: settled[key] for key in ("matting", "complex_pattern") if merged_collected.get(key)}}
             wishes = "" if merged_collected.get("_another") else changed_wishes(
-                order, wanted, pricing_cache.materials, pricing_cache.prices)
+                order, wanted, pricing_cache.materials, pricing_cache.prices, pricing_cache.types)
             if wishes:
                 wishes = f"После расчёта клиент выбрал другое: {wishes}. На картинке и в расчёте ещё прежний вариант."
             from src.engine.visit_decisions import wish

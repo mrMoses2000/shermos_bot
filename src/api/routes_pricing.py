@@ -15,9 +15,9 @@ from src.api.auth import require_auth
 from src.api.deps import get_pool
 from src.db import postgres
 from src.config import settings
-from src.engine import kinds
+from src.engine import kinds, steps
 from src.engine.business import convert_price, price_lines
-from src.engine.pricing_cache import pricing_cache
+from src.engine.pricing_cache import general_id, pricing_cache
 from src.engine.pricing_engine import calculate_price
 from src.llm.live_catalog import price_args
 from src.render.photo.layout import look_of
@@ -89,25 +89,19 @@ def _actor_phone(request: Request) -> str | None:
 
 def _can_switch(row) -> bool:
     """What the owner may take off sale. The handle and the discount are switched off with a zero."""
-    return (row["id"] in kinds.STANDARD or row["category"] in ("product", "service")
-            or row["category"] == "addon" and row["id"] != "addon_handle")
-
-
-def _shown(row) -> dict:
-    row = {**row, "metadata": ensure_json_object(row["metadata"])}
-    look = kinds.look_of(row)
-    return {**row, "look": look} if look else row
+    return row["category"] == "service" or row["category"] == "addon" and row["id"] != "addon_handle"
 
 
 @router.get("/prices")
 async def get_prices(pool=Depends(get_pool)):
-    """Rows that take part in calculations. What the owner can switch on again comes too, rows of old lists do not."""
-    return {"items": [_shown(row) for row in await postgres.get_prices(pool) if row.get("is_active", True) or _can_switch(row)]}
+    """Surcharges and services. What the owner can switch on again comes too, rows of old lists do not."""
+    return {"items": [row for row in await postgres.get_prices(pool)
+                      if not row["type_id"] and (row["is_active"] or _can_switch(row))]}
 
 
 @router.get("/kinds")
 async def get_kinds():
-    """What a kind of product may look like."""
+    """What a type of partition may look like."""
     return kinds.lists()
 
 
@@ -120,8 +114,7 @@ async def switch_price(price_id: str, body: Active, pool=Depends(get_pool)):
     row = await pool.fetchrow("SELECT * FROM prices WHERE id=$1", price_id)
     if not row or not _can_switch(row):
         raise HTTPException(404, "Эту строку нельзя убрать из прайса.")
-    row = await pool.fetchrow("UPDATE prices SET is_active=$2 WHERE id=$1 RETURNING *", price_id, body.is_active)
-    return _shown(row)
+    return dict(await pool.fetchrow("UPDATE prices SET is_active=$2 WHERE id=$1 RETURNING *", price_id, body.is_active))
 
 
 class Service(BaseModel):
@@ -170,23 +163,36 @@ async def change_service(price_id: str, patch: ServicePatch, pool=Depends(get_po
     return dict(row)
 
 
-class Product(BaseModel):
-    """A kind of partition with a price of its own. Its look says which partitions the price is for."""
+Sum = Annotated[Decimal, Field(ge=0, le=9999999, allow_inf_nan=False, decimal_places=2)]
+Size = Annotated[Decimal, Field(ge=0, allow_inf_nan=False, decimal_places=3)]
+
+
+class Step(BaseModel):
+    """The price up to a size. Without a limit: for any larger size. Without sums: the master names the price."""
+    up_to: Size | None = None
+    per_item: Sum | None = None
+    per_sqm: Sum | None = None
+    sqm_included: Size = Field(default=Decimal(0), le=100)  # Square metres that the price per item already covers.
+
+
+class TypeFields(BaseModel):
+    """A type of partition: what it is, what its price depends on and how much it costs."""
     name: Name
-    group: str
     opening: str
     form: str | None = None
-    amount: Amount | None = None
-    unit: Literal["sqm", "piece"] = "sqm"
+    measure: Literal["none", "width", "side", "area"]
     note: str = Field(default="", max_length=300)
+    steps: list[Step] = Field(max_length=20)
+    # Surcharges of this type only, by the id of the general row that they replace.
+    own: dict[str, Sum] = Field(default={}, max_length=60)
 
 
-class ProductPatch(BaseModel):
-    name: Name | None = None
-    opening: str | None = None
-    form: str | None = None
-    unit: Literal["sqm", "piece"] | None = None
-    note: str | None = Field(default=None, max_length=300)
+class NewType(TypeFields):
+    group: str
+
+
+class TypeChange(TypeFields):
+    expected_version: datetime
 
 
 def _checked(group: str, opening: str, form: str | None) -> dict:
@@ -196,53 +202,126 @@ def _checked(group: str, opening: str, form: str | None) -> dict:
     return look
 
 
-async def _free_name(conn, name: str, group: str, own_id: str = "") -> str:
-    """The client hears the name, so two products of one group cannot share it."""
+def _checked_steps(item: TypeFields) -> list[dict]:
+    """The steps as they are saved: by size, without empty ends. What the database would refuse is said in words here."""
+    if item.measure not in kinds.measures(item.form):
+        raise HTTPException(422, "Выберите, от чего зависит цена: у этой формы такого размера нет.")
+    limits = [step.up_to for step in item.steps]
+    if len(set(limits)) < len(limits):
+        raise HTTPException(422, "Две ступени с одинаковым размером. Оставьте одну." if limits.count(None) < 2
+                            else "Размер можно не указывать только в последней ступени.")
+    if item.measure == "none" and any(limit is not None for limit in limits):
+        raise HTTPException(422, "Выберите, от чего зависит цена, иначе размер ступени не с чем сравнить.")
+    for limit in (limit for limit in limits if limit is not None):
+        if not 0 < limit <= (100 if item.measure == "area" else 20):
+            raise HTTPException(422, f"Размер {limit} не подходит. " + (
+                "Введите площадь в м², например 3." if item.measure == "area" else "Введите его в метрах: 1,2, а не 120."))
+    kept = [step for step in item.steps if step.up_to is not None or step.per_item or step.per_sqm]
+    return steps.ordered([{"up_to": step.up_to, "per_item": step.per_item or None, "per_sqm": step.per_sqm or None,
+                           # Without a price per item nothing is covered yet.
+                           "sqm_included": step.sqm_included if step.per_item and step.per_sqm else Decimal(0)} for step in kept])
+
+
+async def _check_free(conn, name: str, look: dict, own_id: str = "") -> str:
+    """The client hears the name, and by the look the bot finds the price. So neither may belong to another type of the group."""
     name = " ".join(name.split())
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('prices:product'))")  # Two equal names at the same moment.
-    rows = await conn.fetch("SELECT * FROM prices WHERE id<>$1 AND (category='product' OR id = ANY($2::text[]))",
-                            own_id, list(kinds.STANDARD))
-    same = next((row for row in map(_shown, rows)
-                 if row["look"]["group"] == group and row["name"].casefold() == name.casefold()), None)
-    if same:
-        raise HTTPException(409, f"«{same['name']}» уже есть в списке." + ("" if same["is_active"] else " Эта строка убрана, её можно вернуть."))
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('partition_types'))")  # Two equal ones at the same moment.
+    others = [row for row in await postgres.get_types(conn) if row["id"] != own_id and row["look"]["group"] == look["group"]]
+    if same := next((row for row in others if row["name"].casefold() == name.casefold()), None):
+        raise HTTPException(409, f"«{same['name']}» уже есть в списке." + ("" if same["is_active"] else " Это изделие убрано, его можно вернуть."))
+    _check_look(others, look)
     return name
 
 
-@router.post("/products")
-async def add_product(item: Product, request: Request, pool=Depends(get_pool)):
+def _check_look(others: list[dict], look: dict) -> None:
+    if look["opening"] != "other" and (same := next((row for row in others if row["is_active"] and row["look"] == look), None)):
+        raise HTTPException(409, f"Такое изделие уже есть: «{same['name']}». Если цена зависит от размера, добавьте в него ступень.")
+
+
+async def _with_own(conn, types: list[dict]) -> list[dict]:
+    """Types with the surcharges that count for them alone."""
+    rows = await conn.fetch("SELECT id, type_id, amount FROM prices WHERE type_id IS NOT NULL AND is_active")
+    return [{**item, "own": {general_id(row): float(row["amount"]) for row in rows if row["type_id"] == item["id"]}} for item in types]
+
+
+@router.get("/types")
+async def get_types(pool=Depends(get_pool)):
+    return {"items": await _with_own(pool, await postgres.get_types(pool))}
+
+
+@router.post("/types")
+async def add_type(item: NewType, request: Request, pool=Depends(get_pool)):
     look = _checked(item.group, item.opening, item.form)
     async with pool.acquire() as conn, conn.transaction():
-        name = await _free_name(conn, item.name, item.group)
-        price = await conn.fetchrow(
-            """INSERT INTO prices(id,name,category,amount,currency,metadata)
-               VALUES($1,$2,'product',$3,'USD',$4) RETURNING *""",
-            # Prices are read in the order of ids, so the list keeps the order in which it was written.
-            f"product_{time_ns() // 1000:014x}{uuid4().hex[:4]}", name, Decimal(str(item.amount or 0)),
-            {"unit": item.unit, "note": item.note.strip(), "look": look, **({} if item.amount else {"unset": True})},
-        )
-        if item.amount:
-            await _record(conn, price, None, request)
-    return _shown(price)
+        # Types are read in the order of ids, so the list keeps the order in which it was written.
+        return await _save_type(conn, f"type_{time_ns() // 1000:014x}{uuid4().hex[:4]}", look, item, None, request)
 
 
-@router.patch("/products/{price_id}")
-async def change_product(price_id: str, patch: ProductPatch, pool=Depends(get_pool)):
-    """Everything but the price: a price is changed like any other one."""
+@router.put("/types/{type_id}")
+async def change_type(type_id: str, item: TypeChange, request: Request, pool=Depends(get_pool)):
     async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 AND category='product' FOR UPDATE", price_id)
-        if not row:
-            raise HTTPException(404, "Такого изделия нет в списке.")
-        about = ensure_json_object(row["metadata"])
-        old, old_unit = about["look"], about.get("unit")
-        look = _checked(old["group"], patch.opening or old["opening"],
-                        patch.form if "form" in patch.model_fields_set else old.get("form"))
-        about |= {"look": look, **patch.model_dump(exclude_none=True, include={"unit", "note"})}
-        name = row["name"] if patch.name is None else await _free_name(conn, patch.name, old["group"], price_id)
-        # A sum typed for the old unit is refused: the page that still shows it has the old version.
-        row = await conn.fetchrow("UPDATE prices SET name=$2, metadata=$3, updated_at=CASE WHEN $4 THEN clock_timestamp() ELSE updated_at END "
-                                  "WHERE id=$1 RETURNING *", price_id, name, about, patch.unit not in (None, old_unit))
-    return _shown(row)
+        old = await _type_to_change(conn, type_id, item.expected_version)
+        return await _save_type(conn, type_id, _checked(old["look"]["group"], item.opening, item.form), item, old, request)
+
+
+@router.post("/types/{type_id}/active")
+async def switch_type(type_id: str, body: Active, pool=Depends(get_pool)):
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('partition_types'))")
+        item = await _type_to_change(conn, type_id)
+        if body.is_active:
+            _check_look([row for row in await postgres.get_types(conn) if row["id"] != type_id], item["look"])
+        await conn.execute("UPDATE partition_types SET is_active=$2, updated_at=clock_timestamp() WHERE id=$1", type_id, body.is_active)
+        return (await _with_own(conn, await postgres.get_types(conn, type_id)))[0]
+
+
+async def _type_to_change(conn, type_id: str, version: datetime | None = None) -> dict:
+    if not await conn.fetchval("SELECT 1 FROM partition_types WHERE id=$1 FOR UPDATE", type_id):
+        raise HTTPException(404, "Такого изделия нет в списке.")
+    item = (await postgres.get_types(conn, type_id))[0]
+    if version is not None and item["updated_at"] != version:
+        raise HTTPException(409, "Изделие уже изменили на другом устройстве. Проверьте новые цены и повторите.")
+    return item
+
+
+async def _save_type(conn, type_id: str, look: dict, item: TypeFields, old: dict | None, request: Request) -> dict:
+    ladder = _checked_steps(item)
+    name = await _check_free(conn, item.name, look, type_id)
+    saved = await postgres.save_type(conn, {"id": type_id, "name": name, "look": look, "measure": item.measure,
+                                            "note": item.note.strip(), "steps": ladder})
+    await _record_steps(conn, saved, old, request)
+    await _save_own(conn, saved, item.own, request)
+    return (await _with_own(conn, [saved]))[0]
+
+
+async def _record_steps(conn, saved: dict, old: dict | None, request: Request) -> None:
+    before, now = ({key: row[key] for key in ("measure", "steps")} if row else None for row in (old, saved))
+    if before != now:
+        await conn.execute("""
+            INSERT INTO price_history(type_id,name,old_steps,new_steps,currency,actor,price_version) VALUES ($1,$2,$3,$4,'USD',$5,$6)
+        """, saved["id"], saved["name"], before, now, _actor_phone(request), saved["updated_at"])
+
+
+async def _save_own(conn, item: dict, own: dict[str, Decimal], request: Request) -> None:
+    """Surcharges for this type alone. One that is not named any more gives way to the general one."""
+    for gone in await conn.fetch("""
+        UPDATE prices SET is_active=false WHERE type_id=$1 AND is_active AND split_part(id, '@', 1) <> ALL ($2::text[]) RETURNING *
+    """, item["id"], list(own)):
+        await _record(conn, {**gone, "amount": None}, gone["amount"], request)
+    for key, amount in own.items():
+        row = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 AND type_id IS NULL AND category IN ('glass', 'frame', 'addon')", key)
+        if not row or key == "addon_handle":
+            raise HTTPException(422, "Такой доплаты в прайсе нет. Обновите страницу.")
+        if row["currency"] == "%" and amount > 100:
+            raise HTTPException(422, "Укажите значение от 0 до 100%.")
+        before = await conn.fetchrow("SELECT * FROM prices WHERE id=$1", f"{key}@{item['id']}")
+        if before and before["is_active"] and before["amount"] == amount:
+            continue
+        price = await conn.fetchrow("""
+            INSERT INTO prices(id,name,category,amount,currency,metadata,material_id,type_id) VALUES($1,$2,$3,$4,$5,$6::jsonb - 'unset',$7,$8)
+            ON CONFLICT (id) DO UPDATE SET amount=EXCLUDED.amount, name=EXCLUDED.name, is_active=true, updated_at=clock_timestamp() RETURNING *
+        """, f"{key}@{item['id']}", row["name"], row["category"], amount, row["currency"], row["metadata"], row["material_id"], item["id"])
+        await _record(conn, price, before["amount"] if before and before["is_active"] else None, request)
 
 
 Metres = Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)]
@@ -267,18 +346,18 @@ class Preview(BaseModel):
 async def preview(asked: Preview, pool=Depends(get_pool)):
     """The same calculation that the client gets. Nothing is saved."""
     await pricing_cache.reload(pool)
-    row = next((row for row in await postgres.get_prices(pool) if row["id"] == asked.kind), None)
-    look = kinds.look_of(row) if row else None
-    if not look or not row["is_active"]:
+    row = pricing_cache.types.get(asked.kind)
+    if not row or not row["is_active"]:
         raise HTTPException(422, "Этого изделия нет в прайсе или оно выключено.")
+    look = row["look"]
     if look["opening"] == "other":
         return {"total_price": None, "currency": "USD", "on_request": True, "product": row["name"], "lines": [], "details": {},
                 "reason": "Такое изделие считает мастер. Бот называет клиенту только цену из этой строки."}
     look = _checked(look["group"], look["opening"], asked.form or look.get("form"))
     params = {**asked.model_dump(exclude_none=True, exclude={"form"}), **kinds.params_of(look), "shape_side": "left"}
     params = pricing_cache.settle(normalize_render_params(params))
-    # The client names an own kind of the owner, and then it counts. A general row he does not name: a closer one for this form counts.
-    if row["category"] != "product" and asked.kind not in {row["id"] for row in pricing_cache.product_rows({**params, "kind": None})}:
+    # The client names an own type of the owner, and then it counts. A general one he does not name: a closer one for this form counts.
+    if row["id"] in kinds.STANDARD:
         params["kind"] = None
     try:
         pricing_cache.require_quotable(params)
@@ -288,7 +367,9 @@ async def preview(asked: Preview, pool=Depends(get_pool)):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     await convert_price(pool, price)
-    return {**price, "product": (price["details"].get("product") or row)["name"], "reason": pricing_cache.missing_price(params),
+    # Another type may count than the one that was asked about: the page says which one and by which step.
+    counted, _ = pricing_cache.price_step(params)
+    return {**price, "product": (counted or row)["name"], "ladder": steps.words(counted or row), "reason": pricing_cache.missing_price(params),
             "lines": [{"name": name, "amount": amount} for name, amount in price_lines(price)]}
 
 
@@ -304,6 +385,8 @@ async def _change_price(conn, price_id, fields, request, version=None):
     current = await conn.fetchrow("SELECT * FROM prices WHERE id=$1 FOR UPDATE", price_id)
     if not current:
         raise HTTPException(404, "Позиция не найдена.")
+    if current["category"] in ("replaced", "product"):  # A page opened before the types. The bot does not read this row any more.
+        raise HTTPException(422, "Прайс обновился. Обновите страницу.")
     if version is not None and current["updated_at"] != version:
         raise HTTPException(409, "Цена уже изменилась. Обновите прайс.")
     if fields.get("currency", current["currency"]) != current["currency"]:
@@ -313,15 +396,15 @@ async def _change_price(conn, price_id, fields, request, version=None):
     unset, threshold = fields.pop("unset", False), fields.pop("threshold_sqm", None)
     meta = ensure_json_object(current["metadata"])
     if unset:
-        if not kinds.look_of(_shown(current)) and current["category"] != "glass":
+        if current["category"] != "glass":
             raise HTTPException(422, "У этой строки цена нужна всегда. Если доплаты нет, поставьте 0.")
         # No history entry: it keeps sums, and "not named" is none.
-        return _shown(await postgres.update_price(conn, price_id, amount=Decimal(0), metadata={**meta, "unset": True}))
+        return await postgres.update_price(conn, price_id, amount=Decimal(0), metadata={**meta, "unset": True})
     if threshold is not None:
         if "threshold_sqm" not in meta:
             raise HTTPException(422, "Площадь задаётся только у скидки за объём.")
         meta.pop("description", None)
-        return _shown(await postgres.update_price(conn, price_id, metadata={**meta, "threshold_sqm": threshold}))
+        return await postgres.update_price(conn, price_id, metadata={**meta, "threshold_sqm": threshold})
     if "amount" in fields:
         fields["amount"] = Decimal(str(fields["amount"]))
         if fields["amount"] != fields["amount"].quantize(Decimal("0.01")):
@@ -330,8 +413,8 @@ async def _change_price(conn, price_id, fields, request, version=None):
     if was_unset:
         fields["metadata"] = meta
     elif all(current[key] == value for key, value in fields.items()):
-        return _shown(current)
-    price = _shown(await postgres.update_price(conn, price_id, **fields))
+        return dict(current)
+    price = await postgres.update_price(conn, price_id, **fields)
     if was_unset or current["amount"] != price["amount"]:
         # "Not set" is not a price, so the history offers no way back to it.
         await _record(conn, price, None if was_unset else current["amount"], request)
@@ -351,25 +434,48 @@ async def update_price(price_id: str, patch: PricePatch, request: Request, pool=
 
 @router.get("/history")
 async def price_history(pool=Depends(get_pool)):
+    """Changes of sums, and of the steps of a type as one entry in words."""
     rows = await pool.fetch("""
-        SELECT h.id,h.price_id,p.name,h.old_amount,h.new_amount,h.currency,h.created_at,
+        SELECT h.id,h.price_id,h.type_id,coalesce(p.name || coalesce(' («' || own.name || '»)', ''),t.name) AS name,
+            h.old_amount,h.new_amount,h.old_steps,h.new_steps,h.currency,h.created_at,
             CASE WHEN h.actor IS NOT NULL THEN '••• ' || right(h.actor,4) END AS actor,
-            (h.old_amount IS NOT NULL AND p.is_active AND h.price_version=p.updated_at
-             AND p.amount=h.new_amount AND h.currency=p.currency) AS can_restore
-        FROM price_history h JOIN prices p ON p.id=h.price_id ORDER BY h.id DESC LIMIT 100
+            -- Every change of steps is written here, so the last entry of a type always has the steps of today.
+            CASE WHEN h.type_id IS NOT NULL THEN h.old_steps IS NOT NULL
+                      AND h.id=(SELECT max(l.id) FROM price_history l WHERE l.type_id=h.type_id)
+                 ELSE h.old_amount IS NOT NULL AND p.is_active AND h.price_version=p.updated_at AND p.category<>'replaced'
+                      AND p.amount=h.new_amount AND h.currency=p.currency END AS can_restore
+        FROM price_history h LEFT JOIN prices p ON p.id=h.price_id LEFT JOIN partition_types own ON own.id=p.type_id
+            LEFT JOIN partition_types t ON t.id=h.type_id
+        ORDER BY h.id DESC LIMIT 100
     """)
-    return {"items": [dict(row) for row in rows]}
+    return {"items": [{**row, **{key: row[key] and steps.words(ensure_json_object(row[key])) for key in ("old_steps", "new_steps")}}
+                      for row in map(dict, rows)]}
 
 
 @router.post("/history/{entry_id}/restore")
 async def restore_price(entry_id: int, request: Request, pool=Depends(get_pool)):
     async with pool.acquire() as conn, conn.transaction():
         item = await conn.fetchrow("SELECT * FROM price_history WHERE id=$1", entry_id)
-        if not item or item["old_amount"] is None:
+        if not item or item["old_amount"] is None and item["old_steps"] is None:
             raise HTTPException(409, "Нет предыдущего значения.")
-        result = await _change_price(conn, item["price_id"], {"amount": item["old_amount"]},
-                                     request, item["price_version"])
-    return result
+        if item["type_id"]:
+            old, before = await _type_to_change(conn, item["type_id"]), ensure_json_object(item["old_steps"])
+            if entry_id != await conn.fetchval("SELECT max(id) FROM price_history WHERE type_id=$1", item["type_id"]):
+                raise HTTPException(409, "Цену уже изменили ещё раз. Обновите историю.")
+            if before["measure"] not in kinds.measures(old["look"].get("form")):
+                raise HTTPException(409, "У изделия теперь другая форма, прежняя цена к ней не подходит.")
+            saved = await postgres.save_type(conn, {**old, **before})
+            await _record_steps(conn, saved, old, request)
+            return (await _with_own(conn, [saved]))[0]
+        type_id = await conn.fetchval("SELECT type_id FROM prices WHERE id=$1", item["price_id"])
+        if type_id:
+            await _type_to_change(conn, type_id)
+        price = await _change_price(conn, item["price_id"], {"amount": item["old_amount"]}, request, item["price_version"])
+        if not type_id:
+            return price
+        # A surcharge of one type is shown in its form, so a form that is open somewhere has to notice it.
+        await conn.execute("UPDATE partition_types SET updated_at=clock_timestamp() WHERE id=$1", type_id)
+        return (await _with_own(conn, await postgres.get_types(conn, type_id)))[0]
 
 
 @router.get("/materials")

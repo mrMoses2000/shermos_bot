@@ -2,7 +2,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from src.config import settings
-from src.engine.kinds import OPENINGS
+from src.engine.kinds import OPENINGS, STANDARD
 from src.render.photo.layout import door_leaves, is_another_wall, on_wall, one_hinged_leaf, pane_beside_door, product
 from src.utils.query_parser import normalize_render_params
 
@@ -170,12 +170,12 @@ def about(order: dict) -> str:
     return text[:1].upper() + text[1:]
 
 
-def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | None = None) -> str:
+def changed_wishes(order: dict, wanted: dict, materials: dict, prices: dict | None = None, types: dict | None = None) -> str:
     """What the client chose after the drawing. The order still shows the old choice, so the master has to be told."""
     details, found, prices = order["details_json"], [], prices or {}
     sold = (((order.get("price") or {}).get("details") or {}).get("product") or {}).get("id") or details.get("kind")
-    named = prices.get(wanted.get("kind"))
-    if named and wanted["kind"] != sold and (sold or named["category"] == "product"):
+    named = (types or {}).get(wanted.get("kind"))
+    if named and wanted["kind"] != sold and (sold or wanted["kind"] not in STANDARD):
         found.append(f"«{named['name']}»")
     for key, prefix, label in (("glass_type", "glass", "стекло"), ("frame_color", "frame", "профиль")):
         name = (materials.get(f"{prefix}_{wanted.get(key)}") or {}).get("name")
@@ -296,15 +296,21 @@ def som(price: dict) -> str:
 def price_lines(price: dict) -> list[tuple[str, float]]:
     """What the sum consists of: the same lines in the chat, on the page of the client and in the cabinet. They add up to the total."""
     details = price.get("details") or {}
-    rate = details.get("base_rate_per_sqm")
-    base = f"{_number(details['area_sq_m'])} м² по {_number(rate)} $" if rate and details.get("area_sq_m") else "изделие"
-    lines = [(base, details.get("base_price")), ("цвет и фактура стекла", details.get("glass_price")),
+    rate, item = details.get("base_rate_per_sqm"), details.get("item_price")
+    if rate and item:
+        more, area = details["extra_sqm"], details["area_sq_m"]
+        over = f" сверх {_number(area - more)} м²" if area > more else ""
+        base = [("изделие", item), (f"{_number(more)} м²{over} по {_number(rate)} $", details["base_price"] - item)]
+    else:
+        base = [(f"{_number(details['area_sq_m'])} м² по {_number(rate)} $" if rate and details.get("area_sq_m") else "изделие",
+                 details.get("base_price"))]
+    lines = [*base, ("цвет и фактура стекла", details.get("glass_price")),
              ({"matting_stripes": "матовые полосы", "matting_logo": "матовый рисунок"}.get(details.get("matting"), "матовое стекло"),
               details.get("matting_price")),
              ("сложный рисунок", details.get("complex_pattern_price")), ("цвет профиля", details.get("frame_surcharge")),
              ("ручка", details.get("handle_price")), ("скидка за объём", -(details.get("volume_discount") or 0)),
              *((f"{line['name'][:1].lower()}{service_name(line)[1:]}", line.get("amount")) for line in details.get("services") or [])]
-    return [(name, float(amount)) for name, amount in lines if amount]
+    return [(name, round(float(amount), 2)) for name, amount in lines if amount]
 
 
 def _number(value) -> str:
@@ -333,7 +339,7 @@ def quote_text(name: str, price: dict, link: str, question: str = VISIT_OFFER, p
         if price.get("total_kgs") is not None:
             total += f", это {som(price)} сом"
         parts = [f"{name} {_number(amount)} $" for name, amount in price_lines(price) if amount > 0]
-        if details.get("base_rate_per_sqm") and parts:  # «7,5 м² по 150 $» says enough.
+        if details.get("base_rate_per_sqm") and not details.get("item_price") and parts:  # «7,5 м² по 150 $» says enough.
             parts[0] = price_lines(price)[0][0]
         total += "."
         if len(parts) > 1:

@@ -7,6 +7,7 @@ import pytest
 from src.db import postgres
 from src.engine.pricing_cache import pricing_cache
 from src.llm import live_catalog
+from tests.price_list import reset, save_type, step, switch
 from tests.test_natural_chat import CHAT, _workday, chat  # noqa: F401
 from tests.test_one_order import DESIGN, shop  # noqa: F401
 
@@ -17,11 +18,7 @@ CATALOG = live_catalog._catalog_text  # The other tests of the talk put a short 
 @pytest.fixture
 async def price_list(shop, monkeypatch):  # noqa: F811
     async def clean():
-        await shop.pool.execute("DELETE FROM price_history")
-        await shop.pool.execute("DELETE FROM prices")
-        await shop.pool.execute("DELETE FROM materials")
-        await postgres.seed_default_prices(shop.pool)
-        await postgres.seed_default_materials(shop.pool)
+        await reset(shop.pool)
         await pricing_cache.reload(shop.pool)
 
     await clean()
@@ -31,8 +28,10 @@ async def price_list(shop, monkeypatch):  # noqa: F811
 
 
 async def add_kind(pool, key, name, look, amount):
-    await pool.execute("INSERT INTO prices(id,name,category,amount,currency,metadata) VALUES($1,$2,'product',$3,'USD',$4)",
-                       key, name, amount, {"unit": "sqm", "look": look})
+    """A type of the owner. The standard one with the same look gives way to it, as in the cabinet."""
+    await pool.execute("UPDATE partition_types SET is_active=false WHERE place=$1 AND opening=$2 AND form=$3",
+                       look["group"], look["opening"], look.get("form", "any"))
+    await save_type(pool, key, name, look, *[step(amount)] * bool(amount))
 
 
 async def state(shop):  # noqa: F811
@@ -94,8 +93,8 @@ async def test_new_price_during_the_answer_makes_the_bot_think_again(price_list)
     async def model(prompt, *_args, **_kwargs):
         answers.append(prompt)
         if len(answers) == 1:
-            await shop.pool.execute("UPDATE prices SET amount=165, updated_at=now() WHERE id='base_sliding3_standard'")
-        rate = "165" if "— 165 USD/м²" in prompt else "160"
+            await shop.pool.execute("UPDATE type_prices SET per_sqm=165 WHERE type_id='base_sliding3_standard'")
+        rate = "165" if "— 165 USD за м²" in prompt else "160"
         return json.dumps({"reply_text": f"От {rate} долларов за метр.", "actions": {"state_patch": {"collected_params": {}}}})
 
     shop.chat.model.side_effect = model
@@ -121,7 +120,7 @@ async def test_visit_for_an_agreed_order_survives_new_prices(price_list):
     await shop.ask("посчитайте", change={})
     before = (await shop.orders())[0]["price"]["total_price"]
     await shop.pool.execute("UPDATE orders SET status='confirmed'")
-    await shop.pool.execute("UPDATE prices SET amount=199, updated_at=now() WHERE id='base_sliding3_standard'")
+    await shop.pool.execute("UPDATE type_prices SET per_sqm=199 WHERE type_id='base_sliding3_standard'")
     await postgres.insert_outbound_event(shop.pool, CHAT, "Записать вас на замер?", channel="whatsapp", external_chat_id=str(CHAT))
     day = f"{_workday(2):%Y-%m-%d}"
     params = {"measurement_date": day, "measurement_time": "17:00", "measurement_name": "Айбек",
@@ -135,11 +134,12 @@ async def test_visit_for_an_agreed_order_survives_new_prices(price_list):
 
 async def switch_off(shop, key):  # noqa: F811
     await shop.pool.execute("UPDATE prices SET is_active=false WHERE id=$1", key)
+    await switch(shop.pool, key)
 
 
 async def test_kind_taken_off_sale_is_told_and_not_replaced(price_list):
     shop = price_list  # noqa: F811
-    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     await shop.ask("давайте лофт премиум", change={"kind": "product_loft"})
     before = (await shop.orders())[0]["price"]["total_price"]
     await switch_off(shop, "product_loft")
@@ -167,7 +167,7 @@ async def test_new_kind_of_the_owner_leaves_issued_sums_alone(price_list, amount
     shop = price_list  # noqa: F811
     await shop.ask("посчитайте", change={})
     before = (await shop.orders())[0]["price"]["total_price"]
-    await add_kind(shop.pool, "product_new", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, amount)
+    await add_kind(shop.pool, "product_new", "Лофт премиум", {"group": "framed", "opening": "sliding_3", "form": "straight"}, amount)
     await visit(shop)
     assert shop.sent[-1].startswith("Записал вас на"), shop.sent[-1]
     assert "расчёт устарел" not in shop.chat.model.await_args.args[0]
@@ -204,9 +204,9 @@ async def test_shower_named_by_its_kind_does_not_overwrite_the_room(price_list):
 
 async def test_renamed_kind_is_no_new_calculation(price_list):
     shop = price_list  # noqa: F811
-    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     await shop.ask("лофт премиум", change={"kind": "product_loft"})
-    await shop.pool.execute("UPDATE prices SET name='Лофт премиум плюс' WHERE id='product_loft'")
+    await shop.pool.execute("UPDATE partition_types SET name='Лофт премиум плюс' WHERE id='product_loft'")
     sent = len(shop.sent)
     await shop.ask("спасибо", reply="Пожалуйста", change={"kind": "product_loft"})
     assert shop.sent[sent:] == ["Пожалуйста"]
@@ -258,7 +258,7 @@ async def test_service_refused_after_the_drawing_is_told_to_the_master(price_lis
 @pytest.mark.parametrize("agreed", ["visit", "confirmed"])
 async def test_another_opening_after_an_agreed_kind_is_gone(price_list, agreed):
     shop = price_list  # noqa: F811
-    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     await shop.ask("давайте лофт премиум", change={"kind": "product_loft"})
     if agreed == "visit":
         await visit(shop)
@@ -327,7 +327,7 @@ async def test_name_of_a_partition_does_not_move_a_shower_into_a_room(price_list
 async def test_agreed_order_is_left_alone_when_a_part_of_it_is_off_sale(price_list, gone):
     shop = price_list  # noqa: F811
     await add_service(shop)
-    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     choice = {"service": {"services": {"service_dem": 1}, "kind": "base_sliding3_standard"}, "kind": {"kind": "product_loft"},
               "glass": {"glass_type": "2", "kind": "product_loft"}, "matting": {"matting": "matting_solid", "kind": "product_loft"}}[gone]
     await shop.ask("посчитайте", change=choice)
@@ -351,10 +351,10 @@ async def test_service_off_sale_is_no_refusal_of_the_client(price_list):
     assert "выбрал другое" not in await visit(shop)
 
 
-async def test_new_equal_kind_brings_no_question_into_a_finished_order(price_list):
+async def test_new_general_kind_changes_nothing_in_a_finished_order(price_list):
     shop = price_list  # noqa: F811
     await shop.ask("посчитайте", change={})
-    await add_kind(shop.pool, "product_new", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 210)
+    await add_kind(shop.pool, "product_new", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 210)
     sent = len(shop.sent)
     await shop.ask("спасибо", reply="Пожалуйста", change={})
     assert shop.sent[sent:] == ["Пожалуйста"]
@@ -377,7 +377,7 @@ async def test_kind_that_only_the_master_counts_gives_way_to_a_drawing(price_lis
 
 async def test_closer_kind_counts_in_the_talk_as_in_the_cabinet(price_list):
     shop = price_list  # noqa: F811
-    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding_3"}, 300)
+    await add_kind(shop.pool, "product_loft", "Лофт премиум", {"group": "framed", "opening": "sliding"}, 300)
     await add_kind(shop.pool, "product_corner", "Угловой на 3", {"group": "framed", "opening": "sliding_3", "form": "corner"}, 200)
     await shop.ask("обычную, 3 створки", change={"kind": "base_sliding3_standard"})
     corner = {"shape": "Г-образная", "width_b": 1, "shape_side": "left", "rows_front": 1, "cols_front": 3, "rows_side": 1, "cols_side": 1,
@@ -392,3 +392,19 @@ async def test_client_never_reads_the_words_of_a_library(price_list):
     assert len(await shop.orders()) == 1, "null means: not told"
     await shop.ask("а потолок 2,7", change={"glass_type": "2", "handle_sections": "слева", "ceiling_gap_mm": 0, "door_section": "вторая"})
     assert not re.search("validation|error|input", shop.sent[-1], re.I), shop.sent[-1]
+
+
+async def test_size_chooses_the_step_in_the_talk(price_list):
+    shop = price_list  # noqa: F811
+    await save_type(shop.pool, "type_niche", "Душ в нишу", {"group": "shower", "opening": "sliding", "form": "straight"},
+                    step(per_item=250, up_to=1.2), step(per_item=265, up_to=1.6), measure="width")
+    await shop.ask("душ в нишу, 1,5 на 2", reply="Какое стекло?", state_patch={"mode": "collecting", "step": "materials", "collected_params": SHOWER})
+    await shop.ask("а сколько стоит?", reply="265 долларов.", state_patch={"collected_params": {}})
+    prompt = shop.chat.model.await_args.args[0]
+    assert "ширина до 1,2 м: 250 USD за изделие; до 1,6 м: 265 USD за изделие; шире: цену называет мастер" in prompt
+    assert "По уже названным размерам это «Душ в нишу»: 265 USD за изделие" in prompt
+    await shop.ask("посчитайте", change=SHOWER)
+    assert (await shop.orders())[0]["price"]["total_price"] == 265 and "Душ в нишу" in " ".join(shop.sent)
+    await shop.ask("нет, ширина 1,7", change={**SHOWER, "width_a": 1.7})
+    order = (await shop.orders())[0]
+    assert order["price"]["on_request"] and order["price"]["total_price"] is None, "wider than the last step"

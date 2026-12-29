@@ -12,6 +12,7 @@ from src.projects.pdf import build as build_pdf
 from src.projects.spec import Item, Leaf, Tier, Wall, problems
 from src.projects.talk import difference
 from src.render.photo.layout import _tracks, build
+from tests.price_list import step
 
 
 def item(*leaves, height=2800, tiers=None, sides=(), **extra) -> Item:
@@ -96,6 +97,39 @@ def test_price_is_the_owners_rate_with_visible_surcharges():
 def test_corner_counts_both_walls():
     line = price_item(item({"width": 600}, {"width": 800, "opens": "slide_left"}, height=2700, sides=[("right", 1000)], frame="4", kind="shower"), PricingCache())
     assert line["area"] == Decimal("6.480") and line["total"] == Decimal("1010.88")
+
+
+def test_steps_of_the_owner_count_in_an_estimate_too():
+    cache = PricingCache()
+    cache._types["base_sliding2_standard"].update(measure="area", steps=[step(per_item=400, up_to=3), step(per_item=400, per_sqm=130, included=3)])
+    small, big = (price_item(item({"width": w, "opens": "slide_left"}, {"width": w}, height=2500), cache) for w in (500, 1000))
+    assert (small["total"], big["total"]) == (400, 660)
+
+
+def test_ten_equal_items_cost_ten_times_the_price_of_the_list():
+    cache = PricingCache()
+    cache._types["base_sliding2_standard"]["steps"] = [step(per_item=1000)]
+    line = price_item(item({"width": 1000, "opens": "slide_left"}, {"width": 1000}, height=2700, count=10), cache)
+    assert (line["one"], line["total"], line["rate"]) == (1000, 10000, Decimal("185.19"))
+
+
+def test_price_of_a_straight_one_is_none_for_a_corner():
+    cache = PricingCache()
+    cache._types["base_sliding2_standard"].update(look={"group": "framed", "opening": "sliding_2", "form": "straight"}, measure="width",
+                                                  steps=[step(per_item=900, up_to=2.5)])
+    leaves = ({"width": 1200, "opens": "slide_left"}, {"width": 1200})
+    assert price_item(item(*leaves, height=2500), cache)["total"] == 900
+    with pytest.raises(ValueError, match="нет ставки"):
+        price_item(item(*leaves, height=2500, sides=[("left", 1800)]), cache)
+
+
+def test_own_surcharge_of_the_type_counts_in_an_estimate():
+    cache = PricingCache()
+    general = next(row for row in cache._prices.values() if row.get("material_id") == "glass_4" and row["metadata"]["scope"] == "framed")
+    cache._own[general["id"], "base_sliding2_standard"] = {**general, "id": "own", "amount": 35, "type_id": "base_sliding2_standard"}
+    leaves = ({"width": 1000, "opens": "slide_left"}, {"width": 1000})
+    assert price_item(item(*leaves, height=2500, glass="4"), cache)["total"] == 5 * (150 + 35)
+    assert price_item(item({"width": 2000}, height=2500, glass="4"), cache)["total"] == 5 * (130 + 20)
 
 
 def test_project_rates_stay_out_of_the_client_chat():

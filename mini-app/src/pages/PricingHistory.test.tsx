@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PricingEditor, { type PriceHistoryItem } from "./PricingEditor";
-import type { Price } from "../components/PriceCell";
+import type { PartitionType, Price } from "../components/PriceCell";
 import PriceTable from "../components/PriceTable";
 import { KINDS } from "./kinds.fixture";
 
@@ -30,21 +30,20 @@ const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 const samplePrices: Price[] = [
   {
-    id: "p-1",
-    name: "Раздвижная 2 створки — стандартное",
-    category: "base",
+    id: "addon_matting_band",
+    name: "Матовая полоса",
+    category: "addon",
     amount: 120,
     currency: "USD",
-    metadata: { partition_type: "sliding_2", glass_category: "standard" },
-    look: { group: "framed", opening: "sliding_2" },
+    metadata: { unit: "sqm" },
   },
 ];
 
 const sampleHistory: PriceHistoryItem[] = [
   {
     id: 11,
-    price_id: "p-1",
-    name: "Раздвижная 2 створки — стандартное",
+    price_id: "addon_matting_band",
+    name: "Матовая полоса",
     old_amount: 100,
     new_amount: 120,
     currency: "USD",
@@ -124,7 +123,7 @@ describe("PricingEditor price history", () => {
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/pricing/history"))).toBe(true);
     const text = container.textContent || "";
-    expect(text).toContain("Раздвижная 2 створки — стандартное");
+    expect(text).toContain("Матовая полоса");
     expect(text).toContain("100 USD → 120 USD");
     expect(text).toContain("— → 50 USD");
     expect(text).toContain("15% → 10%");
@@ -149,7 +148,7 @@ describe("PricingEditor price history", () => {
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
       if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
-      return Response.json({});
+      return Response.json({ items: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -188,7 +187,7 @@ describe("PricingEditor price history", () => {
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
       if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
-      return Response.json({});
+      return Response.json({ items: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -207,6 +206,70 @@ describe("PricingEditor price history", () => {
     expect(container.textContent).toContain("100 $/м²");
     expect(historyCalls).toBe(2);
     expect(container.querySelectorAll(".price-history-restore")).toHaveLength(0);
+  });
+
+  it("shows the steps of a type in words and puts the old ones back", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const type: PartitionType = {
+      id: "type_1", name: "Прямая раздвижная", look: { group: "shower", opening: "sliding" }, measure: "area", note: "", is_active: true,
+      updated_at: "2026-12-29T00:00:00Z", own: {}, steps: [{ up_to: 3, per_item: 300, per_sqm: null, sqm_included: 0 }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/history/21/restore")) return Response.json({ ...type, steps: [{ up_to: null, per_item: 260, per_sqm: null, sqm_included: 0 }] });
+      if (init?.method) throw new Error(`Unexpected ${url}`);
+      if (url.includes("/history")) {
+        return Response.json({ items: [{
+          id: 21, type_id: "type_1", price_id: null, name: type.name, old_amount: null, new_amount: null, currency: "USD", actor: null,
+          old_steps: "260 $ за изделие", new_steps: "площадь до 3 м²: 300 $ за изделие; больше: цену называет мастер",
+          created_at: "2026-12-29T10:00:00Z", can_restore: true,
+        }] });
+      }
+      return Response.json(url.includes("/kinds") ? KINDS : { items: url.includes("/types") ? [type] : [] });
+    }));
+    await act(async () => {
+      root.render(<PricingEditor initData={auth} />);
+      await flushAsync();
+    });
+    await openHistory();
+    expect(container.querySelector(".price-history-change")!.textContent)
+      .toBe("260 $ за изделие → площадь до 3 м²: 300 $ за изделие; больше: цену называет мастер");
+    await act(async () => {
+      findButton("Восстановить")!.click();
+      await flushAsync();
+    });
+    expect(confirmSpy).toHaveBeenCalledWith("Вернуть прежнюю цену «Прямая раздвижная»: 260 $ за изделие?");
+    expect(container.querySelector(".type-ladder")!.textContent).toBe("260 $ за изделие");
+    expect(container.textContent).toContain("Цена «Прямая раздвижная» восстановлена.");
+  });
+
+  it("puts an own surcharge back into its type and not into the general list", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const type: PartitionType = {
+      id: "type_1", name: "Прямая раздвижная", look: { group: "shower", opening: "sliding" }, measure: "none", note: "", is_active: true,
+      updated_at: "2026-12-29T00:00:00Z", own: { addon_matting_band: 10 }, steps: [{ up_to: null, per_item: 300, per_sqm: null, sqm_included: 0 }],
+    };
+    const band = { id: "addon_matting_band", name: "Полоса", category: "addon", amount: 12, currency: "USD", updated_at: "2026-12-23T00:00:00Z", is_active: true, metadata: { unit: "sqm" } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/history/22/restore")) return Response.json({ ...type, own: { addon_matting_band: 15 }, updated_at: "2026-12-30T00:00:00Z" });
+      if (init?.method) throw new Error(`Unexpected ${url}`);
+      if (url.includes("/history")) {
+        return Response.json({ items: [{ id: 22, type_id: null, price_id: "addon_matting_band@type_1", name: "Полоса («Прямая раздвижная»)", old_amount: 15,
+          new_amount: 10, currency: "USD", actor: null, created_at: "2026-12-29T10:00:00Z", can_restore: true }] });
+      }
+      return Response.json(url.includes("/kinds") ? KINDS : { items: url.includes("/types") ? [type] : url.includes("/prices") ? [band] : [] });
+    }));
+    await act(async () => {
+      root.render(<PricingEditor initData={auth} />);
+      await flushAsync();
+    });
+    await act(async () => { container.querySelector<HTMLElement>('[aria-label="Изменить: Прямая раздвижная"]')!.click(); await flushAsync(); });
+    await openHistory();
+    await act(async () => { findButton("Восстановить")!.click(); await flushAsync(); });
+    expect(container.querySelector<HTMLInputElement>('.type-row [name="own:addon_matting_band"]')!.value).toBe("15");
+    expect([...container.querySelectorAll(".price-row strong")].filter((one) => one.textContent === "Полоса")).toHaveLength(1);
+    expect(container.textContent).toContain("Цена «Полоса («Прямая раздвижная»)» восстановлена.");
   });
 
   it("reloads prices and history on 409 stale conflict during restore", async () => {
@@ -234,7 +297,7 @@ describe("PricingEditor price history", () => {
       }
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
       if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
-      return Response.json({});
+      return Response.json({ items: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -259,7 +322,7 @@ describe("PricingEditor price history", () => {
     let historyCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : (input as Request).url;
-      if (url.includes("/api/pricing/prices/p-1") && init?.method === "PATCH") {
+      if (url.includes("/api/pricing/prices/addon_matting_band") && init?.method === "PATCH") {
         return Response.json({ ...samplePrices[0], amount: 135 });
       }
       if (url.includes("/api/pricing/history")) {
@@ -269,7 +332,7 @@ describe("PricingEditor price history", () => {
       if (url.includes("/api/pricing/prices")) return Response.json({ items: samplePrices });
       if (url.includes("/api/pricing/materials")) return Response.json({ items: [] });
       if (url.includes("/api/pricing/kinds")) return Response.json(KINDS);
-      return Response.json({});
+      return Response.json({ items: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -312,6 +375,8 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
           initData={auth}
           kinds={KINDS}
           prices={samplePrices}
+          types={[]}
+          onTypeSaved={vi.fn()}
           reload={vi.fn(async () => undefined)}
           onPriceSaved={onPriceSaved}
         />,
@@ -356,6 +421,8 @@ describe("PriceTable duplicate save & unsaved draft UX", () => {
           initData={auth}
           kinds={KINDS}
           prices={samplePrices}
+          types={[]}
+          onTypeSaved={vi.fn()}
           reload={vi.fn(async () => undefined)}
           onPriceSaved={vi.fn()}
         />,

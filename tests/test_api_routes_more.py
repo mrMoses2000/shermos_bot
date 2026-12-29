@@ -144,7 +144,8 @@ def test_measurements_complete(monkeypatch):
 
 def test_pricing_routes(monkeypatch):
     async def fake_get_prices(_pool):
-        return [{"id": "base", "category": "base", "metadata": {}}, {"id": "old", "category": "base", "is_active": False, "metadata": {}}]
+        row = {"category": "discount", "is_active": True, "type_id": None, "metadata": {}}
+        return [{**row, "id": "base"}, {**row, "id": "old", "is_active": False}, {**row, "id": "base@type_1", "type_id": "type_1"}]
 
     async def fake_update_price(_pool, price_id, **fields):
         return {"id": price_id, **fields}

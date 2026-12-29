@@ -19,7 +19,7 @@ async def cabinet(shop, monkeypatch):  # noqa: F811
     async def clean():
         for table, column in (("price_history", "price_id"), ("prices", "id"), ("material_history", "material_id")):
             await shop.pool.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT {'p.id' if 'price' in table else 'm.id'} "
-                                    "FROM materials m LEFT JOIN prices p ON p.metadata->>'material' = m.id "
+                                    "FROM materials m LEFT JOIN prices p ON p.material_id = m.id "
                                     "WHERE m.created_via = 'cms_master')")
         await shop.pool.execute("DELETE FROM materials WHERE created_via = 'cms_master'")
         await pricing_cache.reload(shop.pool)

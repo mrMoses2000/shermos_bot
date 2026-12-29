@@ -1,11 +1,29 @@
 import { useRef, useState } from "react";
 import { ApiError, apiPatch, reason, type ApiAuth } from "../api/client";
 
-export type Group = "framed" | "glass" | "shower";
+export type Group = "framed" | "glass" | "shower" | "bath";
+/** The size that chooses the step of a price. "side" is the longer side of a corner. */
+export type Measure = "none" | "width" | "side" | "area";
 type Named = { id: string; name: string };
 
-/** What the owner chooses from when he describes a product. Only these can be drawn, so the list comes from the server. */
-export type Kinds = Record<Group, { name: string; openings: Named[]; forms: (Named & { openings: string[] })[] }>;
+/** What the owner chooses from when he describes a type. Only these can be drawn, so the list comes from the server. */
+export type Kinds = Record<Group, { name: string; openings: Named[]; forms: (Named & { openings: string[]; measures: Measure[] })[] }>;
+
+/** A price up to a size. Without a limit it is for everything larger, without sums the master names it. */
+export type Step = { up_to: number | null; per_item: number | null; per_sqm: number | null; sqm_included: number };
+
+export type PartitionType = {
+  id: string;
+  name: string;
+  look: { group: Group; opening: string; form?: string | null };
+  measure: Measure;
+  note: string;
+  is_active: boolean;
+  updated_at: string;
+  steps: Step[];
+  /** Surcharges for this type alone, by the id of the general one. */
+  own: Record<string, number>;
+};
 
 export type Price = {
   id: string;
@@ -16,8 +34,8 @@ export type Price = {
   is_active?: boolean;
   updated_at?: string;
   metadata?: Record<string, unknown> | string | null;
-  /** Only products have it: for which partitions the row counts. */
-  look?: { group: Group; opening: string; form?: string | null };
+  /** Glass or a colour of the profile that the surcharge is for. */
+  material_id?: string | null;
 };
 
 export type Material = {
@@ -55,13 +73,13 @@ export function metadataOf(item: Pick<Price, "metadata">): Record<string, unknow
 
 /** "Not named by the owner yet" differs from zero: the client hears such a price after the visit. */
 export function isUnset(price: Price): boolean {
-  return Boolean(metadataOf(price).unset) || Boolean(price.look && !Number(price.amount));
+  return Boolean(metadataOf(price).unset);
 }
 
-function unitOf(price: Price): string {
+export function unitOf(price: Price): string {
   if (price.currency === "%") return "%";
   const unit = metadataOf(price).unit;
-  if (unit === "piece") return price.look ? "$ за изделие" : "$/шт";
+  if (unit === "piece") return "$/шт";
   return unit === "order" ? "$ за заказ" : "$/м²";
 }
 
@@ -147,7 +165,7 @@ export default function PriceCell({ initData, price, onPriceSaved, reload, field
         />
         <button className="btn btn-primary btn-sm" disabled={busy}>{busy ? "Сохранение…" : "Сохранить"}</button>
         <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => setEditing(false)}>Отмена</button>
-        {!isArea && !unset && (price.look || price.category === "glass") && (
+        {!isArea && !unset && price.category === "glass" && (
           <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => void save({ unset: true })}>
             Цену назовёт мастер
           </button>

@@ -9,6 +9,7 @@ from src.engine.pricing_cache import PricingCache
 from src.engine.pricing_engine import calculate_price
 from src.llm.live_catalog import price_args
 from src.utils.query_parser import normalize_render_params
+from tests import price_list
 
 ROOM = {"place": "room", "shape": "Прямая", "partition_type": "sliding_2", "height": 2.0, "width_a": 2.0,
         "frame_color": "1", "glass_type": "1", "matting": "none", "rows": 1, "cols": 2, "add_handle": False}
@@ -28,7 +29,7 @@ def set_rate(cache, price_id, amount):
 @pytest.mark.parametrize("code, price_id", [("2", "glass_gray"), ("3", "glass_bronze"), ("4", "glass_fluted")])
 def test_shower_glass_waits_for_the_owner_rate(code, price_id):
     cache = PricingCache()
-    set_rate(cache, "rate_shower_sliding", 100)
+    price_list.set_rate(cache, "rate_shower_sliding", 100)
     assert quote(cache, SHOWER)["total_price"] == 400
     assert quote(cache, SHOWER, glass_type=code)["on_request"]
     set_rate(cache, price_id, 10)
@@ -68,7 +69,7 @@ def test_dialogue_catalogue_changes_when_the_owner_sets_a_rate():
 
 
 async def test_first_saved_rate_clears_unset_even_when_it_is_zero(monkeypatch):
-    row = {"id": "glass_gray", "name": "Серое (графит)", "amount": 0, "currency": "USD", "is_active": True,
+    row = {"id": "glass_gray", "name": "Серое (графит)", "category": "glass", "amount": 0, "currency": "USD", "is_active": True,
            "metadata": {"glass_type": "2", "unit": "sqm", "unset": True}, "updated_at": datetime.now(UTC)}
     history = []
 
@@ -103,7 +104,7 @@ def test_added_glass_and_profile_have_their_own_prices():
         for row in material_prices(material, **rates):
             cache._prices[row["id"]] = row
             cache._published.add(row["id"])
-    set_rate(cache, "rate_shower_sliding", 100)
+    price_list.set_rate(cache, "rate_shower_sliding", 100)
     price = quote(cache, glass_type="ab", frame_color="cd")
     assert (price["details"]["glass_price"], price["details"]["frame_surcharge"], price["total_price"]) == (60, 66, 726)
     # The owner has not named this price for showers yet.

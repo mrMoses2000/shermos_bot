@@ -13,7 +13,7 @@ export function Section({ title, hint, children }: { title: string; hint?: strin
 }
 
 /** What is on sale and, quietly below it, what is not. */
-export function PriceRows({ prices, row }: { prices: Price[]; row: (price: Price) => ReactNode }) {
+export function PriceRows<T extends { is_active?: boolean }>({ prices, row }: { prices: T[]; row: (price: T) => ReactNode }) {
   const off = prices.filter((p) => p.is_active === false);
   const on = prices.filter((p) => p.is_active !== false);
   return (

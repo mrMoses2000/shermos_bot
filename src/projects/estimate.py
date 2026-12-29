@@ -39,17 +39,17 @@ def price_item(item: Item, pc: PricingCache) -> dict:
     if gone := off_sale(item, pc):
         raise OffSale(gone)
     shares = item.shares()
-    extra = {kind: pc.glass_surcharge("1" if kind in SPECIAL else kind, framed=True) for kind in shares}
-    percent = pc.frame_percent(item.frame)
-    base = pc.project_rate(item.opening)
+    base, type_id = pc.project_rate(item.opening, item.area, [wall.width / 1000 for wall in item.walls])
+    extra = {kind: pc.glass_surcharge("1" if kind in SPECIAL else kind, framed=True, type_id=type_id) for kind in shares}
+    percent = pc.frame_percent(item.frame, type_id)
     if None in extra.values() or percent is None or not base:
         raise ValueError("в прайсе нет ставки")
     rates = [(opening_name(item), _exact(base))]
     rates += [_part(f"Стекло «{card('glass', kind, pc)['name']}»", rate, shares[kind]) for kind, rate in extra.items() if rate]
     if "matte" in shares:
-        rates.append(_part("Сплошная матировка", pc.get_addon_price("matting_solid"), shares["matte"]))
+        rates.append(_part("Сплошная матировка", pc.get_addon_price("matting_solid", type_id), shares["matte"]))
     if item.pattern:
-        rates.append(("Сложный рисунок вставок", _exact(pc.get_addon_price("complex_pattern"))))
+        rates.append(("Сложный рисунок вставок", _exact(pc.get_addon_price("complex_pattern", type_id))))
     area = _exact(item.area)
     rate = sum(value for _, value in rates)
     glass_sum = area * rate
@@ -57,7 +57,7 @@ def price_item(item: Item, pc: PricingCache) -> dict:
     share, threshold = pc.get_volume_discount()
     discount = (glass_sum + frame_sum) * _exact(share) if item.area > threshold else Decimal(0)
     one = money(glass_sum + frame_sum - discount)
-    return {"area": area, "rates": rates, "rate": rate, "frame_percent": _exact(percent), "frame_sum": money(frame_sum),
+    return {"area": area, "rates": [(name, money(value)) for name, value in rates], "rate": money(rate), "frame_percent": _exact(percent), "frame_sum": money(frame_sum),
             "discount_percent": _exact(share) * 100 if discount else Decimal(0), "discount": money(discount),
             "one": one, "count": item.count, "total": one * item.count}
 

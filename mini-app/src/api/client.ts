@@ -167,6 +167,22 @@ export async function apiPost<T>(
   );
 }
 
+export async function apiPut<T>(
+  path: string,
+  auth: ApiAuth,
+  body: unknown
+): Promise<T> {
+  return request<T>(
+    path,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    auth
+  );
+}
+
 export async function apiDelete<T>(path: string, auth: ApiAuth): Promise<T> {
   return request<T>(path, { method: "DELETE" }, auth);
 }

@@ -7,8 +7,8 @@ from src.engine.pricing_engine import calculate_price
 
 
 def rate(cache, opening):
-    row = cache.product_row({"place": "room", "system": "framed", "shape": "Прямая", "partition_type": opening})
-    return row and row["amount"]
+    _, step = cache.price_step({"place": "room", "system": "framed", "shape": "Прямая", "partition_type": opening, "height": 2, "width_a": 3})
+    return step and step["per_sqm"]
 
 
 def _rows(data):
@@ -23,7 +23,11 @@ async def test_cache_loads_from_db(monkeypatch):
     async def fake_get_materials(_pool):
         return _rows(DEFAULT_MATERIALS)
 
+    async def fake_get_types(_pool):
+        return _rows(PricingCache().types)
+
     monkeypatch.setattr("src.engine.pricing_cache.postgres.get_prices", fake_get_prices)
+    monkeypatch.setattr("src.engine.pricing_cache.postgres.get_types", fake_get_types)
     monkeypatch.setattr("src.engine.pricing_cache.postgres.get_materials", fake_get_materials)
 
     cache = PricingCache()
@@ -41,10 +45,6 @@ def test_get_base_rate_matrix():
 
 def test_default_price_catalog_matches_price_pdf():
     expected_amounts = {
-        "base_sliding2_standard": 150,
-        "base_sliding3_standard": 160,
-        "base_sliding4_standard": 160,
-        "base_fixed_standard": 130,
         "addon_matting_solid": 7,
         "addon_matting_stripes": 12,
         "addon_matting_logo": 19,

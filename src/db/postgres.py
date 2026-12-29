@@ -1070,10 +1070,56 @@ async def get_measurements_for_client(pool, chat_id: int) -> list[dict[str, Any]
 
 
 async def get_prices(pool) -> list[dict[str, Any]]:
+    """Surcharges, services and the discount. What a partition itself costs is in `get_types`."""
     return _rows_to_dicts(
-        await pool.fetch("SELECT * FROM prices ORDER BY category, id"),
+        await pool.fetch("SELECT * FROM prices WHERE category <> 'replaced' ORDER BY category, id"),
         object_fields=("metadata",),
     )
+
+
+# Limits and sums leave the database as numbers of Python. Each type comes with its steps, from the smallest size to the largest.
+_TYPES = """
+    SELECT t.id, t.name, t.place, t.opening, t.form, t.measure, t.note, t.is_active, t.updated_at,
+           coalesce(jsonb_agg(jsonb_build_object('up_to', s.up_to, 'per_item', s.per_item, 'per_sqm', s.per_sqm,
+                                                 'sqm_included', s.sqm_included) ORDER BY s.up_to NULLS LAST)
+                    FILTER (WHERE s.id IS NOT NULL), '[]') AS steps
+    FROM partition_types t LEFT JOIN type_prices s ON s.type_id = t.id
+    WHERE $1::text IS NULL OR t.id = $1 GROUP BY t.id ORDER BY t.id
+"""
+
+
+async def get_types(pool, type_id: str | None = None) -> list[dict[str, Any]]:
+    """Types of partitions with the steps of their prices."""
+    return [_type(row) for row in _rows_to_dicts(await pool.fetch(_TYPES, type_id), array_fields=("steps",))]
+
+
+def _type(row: dict[str, Any]) -> dict[str, Any]:
+    place, opening, form = (row.pop(key) for key in ("place", "opening", "form"))
+    return {**row, "look": {"group": place, "opening": opening, **({"form": form} if form != "any" else {})},
+            "steps": [{key: None if value is None else float(value) for key, value in step.items()} for step in row["steps"]]}
+
+
+async def save_type(conn, item: dict[str, Any]) -> dict[str, Any]:
+    """Write a type and all its steps. Needs a transaction: the steps are replaced as a whole."""
+    look = item["look"]
+    await conn.execute("DELETE FROM type_prices WHERE type_id=$1", item["id"])
+    await conn.execute(
+        """
+        INSERT INTO partition_types (id, name, place, opening, form, measure, note) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, opening = EXCLUDED.opening, form = EXCLUDED.form,
+            measure = EXCLUDED.measure, note = EXCLUDED.note, updated_at = clock_timestamp()
+        """,
+        item["id"], item["name"], look["group"], look["opening"], look.get("form") or "any", item["measure"], item["note"],
+    )
+    await conn.executemany(
+        """
+        INSERT INTO type_prices (type_id, measure, up_to, per_item, per_sqm, sqm_included)
+        VALUES ($1, $2, $3::text::numeric, $4::text::numeric, $5::text::numeric, $6::text::numeric)
+        """,
+        [(item["id"], item["measure"], *(None if step[key] is None else str(step[key])
+                                         for key in ("up_to", "per_item", "per_sqm", "sqm_included"))) for step in item["steps"]],
+    )
+    return (await get_types(conn, item["id"]))[0]
 
 
 async def update_price(pool, price_id: str, **fields: Any) -> dict[str, Any]:
@@ -1106,9 +1152,10 @@ async def seed_default_prices(pool) -> None:
     for item in DEFAULT_PRICES.values():
         await pool.execute(
             """
-            INSERT INTO prices (id, name, category, amount, currency, metadata)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-            ON CONFLICT DO NOTHING
+            INSERT INTO prices (id, name, category, amount, currency, metadata, material_id)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+            -- In a new database the migrations have written some rows before there were materials.
+            ON CONFLICT (id) DO UPDATE SET material_id = EXCLUDED.material_id WHERE prices.material_id IS DISTINCT FROM EXCLUDED.material_id
             """,
             item["id"],
             item["name"],
@@ -1116,6 +1163,7 @@ async def seed_default_prices(pool) -> None:
             item["amount"],
             item["currency"],
             _json(item.get("metadata")),
+            item.get("material_id"),
         )
 
 
@@ -1333,11 +1381,11 @@ async def _add_prices(conn, rows: list[dict[str, Any]], actor_phone: str | None)
     for item in rows:
         row = await conn.fetchrow(
             """
-            INSERT INTO prices (id, name, category, amount, currency, metadata)
-            VALUES ($1, $2, $3, $4::text::numeric, $5, $6::jsonb)
+            INSERT INTO prices (id, name, category, amount, currency, metadata, material_id)
+            VALUES ($1, $2, $3, $4::text::numeric, $5, $6::jsonb, $7)
             ON CONFLICT (id) DO NOTHING RETURNING *
             """,
-            item["id"], item["name"], item["category"], str(item["amount"]), item["currency"], item["metadata"],
+            item["id"], item["name"], item["category"], str(item["amount"]), item["currency"], item["metadata"], item["material_id"],
         )
         if row and not item["metadata"].get("unset"):
             await conn.execute(
@@ -1440,7 +1488,7 @@ async def update_material(
     if "name" in updates:
         from src.engine.pricing_cache import material_prices
         for item in material_prices(result):
-            await pool.execute("UPDATE prices SET name=$2 WHERE id=$1", item["id"], item["name"])
+            await pool.execute("UPDATE prices SET name=$2 WHERE id=$1 OR id LIKE $1 || '@%'", item["id"], item["name"])
         if result["kind"] == "glass":  # The works in the gallery keep the glass by its name.
             await pool.execute("UPDATE gallery_works SET glass_type=$2 WHERE lower(glass_type)=lower($1)", old["name"], result["name"])
     return result

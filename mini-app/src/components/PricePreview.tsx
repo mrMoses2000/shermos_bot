@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { apiPost, reason, type ApiAuth } from "../api/client";
 import { amount } from "../format";
-import { metadataOf, type Group, type Kinds, type Material, type Price } from "./PriceCell";
+import { GROUPS, typesOf } from "./PartitionTypes";
+import { metadataOf, type Group, type Kinds, type Material, type PartitionType, type Price } from "./PriceCell";
 import { Section } from "./PriceRows";
 import { isMatting, isPattern } from "./PriceTable";
-import { formsFor, GROUPS, productsOf } from "./Products";
+import { formsFor } from "./TypeForm";
 
 type Sum = {
+  /** The type that counts for these sizes, and all its prices in words. */
   product: string;
+  ladder?: string;
   lines: { name: string; amount: number }[];
   total_price: number | null;
   total_kgs?: number | null;
@@ -22,12 +25,18 @@ const WALLS: Record<string, string[]> = {
   niche: ["Ширина спереди, м", "Ширина слева, м", "Ширина справа, м"],
 };
 
+/** Usual sizes to begin with: the first wall, the others, the height. */
+const SIZES: Record<Group, [string, string, string]> = {
+  framed: ["3", "1", "2.7"], glass: ["3", "1", "2.7"], shower: ["1.2", "1", "2"], bath: ["1.5", "0.7", "1.5"],
+};
+
 /** The owner checks how the prices above add up. It is the calculation of the bot, not a copy of it. */
-export default function PricePreview({ initData, kinds, materials, prices, rate }: {
+export default function PricePreview({ initData, kinds, materials, prices, types, rate }: {
   initData: ApiAuth;
   kinds: Kinds;
   materials: Material[];
   prices: Price[];
+  types: PartitionType[];
   /** Saved a moment ago on this page: the sum in KGS depends on it. */
   rate?: number | null;
 }) {
@@ -44,19 +53,20 @@ export default function PricePreview({ initData, kinds, materials, prices, rate 
     setSum(null);
     setIssue("");
   };
-  useEffect(forget, [prices, materials, rate]);
+  useEffect(forget, [prices, types, materials, rate]);
 
   const active = prices.filter((p) => p.is_active !== false);
   const groups = (Object.keys(GROUPS) as Group[]).map((group) => ({
-    group, products: productsOf(active, group, kinds[group]).filter((p) => p.look?.opening !== "other"),
+    group, products: typesOf(types, group, kinds[group]).filter((type) => type.is_active && type.look.opening !== "other"),
   }));
   const products = groups.flatMap((one) => one.products);
   const product = products.find((p) => p.id === productId) ?? products[0];
-  if (!product?.look) return null;
+  if (!product) return null;
   const { group, opening, form: ownForm } = product.look;
   const forms = formsFor(kinds[group], opening);
   const form = ownForm || (forms.find((one) => one.id === formId) ?? forms[0])?.id;
   const walls = WALLS[form ?? ""] ?? ["Ширина, м"];
+  const [first, others, height] = SIZES[group];
 
   const options = (kind: Material["kind"]) => materials.filter((m) => m.kind === kind && m.is_active !== false)
     .map((m) => <option key={m.id} value={m.id.slice(kind.length + 1)}>{m.name}</option>);
@@ -101,12 +111,12 @@ export default function PricePreview({ initData, kinds, materials, prices, rate 
             </select></label>
         )}
         {walls.map((label, i) => (
-          <label className="form-group" key={i}><span className="form-label">{label}</span>
+          <label className="form-group" key={group + i}><span className="form-label">{label}</span>
             <input className="form-input" type="number" name={WIDTHS[i]} min="0.3" max="10" step="0.01"
-              defaultValue={i ? "1" : "3"} required /></label>
+              defaultValue={i ? others : first} required /></label>
         ))}
-        <label className="form-group"><span className="form-label">Высота, м</span>
-          <input className="form-input" type="number" name="height" min="0.5" max="5" step="0.01" defaultValue="2.7" required /></label>
+        <label className="form-group" key={group}><span className="form-label">Высота, м</span>
+          <input className="form-input" type="number" name="height" min="0.5" max="5" step="0.01" defaultValue={height} required /></label>
         <label className="form-group"><span className="form-label">Стекло</span>
           <select className="form-select" name="glass">{options("glass")}</select></label>
         <label className="form-group"><span className="form-label">Матировка</span>
@@ -127,7 +137,7 @@ export default function PricePreview({ initData, kinds, materials, prices, rate 
         {issue && <p role="alert" className="error-banner">{issue}</p>}
         {sum && (
           <div className="preview-sum" role="status">
-            <p>{sum.product}</p>
+            <p>{sum.product}{sum.ladder && `. Цены: ${sum.ladder}`}</p>
             <strong>{sum.total_price == null ? "Цену назовёт мастер после замера"
               : `Итого ${amount(sum.total_price, "$")}${sum.total_kgs == null ? "" : ` · ${amount(sum.total_kgs, "сом")}`}`}</strong>
             {sum.reason && <p>{sum.reason}</p>}

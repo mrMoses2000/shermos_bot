@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, reason, type ApiAuth } from "../api/client";
 import MaterialCards from "../components/MaterialCards";
 import PolicyField from "../components/Policy";
-import type { Kinds, Material, Price } from "../components/PriceCell";
+import type { Kinds, Material, PartitionType, Price } from "../components/PriceCell";
 import PricePreview from "../components/PricePreview";
 import PriceTable from "../components/PriceTable";
 import Services from "../components/Services";
@@ -10,10 +10,14 @@ import Spinner from "../components/Spinner";
 
 export type PriceHistoryItem = {
   id: number;
-  price_id: string;
+  /** Either one sum has changed or the steps of a type, and those come in words. */
+  price_id?: string | null;
+  type_id?: string | null;
   name: string;
   old_amount: number | null;
-  new_amount: number;
+  new_amount: number | null;
+  old_steps?: string | null;
+  new_steps?: string | null;
   currency: string;
   actor: string | null;
   created_at: string;
@@ -25,6 +29,11 @@ function formatAmount(amount: number | null, currency: string): string {
   const value = amount.toLocaleString("ru-RU", { maximumFractionDigits: 4 });
   return currency === "%" ? `${value}%` : `${value} ${currency}`;
 }
+
+const valueOf = (item: PriceHistoryItem, when: "old" | "new") =>
+  item.type_id ? item[`${when}_steps`] ?? "—" : formatAmount(item[`${when}_amount`], item.currency);
+
+const canRestore = (item: PriceHistoryItem) => Boolean(item.can_restore) && (item.type_id ? item.old_steps : item.old_amount) != null;
 
 function formatBishkekTime(value: string): string {
   const date = new Date(value);
@@ -55,8 +64,13 @@ function maskActor(actor: string | null): string {
   return trimmed;
 }
 
+function put<T extends { id: string }>(list: T[], saved: T): T[] {
+  return list.some((one) => one.id === saved.id) ? list.map((one) => (one.id === saved.id ? { ...one, ...saved } : one)) : [...list, saved];
+}
+
 export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   const [prices, setPrices] = useState<Price[] | null>(null);
+  const [types, setTypes] = useState<PartitionType[] | null>(null);
   const [materials, setMaterials] = useState<Material[] | null>(null);
   const [kinds, setKinds] = useState<Kinds | null>(null);
   const [failed, setFailed] = useState(false);
@@ -78,8 +92,13 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   }, []);
 
   const loadPrices = useCallback(async () => {
-    const pricesData = await apiGet<{ items: Price[] }>("/api/pricing/prices", initData);
-    if (mountedRef.current) setPrices(pricesData.items);
+    const [pricesData, typesData] = await Promise.all([
+      apiGet<{ items: Price[] }>("/api/pricing/prices", initData),
+      apiGet<{ items: PartitionType[] }>("/api/pricing/types", initData),
+    ]);
+    if (!mountedRef.current) return;
+    setPrices(pricesData.items);
+    setTypes(typesData.items);
   }, [initData]);
 
   const loadHistory = useCallback(async (clearError = true) => {
@@ -103,17 +122,16 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   }, [initData]);
 
   const load = useCallback(async () => {
-    const [pricesData, materialsData, kindsData] = await Promise.all([
-      apiGet<{ items: Price[] }>("/api/pricing/prices", initData),
+    const [, materialsData, kindsData] = await Promise.all([
+      loadPrices(),
       apiGet<{ items: Material[] }>("/api/pricing/materials?include_inactive=true", initData),
       apiGet<Kinds>("/api/pricing/kinds", initData),
     ]);
     if (!mountedRef.current) return;
-    setPrices(pricesData.items);
     setMaterials(materialsData.items);
     setKinds(kindsData);
     if (historyOpenRef.current) void loadHistory();
-  }, [initData, loadHistory]);
+  }, [initData, loadPrices, loadHistory]);
 
   const start = useCallback(() => {
     setFailed(false);
@@ -123,23 +141,22 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
   }, [load]);
   useEffect(start, [start]);
 
-  // An answer may come without the look of the product, and the row must not leave its section because of that.
-  const keep = (saved: Price) => setPrices((current) => {
-    const list = current || [];
-    return list.some((price) => price.id === saved.id)
-      ? list.map((price) => (price.id === saved.id ? { ...price, ...saved } : price))
-      : [...list, saved];
-  });
+  const keep = (saved: Price) => setPrices((current) => put(current ?? [], saved));
+  const keepType = (saved: PartitionType) => setTypes((current) => put(current ?? [], saved));
 
   const priceSaved = (saved: Price) => {
     keep(saved);
     if (historyOpenRef.current) void loadHistory();
   };
+  const typeSaved = (saved: PartitionType) => {
+    keepType(saved);
+    if (historyOpenRef.current) void loadHistory();
+  };
 
   const handleRestore = async (item: PriceHistoryItem) => {
-    if (!item.can_restore || item.old_amount == null || restoringId !== null) return;
+    if (!canRestore(item) || restoringId !== null) return;
     const confirmed = window.confirm(
-      `Вернуть цену «${item.name}» к значению ${formatAmount(item.old_amount, item.currency)}?`,
+      `Вернуть прежнюю цену «${item.name}»: ${valueOf(item, "old")}?`,
     );
     if (!confirmed) return;
 
@@ -147,10 +164,11 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
     setHistoryError("");
     setHistoryMessage("");
     try {
-      const restored = await apiPost<Price>(`/api/pricing/history/${item.id}/restore`, initData, {});
+      const restored = await apiPost<Price | PartitionType>(`/api/pricing/history/${item.id}/restore`, initData, {});
       if (!mountedRef.current) return;
-      keep(restored);
-      setHistoryMessage(`Цена «${restored.name}» восстановлена.`);
+      if ("steps" in restored) keepType(restored);  // Also for a surcharge that counts for one type only.
+      else keep(restored);
+      setHistoryMessage(`Цена «${item.name}» восстановлена.`);
       await loadHistory();
     } catch (err) {
       if (!mountedRef.current) return;
@@ -171,21 +189,21 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
       </div>
     );
   }
-  if (!prices || !materials || !kinds) return <Spinner />;
+  if (!prices || !types || !materials || !kinds) return <Spinner />;
   const list = { initData, prices, onPriceSaved: priceSaved };
   return (
     <div className="page-stack">
       <div className="section-heading">
         <h2 className="section-title">Материалы и цены</h2>
-        <p className="section-subtitle">Нажмите на сумму, чтобы изменить её. Всё, что вы сохраните здесь, сразу идёт в расчёт и в ответы бота.</p>
+        <p className="section-subtitle">Чтобы изменить доплату, нажмите на сумму, а у изделия нажмите «Изменить». Всё, что вы сохраните здесь, сразу идёт в расчёт и в ответы бота.</p>
       </div>
       <PolicyField initData={initData} field="usd_kgs" onSaved={setRate} />
       {(["glass", "frame"] as const).map((kind) => (
         <MaterialCards key={kind} kind={kind} materials={materials} {...list} reload={load} />
       ))}
-      <PriceTable kinds={kinds} {...list} reload={loadPrices} />
+      <PriceTable kinds={kinds} types={types} onTypeSaved={typeSaved} {...list} reload={loadPrices} />
       <Services {...list} reload={loadPrices} />
-      <PricePreview initData={initData} kinds={kinds} materials={materials} prices={prices} rate={rate} />
+      <PricePreview initData={initData} kinds={kinds} materials={materials} prices={prices} types={types} rate={rate} />
       <details
         className="table-card price-history"
         onToggle={(e) => {
@@ -224,7 +242,6 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
         {history && history.length > 0 && (
           <ul className="price-history-list">
             {history.map((item) => {
-              const canRestore = Boolean(item.can_restore) && item.old_amount != null;
               return (
                 <li className="price-history-item" key={item.id}>
                   <div className="price-history-top">
@@ -234,13 +251,13 @@ export default function PricingEditor({ initData }: { initData: ApiAuth }) {
                     </time>
                   </div>
                   <div className="price-history-change mono">
-                    <span className="text-muted">{formatAmount(item.old_amount, item.currency)}</span>
+                    <span className="text-muted">{valueOf(item, "old")}</span>
                     <span aria-hidden="true"> → </span>
-                    <span className="price-history-new">{formatAmount(item.new_amount, item.currency)}</span>
+                    <span className="price-history-new">{valueOf(item, "new")}</span>
                   </div>
                   <div className="price-history-footer">
                     <span className="price-history-actor">Изменил: {maskActor(item.actor)}</span>
-                    {canRestore && (
+                    {canRestore(item) && (
                       <button
                         className="btn btn-secondary btn-sm price-history-restore"
                         type="button"

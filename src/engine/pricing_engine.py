@@ -4,17 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.engine import steps
 from src.engine.pricing_cache import PricingCache, matting_addon, pricing_cache
-from src.render.photo.layout import PENTAGON, glass_width
-
-
-def _area(shape: str, height: float, width_a: float, width_b: float = 0, width_c: float = 0) -> float:
-    total_width = width_a
-    if shape in {"Г-образная", "П-образная"}:
-        total_width += width_b or 0
-    if shape == "П-образная":
-        total_width += width_c or 0
-    return round(total_width * height, 3)
 
 
 def service_lines(pc: PricingCache, area: float, asked: dict[str, int] | None) -> list[dict[str, Any]]:
@@ -60,11 +51,10 @@ def calculate_price(
     pc = cache or pricing_cache
     params = {"place": place, "system": system, "shape": shape, "partition_type": partition_type,
               "glass_type": glass_type, "shape_side": shape_side, "door_width": door_width,
-              "width_a": width_a, "width_b": width_b, "width_c": width_c, "door_leaves": door_leaves, "add_handle": add_handle,
+              "height": height, "width_a": width_a, "width_b": width_b, "width_c": width_c, "door_leaves": door_leaves, "add_handle": add_handle,
               "kind": kind, "on_bath": on_bath, "corner_entry": corner_entry, "slide_on_wall": slide_on_wall}
-    area = (round(glass_width(params) * height, 3) if shape == PENTAGON
-            else _area(shape, height, width_a, width_b or 0, width_c or 0))
-    row = pc.product_row(params)
+    area = steps.area_of(params) or 0.0
+    row, step = pc.price_step(params)
     product = {"id": row["id"], "name": row["name"]} if row else None
     # The volume discount is for the partition itself, not for delivery and other services.
     extra = service_lines(pc, area, services)
@@ -73,26 +63,24 @@ def calculate_price(
                 "details": {"area_sq_m": area, "partition_type": partition_type, "matting": matting, "product": product,
                             "services": extra}}
 
-    base_rate = float(row["amount"])
-    whole = (row.get("metadata") or {}).get("unit") == "piece"
     # Every part is rounded by itself, so that the lines that the client sees add up to the total.
-    base_price = round(base_rate if whole else area * base_rate, 2)
-
-    glass_price = round(area * pc.glass_surcharge(glass_type, framed=pc.framed(params)), 2)
+    base_price = steps.base_price(step, area)
+    type_id = row["id"]
+    glass_price = round(area * pc.glass_surcharge(glass_type, pc.framed(params), type_id), 2)
 
     matting_price = 0.0
     if matting != "none":
-        matting_price = round(area * pc.get_addon_price(matting_addon(matting, matting_style)), 2)
+        matting_price = round(area * pc.get_addon_price(matting_addon(matting, matting_style), type_id), 2)
 
     pattern_price = 0.0
     if complex_pattern:
-        pattern_price = round(area * pc.get_addon_price("complex_pattern"), 2)
+        pattern_price = round(area * pc.get_addon_price("complex_pattern", type_id), 2)
 
     handle_price = pc.get_addon_price("handle") if pc.pays_handle(params) else 0.0
 
     subtotal = base_price + glass_price + matting_price + pattern_price
 
-    frame_surcharge = round(subtotal * (pc.frame_percent(frame_color) or 0.0) / 100, 2)
+    frame_surcharge = round(subtotal * (pc.frame_percent(frame_color, type_id) or 0.0) / 100, 2)
 
     subtotal_with_frame = subtotal + frame_surcharge
     discount_rate, discount_threshold = pc.get_volume_discount()
@@ -106,7 +94,9 @@ def calculate_price(
             "area_sq_m": area,
             "partition_type": partition_type,
             "product": product,
-            **({} if whole else {"base_rate_per_sqm": base_rate}),
+            # A sum per item and per square metre are two lines for the client.
+            **({"base_rate_per_sqm": step["per_sqm"]} if step["per_sqm"] else {}),
+            **({"item_price": step["per_item"], "extra_sqm": steps.extra_sqm(step, area)} if step["per_item"] and step["per_sqm"] else {}),
             "base_price": base_price,
             "glass_price": glass_price,
             "matting": matting,

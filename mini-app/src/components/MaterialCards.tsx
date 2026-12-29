@@ -112,7 +112,7 @@ export default function MaterialCards({ kind, materials, ...list }: PriceList & 
   };
 
   const pricesOf = (m: Material): ReactNode => {
-    const own = list.prices.filter((p) => metadataOf(p).material === m.id)
+    const own = list.prices.filter((p) => p.material_id === m.id)
       .sort((a, b) => String(metadataOf(a).scope).localeCompare(String(metadataOf(b).scope)));
     if (!own.length) return <p className="material-price"><span>Входит в цену изделия</span></p>;
     return own.map((p) => (

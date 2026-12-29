@@ -36,8 +36,8 @@ async def lifespan(app: FastAPI):
         app.state.pg_pool = await postgres.create_pool(settings)
         app.state.owns_pool = True
         await postgres.run_migrations(app.state.pg_pool)
-        await postgres.seed_default_prices(app.state.pg_pool)
         await postgres.seed_default_materials(app.state.pg_pool)
+        await postgres.seed_default_prices(app.state.pg_pool)
     else:
         app.state.owns_pool = False
     if settings.waha_url:
@@ -64,7 +64,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_allowed_origins_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "Authorization",
             "X-Telegram-Init-Data",

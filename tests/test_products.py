@@ -13,6 +13,7 @@ from src.llm.live_catalog import price_args
 from src.models import RenderPartitionAction
 from src.render.photo.layout import build, door_walls, draws_from_layout, glass_width, matte_zones
 from src.utils.query_parser import normalize_render_params
+from tests.price_list import set_rate
 
 BASE = {"height": 2.0, "width_a": 1.2, "glass_type": "1", "frame_color": "1", "matting": "none"}
 SHOWERS = {
@@ -113,7 +114,7 @@ def test_price_is_never_invented(order, unpriced):
 
 def test_owner_rate_turns_the_calculation_on():
     cache = PricingCache()
-    cache._prices["rate_shower_sliding"]["amount"] = 100
+    set_rate(cache, "rate_shower_sliding", 100)
     order = {**details(shape="Прямая", partition_type="sliding_2"), "matting": "matting_solid"}
     assert calculate_price(**{**price_args(order), "cache": cache})["total_price"] == round(2.4 * 107, 2)
     # Fluted glass costs more. The master names the price until the owner sets the surcharge for it.

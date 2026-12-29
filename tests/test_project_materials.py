@@ -14,7 +14,7 @@ from PIL import Image
 
 from src.config import settings
 from src.db import postgres
-from src.engine.pricing_cache import DEFAULT_MATERIALS, DEFAULT_PRICES, material_prices, pricing_cache
+from src.engine.pricing_cache import DEFAULT_MATERIALS, DEFAULT_PRICES, PricingCache, material_prices, pricing_cache
 from src.projects import ask, drawing, materials, reader, sheets, store, talk, worker
 from src.projects.estimate import OffSale, price_item, price_project
 from src.projects.pdf import build, facts
@@ -48,7 +48,8 @@ async def shop(monkeypatch):
         return [row for row in deepcopy(goods).values() if include_inactive or row.get("is_active", True)]
 
     monkeypatch.setattr(postgres, "get_materials", rows)
-    for name in ("_prices", "_published", "_materials"):  # Put back after the test.
+    monkeypatch.setattr(postgres, "get_types", AsyncMock(side_effect=lambda _pool: list(PricingCache().types.values())))
+    for name in ("_prices", "_published", "_own", "_types", "_materials"):  # Put back after the test.
         monkeypatch.setattr(pricing_cache, name, getattr(pricing_cache, name))
     monkeypatch.setattr(materials._every, "_materials", deepcopy(DEFAULT_MATERIALS))
     await materials.reload(None)
