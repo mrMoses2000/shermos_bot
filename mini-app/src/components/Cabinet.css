@@ -76,6 +76,9 @@
 .notice p { padding: 8px 0; }
 .notice button { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border: 0; border-radius: 8px; background: none; color: inherit; }
 .notice button:focus-visible { outline-color: #fff; outline-offset: -4px; }
+/* Not sticky: the answer to a decision sticks to the same place */
+.notice.update-notice { position: static; margin-bottom: 16px; }
+.notice.update-notice button { width: auto; padding: 0 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 .state { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 500; line-height: 1.4; white-space: nowrap; }
 .state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--line-strong); }

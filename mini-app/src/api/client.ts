@@ -16,6 +16,7 @@ import {
   getAuthHeaders,
   setAccessToken,
 } from "../auth";
+import { checkBuild, whileWriting } from "../version";
 
 // Configurable API base URL for separate-deploy mode.
 // Empty string => same-origin (dev mode).
@@ -82,7 +83,11 @@ function redirectToLogin(): void {
 
 // ─── core request ────────────────────────────────────────────────────────────
 
-async function send(
+async function send(path: string, init: RequestInit, auth: ApiAuth): Promise<Response> {
+  return init.method ? whileWriting(() => sendOnce(path, init, auth)) : sendOnce(path, init, auth);
+}
+
+async function sendOnce(
   path: string,
   init: RequestInit,
   auth: ApiAuth,
@@ -100,13 +105,17 @@ async function send(
     },
   });
 
+  // The page reloads: the answer never comes, and the old page has nothing wrong to show.
+  if (checkBuild(response, Boolean(init.method))) return new Promise(() => {});
+
   if (response.status === 401) {
     const isJwt = "jwt" in auth && auth.jwt;
     if (isJwt) {
-      const newToken = isRetry ? null : await silentRefresh();
+      // A reload in the middle of it would look like a refusal and sign the person out.
+      const newToken = isRetry ? null : await whileWriting(silentRefresh);
       if (newToken) {
         // Retry once with the refreshed token
-        return send(path, init, auth, true);
+        return sendOnce(path, init, auth, true);
       }
       redirectToLogin();
       // Promise never resolves after redirect — throw to stop execution

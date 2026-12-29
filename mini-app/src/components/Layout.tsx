@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Page } from "../cms/App";
+import UpdateNotice from "./UpdateNotice";
 import "./Cabinet.css";
 
 type NavItem = { id: Page; label: string; path: string };
@@ -245,6 +246,7 @@ export default function Layout({ master, page, onLogout, children }: Props) {
       </aside>
 
       <main ref={mainRef} tabIndex={-1} className="content cab-content">
+        <UpdateNotice />
         {children}
       </main>
 
