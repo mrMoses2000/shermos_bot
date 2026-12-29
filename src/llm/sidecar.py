@@ -38,7 +38,7 @@ async def left():
 
 
 class Inference(BaseModel):
-    prompt: str = Field(min_length=1, max_length=100_000)
+    prompt: str = Field(min_length=1, max_length=400_000)
 
 
 @app.post("/infer")

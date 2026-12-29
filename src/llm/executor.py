@@ -103,9 +103,31 @@ async def _call_agy(prompt: str, seconds: float) -> str:
     # Two modes: if flags contain -p, append prompt as CLI arg.
     # Otherwise, pipe prompt via stdin (no size limit, safer).
     use_stdin = "-p" not in flags and "--prompt" not in flags
+    if flags[-1:] == ["-p"] and len(prompt.encode("utf-8")) > _LONGEST_ARGUMENT:
+        return await _call_agy_by_stream(flags[:-1], prompt, seconds)
     command = [settings.llm_cli_command, *flags] if use_stdin else [settings.llm_cli_command, *flags, prompt]
     return await _run_cli(command, prompt.encode("utf-8") if use_stdin else None,
                           str(Path(__file__).resolve().parents[2]), seconds)
+
+
+# Linux gives one argument of a program 128 KiB. A long dialogue together with a long price list is more than that.
+_LONGEST_ARGUMENT = 120_000
+
+
+async def _call_agy_by_stream(flags: list[str], prompt: str, seconds: float) -> str:
+    """The same question through stdin: agy reads it from there only as a message of a stream."""
+    command = [settings.llm_cli_command, *flags, "--input-format", "stream-json", "--output-format", "stream-json"]
+    message = {"event": "user", "message": {"role": "user", "content": prompt}}
+    events = await _run_cli(command, json.dumps(message).encode("utf-8") + b"\n",
+                            str(Path(__file__).resolve().parents[2]), seconds)
+    result: dict = {}
+    for line in events.splitlines():
+        if line.startswith("{") and (event := json.loads(line)).get("event") == "result":
+            result = event["result"]
+    if result.get("status") == "SUCCESS" and result.get("response"):
+        return _clean_output(result["response"])
+    why = str(result.get("error") or "no answer")[:300]
+    raise spent(why) or RuntimeError(f"Gemini CLI failed: {why}")
 
 
 # The model may only read the picture that lies in its own empty folder.
