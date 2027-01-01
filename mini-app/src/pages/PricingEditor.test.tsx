@@ -148,6 +148,72 @@ describe("prices: types of partitions", () => {
   const cell = (form: HTMLElement, label: string) => form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
   const said = (form: HTMLElement) => form.querySelector(".type-words")!.textContent!;
 
+  it("adds area prices directly to a four-leaf partition and previews the unsaved rates", async () => {
+    const four = kind("base_sliding4_standard", "Раздвижная, 4 створки", { group: "framed", opening: "sliding_4" }, [step(null, 115)]);
+    const sent = await open(({ body }) => ({ ...four, ...body }), (url) => url.includes("/types") ? { items: [four] } : undefined);
+    const form = await editor(four.name);
+    const total = () => form.querySelector(".example-total strong")!.textContent;
+    expect(total()).toBe("460 $");
+    await click(button("Добавить размер", form));
+    expect(form.querySelector<HTMLSelectElement>('[name="measure"]')!.value).toBe("area");
+    expect(cell(form, "За м², $, больше последнего размера").value).toBe("115");
+    await type(cell(form, "Площадь до, м², ступень 1"), "3");
+    await type(cell(form, "За изделие, $, ступень 1"), "320");
+    await type(cell(form, "За изделие, $, больше последнего размера"), "320");
+    await type(cell(form, "Сколько м² входит, больше последнего размера"), "3");
+    expect(total()).toBe("435 $");
+    await type(form.querySelector<HTMLInputElement>(".example-inputs input")!, "2,5");
+    expect(total()).toBe("320 $");
+    expect(sent).toHaveLength(0);
+    await submit(form);
+    expect(sent[0].body).toMatchObject({ opening: "sliding_4", measure: "area", form: null,
+      steps: [step(320, null, 3), step(320, 115, null, 3)] });
+  });
+
+  it("shows the size button in every group and ignores a blank size when saving a single rate", async () => {
+    const sent = await open(() => alongWall);
+    for (const title of ["Перегородки в профиле", "Цельное стекло", "Душевые", "Душевые на ванну"]) {
+      const form = formOf("Добавить изделие", section(title));
+      await click(button("Добавить размер", form));
+      expect(cell(form, "Площадь до, м², ступень 1")).not.toBeNull();
+    }
+    const form = await editor("Вдоль стены");
+    await click(button("Добавить размер", form));
+    await submit(form);
+    expect(sent[0].body).toMatchObject({ measure: "none", steps: alongWall.steps });
+  });
+
+  it("keeps hidden widths and refuses to silently drop them on a change of form", async () => {
+    const sent = await open(() => shower);
+    const form = await editor(shower.name);
+    await fill(form, { measure: "none" });
+    await click(button("Добавить размер", form));
+    expect(cell(form, "Ширина до, м, ступень 1").value).toBe("1,2");
+    await fill(form, { form: "corner" });
+    await submit(form);
+    expect(answer(form)).toContain("верните прежнюю форму");
+    expect(sent).toHaveLength(0);
+    await fill(form, { form: "straight" });
+    await submit(form);
+    expect(sent[0].body).toMatchObject({ measure: "width", steps: [...shower.steps, step(null, null)] });
+  });
+
+  it("blocks duplicate boundaries and permits removing the last one", async () => {
+    const sent = await open(() => alongWall);
+    const form = await editor(alongWall.name);
+    for (const i of [1, 2]) {
+      await click(button("Добавить размер", form));
+      await type(cell(form, `Площадь до, м², ступень ${i}`), "2");
+    }
+    await submit(form);
+    expect(answer(form)).toContain("одинаковых размера");
+    expect(sent).toHaveLength(0);
+    for (const i of [2, 1]) await click(form.querySelector<HTMLElement>(`[aria-label="Убрать ступень ${i}"]`)!);
+    expect(cell(form, "За м², $").value).toBe("175");
+    await submit(form);
+    expect(sent[0].body).toMatchObject({ measure: "none", steps: alongWall.steps });
+  });
+
   it("puts every type into its group and shows its prices step by step", async () => {
     await open();
     const names = (title: string) => all(".price-row strong", section(title)).map((one) => one.textContent);

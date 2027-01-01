@@ -567,7 +567,8 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .type-form { flex: 1 1 100%; min-width: 0; padding: 8px 0 14px; }
 .type-wide, .steps { grid-column: 1/-1; min-width: 0; }
 .steps { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
-.steps .btn { justify-self: start; }
+.step-add { width: 100%; gap: 8px; }
+.step-add::before { content: "+"; font-size: 20px; font-weight: 400; }
 .step-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 44px; align-items: center; gap: 6px; }
 .step-row > .form-input { padding-inline: 6px; }
 .steps.is-single .step-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -576,6 +577,11 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .step-remove { min-height: 44px; border: 0; background: none; color: var(--text-secondary); font-size: 22px; line-height: 1; }
 .step-remove:hover { color: var(--color-error); }
 .step-included { grid-column: 1/-1; display: grid; grid-template-columns: minmax(0,1fr) 96px; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 13px; }
+.price-example { display: grid; gap: 10px; padding: 12px; background: var(--surface-subtle); border-radius: var(--radius-md); font-size: 14px; font-variant-numeric: tabular-nums; }
+.example-total { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.example-total strong:not(:empty) { padding: 2px 6px; border-radius: var(--radius-xs); background: var(--tape-soft); font-size: 18px; }
+.example-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px; align-items: end; }
+.price-example p { margin: 0; line-height: 1.45; }
 .type-words { padding: 10px 12px; border-radius: var(--radius-md); background: var(--surface-subtle); font-size: 14px; line-height: 1.5; }
 .type-words .form-label { display: block; }
 .type-words .inline-draft-hint { margin-top: 6px; text-align: left; }

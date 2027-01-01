@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { metadataOf, unitOf, type Group, type Kinds, type Measure, type PartitionType, type Price, type Step } from "./PriceCell";
-import { cheaper, number, words } from "./steps";
+import { cheaper, examplePrice, number, words } from "./steps";
 
 export type TypeFields = Pick<PartitionType, "name" | "measure" | "note" | "steps" | "own"> & { opening: string; form: string | null };
 type Lists = Kinds[Group];
@@ -58,6 +58,47 @@ const draftOf = (step?: Step): Draft => ({
   key: ++keys, up_to: typed(step?.up_to), per_item: typed(step?.per_item), per_sqm: typed(step?.per_sqm), sqm_included: typed(step?.sqm_included),
 });
 const isEmpty = (step: Draft) => !step.up_to.trim() && !step.per_item.trim() && !step.per_sqm.trim();
+const MAX_STEPS = 20; // Includes the final row for larger sizes, like TypeFields.steps on the server.
+
+function PriceExample({ measure, steps, wrong }: { measure: Measure; steps: Step[]; wrong: string }) {
+  const [area, setArea] = useState("4");
+  const [length, setLength] = useState("1,5");
+  const linear = measure === "width" || measure === "side";
+  const needsArea = measure === "area" || steps.some((step) => step.per_sqm);
+  const sqm = needsArea ? parsed(area) : 0;
+  const metres = linear ? parsed(length) : 0;
+  const invalid = (value: number | null) => !value || !Number.isFinite(value) || !!wrongSize(value);
+  const error = wrong || (linear && invalid(metres) ? "Введите размер в метрах."
+    : needsArea && invalid(sqm) ? "Введите площадь в м²." : "");
+  const result = error ? null : examplePrice({ measure, steps }, sqm ?? 0, metres ?? 0);
+  const input = (label: string, value: string, change: (next: string) => void) => (
+    <label className="form-group">
+      <span className="form-label">{label}</span>
+      <input className="form-input" autoComplete="off" inputMode="decimal" value={value}
+        onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+        onChange={(e) => change(e.target.value)} />
+    </label>
+  );
+  return (
+    <div className="type-wide price-example">
+      <div className="example-total">
+        <b>Пример расчёта</b>
+        <strong aria-live="polite">{result && `${number(result.total)} $`}</strong>
+      </div>
+      {(linear || needsArea) && <div className="example-inputs">
+        {linear && input(measure === "width" ? "Ширина, м" : "Большая сторона, м", length, setLength)}
+        {needsArea && input("Площадь стекла, м²", area, setArea)}
+      </div>}
+      <div aria-live="polite">
+        {result ? <>
+          {result.included > 0 && <p>В стоимость входит {number(result.included)} м².</p>}
+          {result.calculation && <p>{result.calculation}</p>}
+          <p className="form-hint">Без доплат, услуг и скидок.</p>
+        </> : error || "Для этого размера цену назовёт мастер."}
+      </div>
+    </div>
+  );
+}
 
 export default function TypeForm({ group, lists, example, before, prices, busy, onSubmit, onCancel }: {
   group: Group;
@@ -77,6 +118,7 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
   const [opening, setOpening] = useState(before?.look.opening ?? "");
   const [form, setForm] = useState(before?.look.form ?? "");
   const [measure, setMeasure] = useState<Measure>(before?.measure ?? "none");
+  const [limitsFor, setLimitsFor] = useState<Measure>(before?.measure ?? "none");
   const [limited, setLimited] = useState(() => (before?.steps ?? []).filter((step) => step.up_to != null).map(draftOf));
   const [rest, setRest] = useState(() => draftOf(before?.steps.find((step) => step.up_to == null)));
   const [repriced, setRepriced] = useState(false);
@@ -94,6 +136,7 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
     }
     if (!repriced) {
       setMeasure(before.measure);
+      setLimitsFor(before.measure);
       setLimited(before.steps.filter((step) => step.up_to != null).map(draftOf));
       setRest(draftOf(before.steps.find((step) => step.up_to == null)));
     }
@@ -105,24 +148,43 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
   const forms = formsFor(lists, opening);
   const chosen = forms.find((one) => one.id === form);
   const measures: Measure[] = chosen?.measures ?? ["none", "area"];
-  const counted = measures.includes(measure) ? measure : "none";
+  const incompatible = !measures.includes(measure);
   const surcharges = surchargesFor(prices, group);
 
-  const drafts = [...(counted === "none" ? [] : limited.filter((step) => !isEmpty(step))), rest];
+  const drafts = [...(measure === "none" ? [] : limited.filter((step) => !isEmpty(step))), rest];
   const steps: Step[] = drafts.map((step) => {
     const [up_to, per_item, per_sqm] = [step === rest ? null : parsed(step.up_to), parsed(step.per_item), parsed(step.per_sqm)];
     return { up_to, per_item, per_sqm, sqm_included: per_item && per_sqm ? parsed(step.sqm_included) ?? 0 : 0 };
   });
-  const wrong = steps.map(wrongStep).find(Boolean)
-    || (steps.slice(0, -1).some((step) => step.up_to == null) ? "Укажите, до какого размера действует ступень." : "");
-  const warning = wrong ? "" : cheaper({ measure: counted, steps });
+  const limits = steps.slice(0, -1).map((step) => step.up_to);
+  const wrong = (incompatible && "Для этой формы выберите другой способ расчёта или верните прежнюю форму.")
+    || steps.map(wrongStep).find(Boolean)
+    || (limits.includes(null) && "Укажите, до какого размера действует ступень.")
+    || (new Set(limits).size !== limits.length && "Два одинаковых размера. Оставьте один.")
+    || (limits.some((limit) => limit != null && (limit <= 0 || limit > (measure === "area" ? 100 : 20)))
+      && (measure === "area" ? "Укажите площадь больше нуля и до 100 м²." : "Укажите размер больше нуля и до 20 м."))
+    || (steps.length > MAX_STEPS ? "В одном изделии можно указать до 19 границ размеров." : "");
+  const warning = wrong ? "" : cheaper({ measure, steps });
 
   const choose = (next: Measure) => {
+    setIssue("");
     setRepriced(true);
-    // Metres are no square metres: the sums stay, the sizes have to be typed again.
-    if ((next === "area") !== (counted === "area")) setLimited(limited.map((step) => ({ ...step, up_to: "" })));
-    if (next !== "none" && !limited.length) setLimited([draftOf()]);
+    if (next !== "none") {
+      // Keep hidden rows when returning from a single rate. Never reuse metres as square metres.
+      if (!limited.length) setLimited([draftOf()]);
+      else if ((next === "area") !== (limitsFor === "area")) setLimited(limited.map((step) => ({ ...step, up_to: "" })));
+      setLimitsFor(next);
+    }
     setMeasure(next);
+  };
+  const addSize = () => {
+    if (measure === "none") {
+      choose(measures.includes(limitsFor) && limitsFor !== "none" ? limitsFor : "area");
+    } else {
+      setIssue("");
+      setRepriced(true);
+      setLimited([...limited, draftOf()]);
+    }
   };
   const change = (step: Draft, fields: Partial<Draft>) => {
     setIssue("");
@@ -137,14 +199,19 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
   );
   const row = (step: Draft, i: number) => {
     const last = step === rest;
-    const place = counted === "none" ? "" : last ? ", больше последнего размера" : `, ступень ${i + 1}`;
+    const place = measure === "none" ? "" : last ? ", больше последнего размера" : `, ступень ${i + 1}`;
     return (
       <div className="step-row" role="group" aria-label={last ? "Остальные размеры" : `Ступень ${i + 1}`} key={step.key}>
-        {counted !== "none" && (last ? <span className="step-rest">{limited.length ? "Больше" : "Любая"}</span> : field(step, "up_to", `${LIMITS[counted]}, ступень ${i + 1}`))}
+        {measure !== "none" && (last ? <span className="step-rest">{limited.length ? "Больше" : "Любая"}</span> : field(step, "up_to", `${LIMITS[measure]}, ступень ${i + 1}`))}
         {field(step, "per_item", `За изделие, $${place}`)}
         {field(step, "per_sqm", `За м², $${place}`)}
-        {counted !== "none" && (last ? <span /> : (
-          <button className="step-remove" type="button" aria-label={`Убрать ступень ${i + 1}`} onClick={() => { setRepriced(true); setLimited(limited.filter((one) => one !== step)); }}>×</button>
+        {measure !== "none" && (last ? <span /> : (
+          <button className="step-remove" type="button" aria-label={`Убрать ступень ${i + 1}`} onClick={() => {
+            setIssue("");
+            setRepriced(true);
+            setLimited(limited.filter((one) => one !== step));
+            if (limited.length === 1) setMeasure("none");
+          }}>×</button>
         ))}
         {step.per_item.trim() && step.per_sqm.trim() && (
           <label className="step-included">
@@ -170,39 +237,43 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
           {lists.openings.map((one) => <option key={one.id} value={one.id}>{one.name}</option>)}
         </select>
       </label>
-      <label className="form-group">
-        <span className="form-label">Форма</span>
-        <select className="form-select" name="form" value={chosen?.id ?? ""} onChange={(e) => setForm(e.target.value)}>
-          <option value="">Любая</option>
-          {forms.map((one) => <option key={one.id} value={one.id}>{one.name}</option>)}
-        </select>
-      </label>
     </>
   );
   const sums = (
     <>
       <label className="form-group">
+        <span className="form-label">Форма</span>
+        <select className="form-select" name="form" value={chosen?.id ?? ""} onChange={(e) => { setIssue(""); setForm(e.target.value); }}>
+          <option value="">Любая</option>
+          {forms.map((one) => <option key={one.id} value={one.id}>{one.name}</option>)}
+        </select>
+      </label>
+      <label className="form-group">
         <span className="form-label">От чего зависит цена</span>
-        <select className="form-select" name="measure" value={counted} onChange={(e) => choose(e.target.value as Measure)}>
+        <select className="form-select" name="measure" value={measure} onChange={(e) => choose(e.target.value as Measure)}>
+          {incompatible && <option value={measure} disabled>Выберите способ расчёта</option>}
           {measures.map((one) => <option key={one} value={one}>{MEASURES[one]}</option>)}
         </select>
-        {!chosen && <span className="form-hint">Чтобы считать по ширине, выберите форму.</span>}
+        {!chosen && <span className="form-hint">Для расчёта по ширине или стороне выберите форму.</span>}
       </label>
-      <fieldset className={counted === "none" ? "steps is-single" : "steps"}>
+      <fieldset className={measure === "none" ? "steps is-single" : "steps"}>
         <legend className="form-label">Цена</legend>
         <div className="step-row step-head" aria-hidden="true">
-          {counted !== "none" && <span>{LIMITS[counted]}</span>}
+          {measure !== "none" && <span>{LIMITS[measure]}</span>}
           <span>За изделие, $</span>
           <span>За м², $</span>
-          {counted !== "none" && <span />}
+          {measure !== "none" && <span />}
         </div>
-        {counted !== "none" && limited.map(row)}
+        {measure !== "none" && limited.map(row)}
         {row(rest, limited.length)}
-        {counted !== "none" && (
-          <button className="btn btn-secondary btn-sm" type="button" onClick={() => { setRepriced(true); setLimited([...limited, draftOf()]); }}>Добавить размер</button>
-        )}
-        <p className="form-hint">Заполните одну сумму или обе. Пустая строка означает, что цену назовёт мастер.</p>
+        <button className="btn btn-secondary step-add" type="button" onClick={addSize}
+          disabled={measure !== "none" && limited.length >= MAX_STEPS - 1}>Добавить размер</button>
+        {measure !== "none" && limited.length >= MAX_STEPS - 1 && <p className="form-hint">Указаны все 19 границ размеров.</p>}
+        <p className="form-hint">Укажите цену за изделие, за м² или обе. Если обе суммы пустые, цену назовёт мастер.</p>
+        {measure === "none" && limited.some((step) => !isEmpty(step)) &&
+          <p className="inline-draft-hint">При сохранении останется одна цена. Чтобы вернуть размеры, нажмите «Добавить размер».</p>}
       </fieldset>
+      {opening !== "other" && <PriceExample measure={measure} steps={steps} wrong={wrong} />}
     </>
   );
 
@@ -215,7 +286,7 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
       setIssue(failed);
       if (failed) return;
       onSubmit({
-        name: name.trim(), opening, form: chosen?.id ?? null, measure: counted, note: note.trim(),
+        name: name.trim(), opening, form: chosen?.id ?? null, measure: limits.length ? measure : "none", note: note.trim(),
         steps, own: Object.fromEntries(extras) as Record<string, number>,
       });
     }}>
@@ -241,7 +312,7 @@ export default function TypeForm({ group, lists, example, before, prices, busy, 
         </details>
       )}
       <div className="type-wide type-words">
-        <p><span className="form-label">Бот скажет так</span>{wrong || words({ measure: counted, steps })}</p>
+        <p><span className="form-label">Бот скажет так</span>{wrong || words({ measure, steps })}</p>
         {warning && <p className="inline-draft-hint">{warning}</p>}
       </div>
       {issue && <p className="error-banner type-wide" role="alert">{issue}</p>}

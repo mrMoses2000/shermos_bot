@@ -5,6 +5,7 @@ const openings = [
   { id: "fixed", name: "Без двери" },
   { id: "sliding", name: "Раздвижная, любое число створок" },
   { id: "sliding_2", name: "Раздвижная, 2 створки" },
+  { id: "sliding_4", name: "Раздвижная, 4 створки" },
   { id: "swing", name: "Распашная дверь" },
   { id: "other", name: "Другое" },
 ];
